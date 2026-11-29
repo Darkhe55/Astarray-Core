@@ -1,6 +1,6 @@
 # MISSION-WRITE-01：Mission 写路径真正迁出（submit / cancel）
 
-状态：**切片 1–6 已完成（编排 + 存储 + 指令窗口准入/释放/补位）**（2026-11-28）。基线：`7141e42c`。
+状态：**切片 1–7 已完成（编排 + 存储 + 指令窗口 + 任务监视器）**（2026-11-29）。基线：`7141e42c`。
 
 ## 0. 背景
 
@@ -84,6 +84,16 @@ P2 子门面拆分时，mission 写路径（`submitTask` / `cancelTask`）只做
   `releaseSlotAndDispatchNext`、`dispatchNextQueuedTask`、`taskIdentifierOf`；
 - 门面四个私有方法改为委托；队列、进行中标记、任务记录、监视器、事件、控制器提交全部经端口注入；
 - 反例 8 条（unwindowed、windowed 幂等键含摘要、queued、幂等冲突、三种回执结果、只补一条+并发锁、失败回执、反查不猜）。
+
+**切片 7：任务状态监视器 → `TaskStatusMonitorService`（已完成）**
+
+- 已落地 `orchestration/task-status-monitor-service.ts`：`start/stop/stopAll/pollOnce`；
+- 门面 `startTaskMonitor/stopTaskMonitor/pollTaskStatus` 改委托，`taskMonitors` 字段移除（计时器由服务持有）；
+- 轮询失败按 `blocked` 如实上报（不抛出）、终态停表 + 捕获结果 + `task-finished` + 释放槽位；
+- 反例 6 条（状态变化 + revision、终态链路、关闭态、查询失败、同状态不重复、计时器注册/清理）。
+- 备注（2026-11-29）：本机 Windows 应用程序控制策略开始阻止 `native/sandbox-helper/sandbox-helper.exe`
+  （直接启动报「应用程序控制策略已阻止此文件」），导致 4 个依赖该 helper 的集成测试（18 条）`spawn UNKNOWN`；
+  排除这 4 个文件后全量 **1025 files / 6473 tests 全过**，属环境策略，不是代码回归。
 
 ## 4. 验收
 

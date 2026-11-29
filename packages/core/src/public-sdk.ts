@@ -272,6 +272,10 @@ import {
   type InstructionWindowStorePort,
   type InstructionWindowTaskRecord,
 } from "./orchestration/instruction-window-dispatch-service.js";
+import {
+  TaskStatusMonitorService,
+  type TaskMonitorRecord,
+} from "./orchestration/task-status-monitor-service.js";
 import type {
   MissionSubmissionInputData,
   MissionTaskRecordData,
@@ -3197,7 +3201,6 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   /** 幂等账目（内存镜像；键 = `sessionId|idempotencyKey`）。 */
 
   private readonly idempotencyLedgerFilePath: string | null;
-  private readonly taskMonitors = new Map<string, NodeJS.Timeout>();
   private readonly inFlightPolls = new Set<Promise<void>>();
   private readonly listeners = new Set<(event: PublicAstarrayEvent) => void>();
   private readonly statusPollIntervalMilliseconds: number;
@@ -4446,6 +4449,71 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
     }
     return this.contextFacetInstance;
+  }
+
+  // ─── MISSION-WRITE-01：任务状态监视器服务（计时器由服务持有） ───
+  private taskStatusMonitorServiceInstance: TaskStatusMonitorService | null = null;
+
+  private getTaskStatusMonitorService(): TaskStatusMonitorService {
+    if (this.taskStatusMonitorServiceInstance === null) {
+      this.taskStatusMonitorServiceInstance = new TaskStatusMonitorService({
+        pollIntervalMilliseconds: this.statusPollIntervalMilliseconds,
+        isClosed: () => this.isClosedFlag,
+        findTaskRecord: (taskIdentifier: string) =>
+          this.missionTaskRegistry.findTaskRecord(taskIdentifier) as
+            | TaskMonitorRecord
+            | undefined,
+        queryMissionStatus: async (missionIdentifier: string) =>
+          await this.runtime.controller.queryMissionStatus(missionIdentifier),
+        mapMissionStatus: (missionStatus) =>
+          this.mapMissionStatus(
+            missionStatus as {
+              summary?: { status?: string } | null;
+              taskChain?: { tasks: Array<{ status: string }> } | null;
+            },
+          ),
+        isTerminalStatus: (status) =>
+          this.isTerminalStatus(status as PublicTaskStatus),
+        captureAuthoritativeResult: async (record) =>
+          await this.captureAuthoritativeResult(record as unknown as TaskRecord),
+        emitTaskFinished: (event) => {
+          this.emit({
+            eventType: "task-finished",
+            taskIdentifier: event.taskIdentifier,
+            status: event.status as PublicTaskStatus,
+            revision: event.revision,
+            idempotencyId: this.nextEventIdempotencyId(),
+          });
+        },
+        emitTaskStatus: (event) => {
+          this.emit({
+            eventType: "task-status",
+            taskIdentifier: event.taskIdentifier,
+            status: event.status as PublicTaskStatus,
+            revision: event.revision,
+            idempotencyId: this.nextEventIdempotencyId(),
+          });
+        },
+        releaseInstructionSlot: async (record, status) => {
+          await this.releaseInstructionSlotAndDispatchNext(
+            record as unknown as TaskRecord,
+            status as PublicTaskStatus,
+          );
+        },
+        createInterval: (callback, milliseconds) => {
+          const timer = setInterval(callback, milliseconds);
+          timer.unref?.();
+          return timer;
+        },
+        clearInterval: (timer) => {
+          clearInterval(timer as NodeJS.Timeout);
+        },
+        trackPoll: (promise) => {
+          this.trackPoll(promise);
+        },
+      });
+    }
+    return this.taskStatusMonitorServiceInstance;
   }
 
   // ─── MISSION-WRITE-01：指令窗口准入/释放/补位派发服务（端口注入） ───
@@ -7936,9 +8004,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         idempotencyId: this.nextEventIdempotencyId(),
       });
     }
-    for (const taskIdentifier of [...this.taskMonitors.keys()]) {
-      this.stopTaskMonitor(taskIdentifier);
-    }
+    this.getTaskStatusMonitorService().stopAll();
     await Promise.allSettled([...this.inFlightPolls]);
     this.sessionStates.clear();
     this.missionTaskRegistry.clearAll();
@@ -7948,23 +8014,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   /** 权威状态监视器：只有终态发 task-finished，其余状态发 task-status。 */
   private startTaskMonitor(taskIdentifier: string): void {
-    if (this.taskMonitors.has(taskIdentifier)) {
-      return;
-    }
-    const timer = setInterval(() => {
-      this.trackPoll(this.pollTaskStatus(taskIdentifier));
-    }, this.statusPollIntervalMilliseconds);
-    timer.unref?.();
-    this.taskMonitors.set(taskIdentifier, timer);
-    this.trackPoll(this.pollTaskStatus(taskIdentifier));
+    /** MISSION-WRITE-01 切片 7：监视器已迁到 TaskStatusMonitorService。 */
+    this.getTaskStatusMonitorService().start(taskIdentifier);
   }
 
   private stopTaskMonitor(taskIdentifier: string): void {
-    const timer = this.taskMonitors.get(taskIdentifier);
-    if (timer !== undefined) {
-      clearInterval(timer);
-      this.taskMonitors.delete(taskIdentifier);
-    }
+    this.getTaskStatusMonitorService().stop(taskIdentifier);
   }
 
   private trackPoll(promise: Promise<void>): void {
@@ -8013,66 +8068,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   private async pollTaskStatus(taskIdentifier: string): Promise<void> {
-    const record = this.missionTaskRegistry.findTaskRecord(taskIdentifier);
-    if (record === undefined || record.missionIdentifier === null || this.isClosedFlag) {
-      return;
-    }
-    if (this.isTerminalStatus(record.status)) {
-      return;
-    }
-    let status: PublicTaskStatus;
-    try {
-      const missionStatus = (await this.runtime.controller.queryMissionStatus(
-        record.missionIdentifier,
-      )) as {
-        summary?: { status?: string } | null;
-        taskChain?: { revision?: number; tasks: Array<{ status: string }> } | null;
-      };
-      const taskChainRevision = missionStatus.taskChain?.revision;
-      if (
-        typeof taskChainRevision === "number" &&
-        Number.isFinite(taskChainRevision) &&
-        taskChainRevision > record.revision
-      ) {
-        record.revision = taskChainRevision;
-      }
-      status = this.mapMissionStatus(missionStatus);
-    } catch {
-      status = "blocked";
-    }
-    if (this.isClosedFlag || status === record.status) {
-      return;
-    }
-    record.status = status;
-    if (this.isTerminalStatus(status)) {
-      this.stopTaskMonitor(taskIdentifier);
-      await this.captureAuthoritativeResult(record);
-      if (this.isClosedFlag) {
-        return;
-      }
-      this.emit({
-      eventType: "task-finished",
-      taskIdentifier,
-      status,
-      revision: record.revision,
-      idempotencyId: this.nextEventIdempotencyId(),
-    });
-      /**
-       * SMART-01（用户裁决）：主 Agent 已完成并持久化交办 ⇒ **释放槽位**。
-       *
-       * 释放依据是"任务终态 + 已提交回执"，**不等待下级成果**（下级的持续派发
-       * 走统一任务序列，不需要占用用户指令窗口的槽位）。
-       */
-      await this.releaseInstructionSlotAndDispatchNext(record, status);
-      return;
-    }
-    this.emit({
-      eventType: "task-status",
-      taskIdentifier,
-      status,
-      revision: record.revision,
-      idempotencyId: this.nextEventIdempotencyId(),
-    });
+    /** MISSION-WRITE-01 切片 7：轮询逻辑已迁到 TaskStatusMonitorService。 */
+    await this.getTaskStatusMonitorService().pollOnce(taskIdentifier);
   }
 
   /**

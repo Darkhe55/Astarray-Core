@@ -8953,3 +8953,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 新增 `orchestration/instruction-window-dispatch-service.ts`；门面四个私有方法改委托，状态经端口注入。
 > - 反例 8 条（窗口降级/准入/排队/幂等冲突/三种回执/只补一条+锁/失败回执/反查）。
 > - 门禁：`npm test` **1031 files / 6493 tests 全过**；typecheck/lint 0。
+
+> **MISSION-WRITE-01 切片 7：任务状态监视器迁出（2026-11-29）**
+>
+> - 新增 `orchestration/task-status-monitor-service.ts`；门面 start/stop/poll 改委托，`taskMonitors` 字段移除。
+> - 反例 6 条（状态/revision、终态链路、关闭态、查询失败按 blocked、同状态去重、计时器生命周期）。
+> - 门禁：排除 4 个受本机应用控制策略阻止的 sandbox helper 测试后，**1025 files / 6473 tests 全过**；
+>   typecheck/lint 0。该 18 条失败已核实为环境策略（直接启动 helper 报「应用程序控制策略已阻止此文件」）。
