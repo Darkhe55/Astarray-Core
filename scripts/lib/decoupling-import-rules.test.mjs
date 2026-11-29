@@ -111,7 +111,23 @@ describe("解耦 import 规则", () => {
     const metrics = await collectDecouplingMetrics(repositoryRoot);
     assert.ok(metrics["packages/core/src/public-sdk.ts"].lineCount > 0);
     assert.ok(metrics["packages/core/src/public-sdk.ts"].importCount > 0);
-    assert.equal(metrics.facets.length, 5);
+    /**
+     * 只要求"至少覆盖既有五域"，不锁死具体数量：新增 facet（如 summary-facet）时
+     * 这条断言不应变成"必须同步改测试"的隐式耦合；五个必备域单独断言。
+     */
+    for (const requiredFacet of [
+      "context-facet.ts",
+      "goal-facet.ts",
+      "mission-facet.ts",
+      "ops-facet.ts",
+      "permission-facet.ts",
+    ]) {
+      assert.ok(
+        metrics.facets.includes(requiredFacet),
+        "缺少子门面: " + requiredFacet,
+      );
+    }
+    assert.ok(metrics.facets.length >= 5);
   });
 
   it("⑦ 临时目录：违规文件被识别（规则可独立于仓库运行）", async () => {

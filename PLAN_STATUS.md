@@ -9018,3 +9018,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   未知来源 fail-closed、关闭态不触达存储）。
 > - 门禁：typecheck/lint 0；**6488 tests 全过**；仅 4 个 sandbox-helper 集成文件（18 条）因**本机应用控制策略**
 >   阻止 `sandbox-helper.exe` 失败（环境，非回归；Linux CI 会自动跳过）。
+
+> **CI-LINUX-01 第六轮失败修复：脚本测试的 facet 数量断言（2026-11-29）**
+>
+> - run 6（SHA `63aae135`）：Unit and integration tests **通过**，失败移到 **Script tests**（2 秒内）。
+> - 根因：`decoupling-import-rules.test.mjs` 断言 `metrics.facets.length === 5`；本轮新增
+>   `summary-facet.ts` 后变 6 ⇒ 脚本测试失败（本机此前只跑了 `npm test`，未跑 `test:scripts`，故未暴露）。
+> - 修复：改为"五个必备域必须存在 + 总数 ≥ 5"，不再锁死数量（新增 facet 不产生隐式耦合）。
+> - 本机 `test:scripts` **62/62** 通过；解耦规则/隐私检查通过。
