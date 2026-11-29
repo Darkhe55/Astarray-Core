@@ -91,6 +91,48 @@ function buildTestBackend(outputText: string): SandboxExecutionBackend {
   };
 }
 
+/** 分片返回输出的测试后端：用于验证"秘密被切到两次读取"时 SDK 通路仍受完整流扫描保护。 */
+function buildChunkedTestBackend(chunks: readonly string[]): SandboxExecutionBackend {
+  const snapshots = new Map<string, SandboxExecutionSnapshot>();
+  let sequence = 0;
+  const boundaries: number[] = [];
+  let accumulated = 0;
+  for (const chunk of chunks) {
+    accumulated += Buffer.byteLength(chunk, "utf8");
+    boundaries.push(accumulated);
+  }
+  return {
+    async probeCapability(): Promise<SandboxCapabilityProfile> {
+      return {
+        isAvailable: true,
+        backendIdentifier: "test-chunked-backend",
+        isolationPrimitiveDescription: "测试后端（非真实隔离）",
+        reasonUnavailable: null,
+      };
+    },
+    async start(): Promise<SandboxStartOutcome> {
+      sequence += 1;
+      const backendExecutionHandle = "handle-" + String(sequence);
+      snapshots.set(backendExecutionHandle, { status: "running", exitCode: null, failureReason: null });
+      return { backendExecutionHandle, status: "running" };
+    },
+    async readStatus(backendExecutionHandle: string): Promise<SandboxExecutionSnapshot> {
+      return snapshots.get(backendExecutionHandle) ?? { status: "failed", exitCode: null, failureReason: "未知句柄" };
+    },
+    async readOutputStream(input: { fromCursorBytes: number }): Promise<SandboxOutputStreamChunk> {
+      const chunkIndex = boundaries.filter((boundary) => boundary <= input.fromCursorBytes).length;
+      const text = chunks[chunkIndex] ?? "";
+      const nextCursorBytes = input.fromCursorBytes + Buffer.byteLength(text, "utf8");
+      return { text, nextCursorBytes, isTruncated: chunkIndex >= chunks.length };
+    },
+    async cancel(backendExecutionHandle: string): Promise<SandboxExecutionSnapshot> {
+      const cancelled: SandboxExecutionSnapshot = { status: "cancelled", exitCode: null, failureReason: "调用方取消" };
+      snapshots.set(backendExecutionHandle, cancelled);
+      return cancelled;
+    },
+  };
+}
+
 /** 通过**真实控制器**启动一次执行（不绕过状态机与环境登记）。 */
 async function startExecution(
   runtime: Awaited<ReturnType<typeof createApplicationRuntime>>,
@@ -247,6 +289,49 @@ describe("EXEC-01-04 SDK 执行控制面", () => {
       ).rejects.toThrow(/execution|执行/u);
     } finally {
       await runtime.shutdown().catch(() => undefined);
+    }
+  }, 60_000);
+});
+
+describe("EXEC-01-03 × EXEC-01-04：秘密跨两次 SDK 读取", () => {
+  it("§ 分片返回且秘密被切开 ⇒ 第二次读取按完整流扫描阻断（SDK 通路不得绕过）", async () => {
+    const secretPartA = "AKIA";
+    const secretPartB = "IOSFODNN7EXAMPLE";
+    const runtime = await createApplicationRuntime({
+      mode: "assist",
+      stateDirectory,
+      concurrency: 1,
+      failureThreshold: 1,
+      maxLoopIterations: 2,
+      useFeedbackProcess: false,
+      authenticatedUserId: "user-1",
+      mainAgentInstanceId: "main-agent-1",
+      streamOutput: () => {},
+      sandboxExecutionBackend: buildChunkedTestBackend([`前缀 ${secretPartA}`, secretPartB]),
+    });
+    const facade = new AstarrayApplicationFacade(runtime);
+    try {
+      const session = await facade.createSession({ sessionId: "session-exec-split", mode: "assist" });
+      const executionId = await startExecution(runtime);
+      /** 第一次只读到前缀 + 半截密钥：单块扫描不该命中。 */
+      const first = await facade.readProcessExecutionOutput({
+        sessionId: session.sessionId,
+        executionId,
+        stream: "stdout",
+        fromCursorBytes: 0,
+      });
+      expect(first.outputText).not.toContain(secretPartB);
+      /** 第二次累积后才出现完整密钥 ⇒ 必须阻断，不交出正文。 */
+      await expect(
+        facade.readProcessExecutionOutput({
+          sessionId: session.sessionId,
+          executionId,
+          stream: "stdout",
+          fromCursorBytes: first.nextCursorBytes,
+        }),
+      ).rejects.toMatchObject({ errorCode: "execution-output-scan-blocked" });
+    } finally {
+      await facade.shutdown().catch(() => undefined);
     }
   }, 60_000);
 });

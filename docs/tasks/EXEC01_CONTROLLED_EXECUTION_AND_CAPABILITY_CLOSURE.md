@@ -821,3 +821,15 @@ D5 裁决："模型可见执行输出采用 block，完整扫描得到 clean 后
 - 反例 5 条：`Authorization: Bearer`（旧单块脱敏覆盖不到）、PEM 私钥、秘密切两次读取、普通输出、超预算；
 - **已知边界**：累积只覆盖"已读取部分"；若调用方从不读取某段输出，那段不会被扫描，也不会被释放（不作为已证明安全）。
 - 全量门禁 908 files / 5793 tests（1 条并发抖动，隔离复跑通过）。
+
+> **2026-11-30（NEXT60 R6）：三项"仍未做"的复核结果（两项已关闭，一项仍缺）**
+>
+> 复核方法：读实现 + 跑既有用例 + 新增一条跨读取反例（先红后绿不适用：既有实现已正确，新增用例用于**防回归**）。
+>
+> | 卡片声明 | 复核结论 | 证据 |
+> | --- | --- | --- |
+> | 输出返回前敏感内容扫描闸（跨块匹配）未接 `readOutput` | **已关闭（卡片过期）**：控制器默认 `outputScanPolicy: block`，含**边界携带 + 完整流累积扫描**；SDK 读取走同一控制器 | `tests/core/integration/exec01-03-whole-stream-scan.test.ts` ①–⑤、`exec01-03-output-scan-block.test.ts`、`sensitive-output-scan-gate.test.ts`；**新增** `exec01-04-sdk-execution-surface.test.ts` 的"秘密跨两次 SDK 读取 ⇒ 第二次阻断"用例 |
+> | 公共 SDK 执行查询/取消与脱敏事件未接 | **已关闭（卡片过期）**：`queryProcessExecution` / `cancelProcessExecution` / `readProcessExecutionOutput` 均已接，状态事件脱敏 | `tests/core/integration/exec01-04-sdk-execution-surface.test.ts` 四条用例 |
+> | 脚本化 Provider 经真实装配跑通（读夹具→改代码→processExecution 跑测试→…） | **仍缺（真缺口）** | 无该链路端到端用例；沙箱后端在 CI/本机的可用性另见平台证据 |
+>
+> ⇒ EXEC-01 剩余**只剩第 3 项**（脚本化 Provider 全链路），其它项的"未做"表述已按证据更正。
