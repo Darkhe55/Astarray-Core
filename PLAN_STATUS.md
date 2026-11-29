@@ -8960,3 +8960,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 反例 6 条（状态/revision、终态链路、关闭态、查询失败按 blocked、同状态去重、计时器生命周期）。
 > - 门禁：排除 4 个受本机应用控制策略阻止的 sandbox helper 测试后，**1025 files / 6473 tests 全过**；
 >   typecheck/lint 0。该 18 条失败已核实为环境策略（直接启动 helper 报「应用程序控制策略已阻止此文件」）。
+
+> **TOKTRACE-01 CLI 子命令 + CI-LINUX-01（2026-11-29）**
+>
+> - 新增 `history token-traces --mission <id> [--json]`（`packages/tui/src/cli/token-trace-command.ts`）；
+>   只读运行历史 + 用量账目，关联逻辑复用已单测纯函数；反例 5 条；端到端实测 absent ⇒ 退出码 1 并说明原因。
+> - 新增 `.github/workflows/ci-linux.yml`：Ubuntu + Node 22 + bubblewrap，固化 build/typecheck/lint/test/
+>   test:scripts/隐私/解耦规则（此前只有 Windows helper 构建流水线）。
+> - 门禁（本机，排除 4 个受应用控制策略阻止的 helper 测试文件）：**1026 files / 6478 tests 全过**；
+>   test:scripts 62/62；typecheck/lint 0；隐私/解耦规则 ok；build 与 CLI --help 实测通过。

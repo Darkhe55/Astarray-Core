@@ -1,0 +1,69 @@
+# CI-LINUX-01（2026-11-29）：Linux 平台门禁。
+#
+# 目的：把"平台无关"的门禁在 Linux 上固化（此前只有 Windows helper 的构建流水线）。
+# 本仓库没有 Linux 专属原生组件（`native/sandbox-helper` 是 Windows/AppContainer 专用）；
+# Linux 沙箱走系统自带 bubblewrap（`bwrap`），因此 runner 上安装 bubblewrap 即可让
+# 平台相关测试（bubblewrap 后端、平台前置检查、沙箱真实验收）按既有 skip 条件自然运行。
+#
+# 纪律：
+# - 不联网、不使用任何凭据；不运行付费 Provider；
+# - 只跑仓库既有脚本，不新增平台专属分支逻辑（平台名不可用时测试自身会跳过）。
+name: ci-linux
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install bubblewrap (Linux sandbox backend input)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bwrap --version
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit and integration tests
+        run: npm test
+
+      - name: Script tests
+        run: npm run test:scripts
+
+      - name: Privacy check
+        run: npm run verify:privacy
+
+      - name: Decoupling import and CLI dependency rules
+        run: npm run verify:decoupling-imports

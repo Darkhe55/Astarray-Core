@@ -66,6 +66,8 @@ import {
   executeHistoryListCommand,
   executeHistoryShowCommand,
 } from "./cli/history-command.js";
+// TOKTRACE-01（2026-11-29）：工具失败 → 下一次成功的 token 轨迹（只读）。
+import { executeTokenTracesCommand } from "./cli/token-trace-command.js";
 // FOLDER-01-03（2026-10-18）：文件夹授权的 CLI 共用入口（命令名经用户确认＝选项 A）。
 import {
   executeFolderApproveCommand,
@@ -1174,6 +1176,20 @@ historyCommand
       });
     },
   );
+
+// TOKTRACE-01：工具失败 → 下一次成功的 token 消耗与日志（只读）
+historyCommand
+  .command("token-traces")
+  .description("统计某工具失败到它下一次成功之间消耗的 token（只读；含按时间排序的日志）")
+  .requiredOption("--mission <mission-id>", "mission 标识")
+  .option("--json", "JSON 输出")
+  .action(async (options: { mission: string; json?: boolean }) => {
+    process.exitCode = await executeTokenTracesCommand({
+      stateDirectory: defaultStateDirectory(),
+      missionIdentifier: options.mission,
+      isJsonOutput: options.json === true,
+    });
+  });
 
 /**
  * `task-ledger`：两套记账的只读对账与差异历史（清单第 ① 项出口，2026-10-28）。
