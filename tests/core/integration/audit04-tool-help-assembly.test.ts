@@ -123,7 +123,14 @@ describe("AUDIT-REPAIR-01-04 装配级：工具说明回访", () => {
       expect(unknownResponse.resolution).toBe("known-but-not-usable");
       expect(unknownResponse.usageDocumentation).toBeNull();
       expect(unknownResponse.escalationIdentifier).not.toBeNull();
-      /** `missing-capability` 请求：能力不存在 ⇒ 向上级反馈（missing-tool）。 */
+      /**
+       * `missing-capability` 请求：能力不存在 ⇒ 向上级反馈（missing-tool）。
+       *
+       * CI-LINUX-01 修复（2026-11-29）：慢 runner 上 mission 可能在"取旧 revision → 发后续请求"之间
+       * 推进，导致 `knownToolGroupRevision` 落后被判 `stale-request`（本地快跑看不到）。
+       * 这里在发请求前**重读**任务链取当前 revision——陈旧判定语义本身正确，测试不该用过期 revision。
+       */
+      const freshChain = await runtime.taskStore.readTaskChain(missionIdentifier);
       const missingResponse = await runtime.controller.answerToolHelpRequest({
         request: {
           controlEventType: "ASTARRAY_TOOL_HELP_REQUEST_V1",
@@ -133,7 +140,7 @@ describe("AUDIT-REPAIR-01-04 装配级：工具说明回访", () => {
           toolIdentifier: null,
           capabilityIntent: "需要访问远端仓库",
           blockingReason: "no-known-match",
-          knownToolGroupRevision: chain.revision,
+          knownToolGroupRevision: freshChain?.revision ?? chain.revision,
         },
         requesterAgentInstanceId: task.assignedAgentId ?? "worker-1",
         defaultSuperiorAgentInstanceId: "secondary-1",

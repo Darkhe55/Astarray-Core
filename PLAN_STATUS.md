@@ -8982,3 +8982,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 修复：`evaluateSandboxBrokerRequest` 新增可选 `platform`（缺省宿主），归一化/绝对路径/前缀判定全部按
 >   该平台（`path.win32` / `path.posix`）；测试显式声明 `platform: "win32"`，并新增 2 条 POSIX 语义用例。
 > - 本机门禁：**1029 files / 6488 tests 全过**；typecheck/lint 0。推送后由 CI 复跑验证。
+
+> **CI-LINUX-01 第二轮失败修复：慢 runner 上的过期 revision（2026-11-29）**
+>
+> - 第二轮（run 46244576111，SHA `f3ba05f0`）：broker 平台修复生效（5 条已绿），失败变为
+>   `tests/core/integration/audit04-tool-help-assembly.test.ts` 一条：`missing-capability` 请求期望
+>   `escalated-missing-tool`，实际 `stale-request`。
+> - 根因：测试用**先前读取**的 `chain.revision` 发后续请求；慢 runner 上 mission 在此期间推进，
+>   该 revision 落后 ⇒ 被判 stale（陈旧判定语义本身正确，是测试用过期 revision）。
+> - 修复：发 `missing-capability` 请求前重读任务链，取当前 revision；本地单测通过。
