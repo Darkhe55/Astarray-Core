@@ -9117,3 +9117,13 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 真缺口集中在：ALIGN-04 自动触发、COORD-05 整卡装配、HISTORY-01 TUI 视图、RELOCATE-01 GUI 共用服务、
 >   EXEC-01 输出扫描闸/SDK 执行入口、LESSON-03 接线、COMM-01-02 剩余、OBS-01 默认开关（用户决策）。
 > - 三条用户决策项待定：OBS-01 默认开启、TOKTRACE-01 热路径/跨 mission、REMOTE-01 处置。
+
+> **NEXT60 R2：指令窗口终端视图（2026-11-30）**
+>
+> - 新增 `packages/tui/src/cli/instruction-window-view.ts`：容量/期限、活跃/排队/终态三区、
+>   等待时长与 `[OVERDUE]` 提示；时钟不可解析 ⇒ `unknown`（不谎报）。
+> - `instruction list` 文本输出接入该视图（**新增终态区与期限提示**）；JSON 契约不变。
+> - 新反例 8 条，含"列表命令确实接新视图"的接线断言；补齐卡片引用但此前不存在的
+>   `tests/tui/unit/smart01-instruction-tui-state.test.ts`。
+> - 边界记录：本仓 TUI = CLI，交互式 TUI/GUI 不在本仓，不冒充交付。
+> - 门禁：typecheck/lint 0；**1038 files / 6553 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。

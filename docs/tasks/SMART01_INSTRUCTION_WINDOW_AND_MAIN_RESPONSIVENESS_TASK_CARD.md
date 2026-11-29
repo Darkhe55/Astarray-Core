@@ -276,5 +276,12 @@
 
 记录commit/dirty基线、命令退出码、包哈希、真实入口证据与剩余限制。次级在共享文件安全可编辑时更新索引/状态；验收及本地提交后按常设规则推送，不夹带其他Agent修改。
 
-
-
+> **2026-11-30（NEXT60 R2）：终端视图补齐 + 入口边界记录**
+>
+> - 新增纯视图模块 `packages/tui/src/cli/instruction-window-view.ts`（容量/期限、活跃/排队/终态三区、
+>   逐行等待时长与 `[OVERDUE]` 提示；时钟不可解析时标 `unknown`，不谎报超期）。
+> - `instruction list` 文本输出改由该视图渲染：**新增终态区与期限提示**；JSON 契约不变
+>   （仍为 `windowCapacity/activeInstructions/queuedInstructions/terminalInstructions`）。
+> - 反例：`tests/tui/unit/smart01-instruction-tui-state.test.ts`（8 条，含"列表命令已接新视图"的接线断言）。
+> - **入口边界（如实）**：本仓 TUI 实为 CLI（无交互式 TUI 面板）；GUI 在独立 UI 仓。
+>   因此卡面"TUI 面板 + GUI 入口"在本仓**不产生可实现代码**，作为产品面边界记录，不冒充已交付。

@@ -10,6 +10,10 @@ import path from "node:path";
 import { runConfigSchema } from "../../../core/src/core/schemas.js";
 import { resolveHostUserIdentifier } from "../../../core/src/core/host-user-context.js";
 import { bootstrapCli } from "./bootstrap.js";
+import {
+  buildInstructionWindowView,
+  renderInstructionWindowText,
+} from "./instruction-window-view.js";
 import { writeDiagnosticText, EXIT_CODES, failWith, logToStderr, printJson } from "./json-output.js";
 import { writeRuntimeDiagnosticsReport } from "./runtime-diagnostics-report.js";
 import {
@@ -995,6 +999,8 @@ export interface InstructionAcceptCommandOptions {
 export interface InstructionListCommandOptions {
   stateDirectory: string;
   isJsonOutput: boolean;
+  /** 显式当前时间（ISO 8601；缺省当前时间）。只影响终端视图的期限提示。 */
+  nowIso?: string;
 }
 
 export interface InstructionDeadlineCommandOptions {
@@ -1375,20 +1381,6 @@ export async function executeInstructionListCommand(
     );
     const store = new InstructionWindowStore({ baseDirectory: options.stateDirectory });
     const snapshot = await store.snapshot();
-    const describeRecord = (record: {
-      instructionIdentifier: string;
-      instructionText: string;
-      state: string;
-      admittedAtIso: string;
-    }): string =>
-      "  " +
-      record.instructionIdentifier +
-      " [" +
-      record.state +
-      "] " +
-      record.admittedAtIso +
-      " " +
-      record.instructionText;
     if (options.isJsonOutput) {
       printJson({
         windowCapacity: snapshot.windowCapacity,
@@ -1397,19 +1389,11 @@ export async function executeInstructionListCommand(
         terminalInstructions: snapshot.terminalInstructions,
       });
     } else {
-      process.stdout.write(
-        "capacity: " +
-          String(snapshot.windowCapacity) +
-          "\nactive: " +
-          String(snapshot.activeInstructions.length) +
-          "\n" +
-          snapshot.activeInstructions.map(describeRecord).join("\n") +
-          "\nqueued: " +
-          String(snapshot.queuedInstructions.length) +
-          "\n" +
-          snapshot.queuedInstructions.map(describeRecord).join("\n") +
-          "\n",
-      );
+      const view = buildInstructionWindowView({
+        snapshot,
+        nowIso: options.nowIso ?? new Date().toISOString(),
+      });
+      process.stdout.write(renderInstructionWindowText(view));
     }
     return EXIT_CODES.SUCCESS;
   } catch (error) {
