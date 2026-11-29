@@ -13,7 +13,7 @@
 | 阶段 | 内容 | 状态 | 主要产出 |
 |---|---|---|---|
 | **P1** | 完成判定三角化（`CompletionDecision` 聚合器） | **done（2026-11-26）** | `mission-completion-decision.ts`（134 行）+ 7 条反例；`main-controller` 该段 −53 行 |
-| **P2** | `public-sdk` 按 FR 拆子门面 | **进行中**（五域 + getter + Goal/Permission CLI 已切；Mission 写路径保留） | 5 个 facet、24 个方法、35 条单测 |
+| **P2** | `public-sdk` 按 FR 拆子门面 | **进行中**（五域 + 摘要域 + getter；CLI 窄依赖已强制） | 6 个 facet、29 个方法、43 条单测 |
 | **P3** | 权限判定迁出 `PermissionResolutionService` | **完成** | `permission-resolution-service.ts`（端口注入）+ 17 条反例；控制器只注入端口 |
 | **P4** | 目标门禁适配器 `GoalDispatchGateAdapter` | 未开始 | 封装 `goal-gate-cache` + 契约/状态读取 |
 | **P5** | 矩阵治理 + `createApplicationRuntime` 选项分组 | 未开始 | `docs/design/DESIGN_MATRIX.md`、import 规则、子配置对象 |
@@ -160,5 +160,5 @@ task-chain → receipts → independent-verdict
 | `main-controller.ts` 行数 | 6183 | 6160 | < 4500 |
 | `main-controller.ts` import 数 | 107 | 107（P1 未减） | < 70 |
 | `application-runtime.ts` 行数 | 5734 | 5734 | < 4500 |
-| `public-sdk.ts` 行数 | 8540 | **8092**（DTO 类型拆到 `public-sdk-types.ts` 435 行） | 拆分后单文件 < 3000（未达；类型已拆、实现仍在） |
+| `public-sdk.ts` 行数 | 8540 | **7832**（DTO 拆到 `public-sdk-types.ts` 435 行；摘要域拆到 `summary-facet.ts` 367 行） | 拆分后单文件 < 3000（未达；类型已拆、实现仍在） |
 | 分支覆盖率 | 83.05% | **83.3%**（P5 后实测） | ≥ 83.05%（达 85% 全局阈值仍差 1.7pp，属既有 B9 缺口） |

@@ -9007,3 +9007,14 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 运行时辅助函数 `toPublicRecoveryMissionView` 留在门面（类型文件不放实现）；未使用导入随之清理。
 > - `public-sdk.ts`：**8512 → 8092 行**（−420）。
 > - 门禁：typecheck/lint 0；build 成功；全量（排除 4 个受本机策略阻止的 helper 文件）**1029 files / 6488 tests 全过**。
+
+> **P2 续：摘要子门面 `SummaryFacet`（2026-11-29）**
+>
+> - 新增 `public-sdk-facets/summary-facet.ts`（367 行）：`publishSummarySource`、
+>   `publishReportSummarySourceFromArchive`、`listSummarySources`、`readSummaryView`、
+>   `expandSummarySectionView`（+ 私有 chunk 投影）；宿主端口：状态目录、主 Agent 实例、索引存储、错误构造。
+> - 门面保留同签名委托并新增 `facade.summary` getter；`public-sdk.ts` **8092 → 7832 行**（−260）。
+> - 反例 8 条（列来源、not-found、stale-cursor、chunk-not-found、无状态目录、空条目诚实空结果、
+>   未知来源 fail-closed、关闭态不触达存储）。
+> - 门禁：typecheck/lint 0；**6488 tests 全过**；仅 4 个 sandbox-helper 集成文件（18 条）因**本机应用控制策略**
+>   阻止 `sandbox-helper.exe` 失败（环境，非回归；Linux CI 会自动跳过）。

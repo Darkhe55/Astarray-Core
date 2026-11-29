@@ -258,6 +258,7 @@ import {
 } from "./tools/parameter-authorization-settings-store.js";
 import { PermissionFacet } from "./public-sdk-facets/permission-facet.js";
 import { OpsFacet } from "./public-sdk-facets/ops-facet.js";
+import { SummaryFacet } from "./public-sdk-facets/summary-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
 import { ContextFacet } from "./public-sdk-facets/context-facet.js";
 import { MissionFacet } from "./public-sdk-facets/mission-facet.js";
@@ -796,18 +797,9 @@ export type {
 import { createApplicationRuntime } from "./application/application-runtime.js";
 import { DomainError } from "./core/errors.js";
 import type { RecoveryCenterController } from "./orchestration/recovery-center-controller.js";
+import type { SummaryChunk, SummaryDetailLevel } from "./summarization/summary-manifest.js";
 import {
-  createManifestChunkReader,
-  createSummaryCursor,
-  readSummaryPage,
-  type SummaryChunk,
-  type SummaryDetailLevel,
-} from "./summarization/summary-manifest.js";
-import {
-  buildConversationSummaryEntries,
-  buildDeferredFileSummaryEntries,
   buildLocalExtractiveNarrative,
-  buildReportSummaryEntries,
   buildWorkArchiveSummaryEntries,
   type ConversationSummaryTurn,
   type DeferredFileSummaryRecord,
@@ -852,10 +844,8 @@ export {
   type ReportSummaryRecord,
   type WorkArchiveSummarySourceInput,
 } from "./summarization/summary-source-adapters.js";
-import { measureSummaryOperation } from "./summarization/summary-resource-metrics.js";
 import { advanceSummaryGeneration } from "./summarization/summary-generation-service.js";
 import { SummaryIndexStore } from "./summarization/summary-index-store.js";
-import type { SummarySourceEntry } from "./summarization/summary-fact-extractor.js";
 import { buildRuntimeGuidanceEvent } from "./runtime-guidance/runtime-guidance.js";
 import {
   AccuracyCompletionGate,
@@ -3927,6 +3917,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private goalFacetInstance: GoalFacet | null = null;
   private contextFacetInstance: ContextFacet | null = null;
   private missionFacetInstance: MissionFacet | null = null;
+  private summaryFacetInstance: SummaryFacet | null = null;
 
   get permission(): PermissionFacet {
     return this.createPermissionFacet();
@@ -3946,6 +3937,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   get mission(): MissionFacet {
     return this.createMissionFacet();
+  }
+
+  get summary(): SummaryFacet {
+    return this.createSummaryFacet();
   }
 
   /**
@@ -4329,6 +4324,21 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
     }
     return this.missionSubmissionServiceInstance;
+  }
+
+  /** P2 续：摘要子门面的窄接口装配（首次构造后缓存）。 */
+  private createSummaryFacet(): SummaryFacet {
+    if (this.summaryFacetInstance === null) {
+      this.summaryFacetInstance = new SummaryFacet({
+        assertOpen: () => this.assertOpen(),
+        mainAgentInstanceId: this.runtime.mainAgentInstanceId,
+        stateDirectory: this.stateDirectory,
+        createSummaryIndexStore: async () => await this.createSummaryIndexStore(),
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.summaryFacetInstance;
   }
 
   /** AXIOMATIC-DESIGN P2：mission 只读查询子门面的窄接口装配（首次构造后缓存）。 */
@@ -4887,6 +4897,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 这是**真实的能力边界**，不是本模块的缺陷；**不得**为了让"接线"看起来完整
    * 而凭空造一个假数据源（卡内 §2 明令"**无真实 usage 标为未测，不杜撰**"）。
    */
+  /** SUM-01-04：发布摘要来源（已迁入 summary-facet）。 */
   async publishSummarySource(input: {
     sourceIdentifier: string;
     detailLevel?: SummaryDetailLevel;
@@ -4894,166 +4905,25 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     | { sourceKind: "conversation"; turns: ConversationSummaryTurn[] }
     | { sourceKind: "report"; reports: ReportSummaryRecord[] }
     | { sourceKind: "deferred-file"; deferredFiles: DeferredFileSummaryRecord[] }
-  )): Promise<{
-    sourceKind: PublicSummarySourceSummary["sourceKind"];
-    sourceIdentifier: string;
-    manifestRevision: number;
-    chunkCount: number;
-    coveredThroughSourceRevision: number;
-    entryCount: number;
-    generatorVersion: string;
-  }> {
-    this.assertOpen();
-    const store = await this.createSummaryIndexStore();
-    const generatorVersion = "local-extractive-1";
-    const sourceIdentifier = input.sourceIdentifier;
-    const emptyOutcome = () => ({
-      sourceKind: input.sourceKind,
-      sourceIdentifier,
-      manifestRevision: 0,
-      chunkCount: 0,
-      coveredThroughSourceRevision: 0,
-      entryCount: 0,
-      generatorVersion,
-    });
-
-    let entries: SummarySourceEntry[];
-    switch (input.sourceKind) {
-      case "conversation": {
-        entries = buildConversationSummaryEntries({
-          sessionIdentifier: sourceIdentifier,
-          turns: input.turns,
-        });
-        break;
-      }
-      case "report": {
-        entries = buildReportSummaryEntries({ reports: input.reports });
-        break;
-      }
-      case "deferred-file": {
-        entries = buildDeferredFileSummaryEntries({
-          deferredFiles: input.deferredFiles,
-        });
-        break;
-      }
-      default: {
-        // 类型系统已排除；此处 fail-closed（不猜测来源种类）。
-        throw new PublicApplicationError(
-          "unsupported-summary-source-kind",
-          "不支持的摘要来源种类：" + String((input as { sourceKind?: unknown }).sourceKind),
-        );
-      }
-    }
-
-    if (entries.length === 0) {
-      return emptyOutcome();
-    }
-
-    const generation = await advanceSummaryGeneration({
-      store,
-      agentInstanceId: this.runtime.mainAgentInstanceId,
-      sourceKind: input.sourceKind,
-      sourceIdentifier,
-      entries,
-      narrativeGenerator: {
-        generateNarrative: async (generationInput) =>
-          buildLocalExtractiveNarrative(generationInput.facts),
-      },
-      generatorVersion,
-    });
-    if (generation.manifest === null) {
-      return emptyOutcome();
-    }
-    return {
-      sourceKind: input.sourceKind,
-      sourceIdentifier,
-      manifestRevision: generation.manifest.manifestRevision,
-      chunkCount: generation.manifest.chunks.length,
-      coveredThroughSourceRevision: generation.manifest.coveredThroughSourceRevision,
-      entryCount: entries.length,
-      generatorVersion,
-    };
+  )) {
+    return await this.createSummaryFacet().publishSummarySource(input);
   }
 
-  /** 列出当前会话 Agent 已发布的摘要来源（不含路径与正文）。 */
-  /**
-   * SUM-01-04：**从真实报告存档取数**并发布报告来源摘要（补上"真实数据源接线"）。
-   *
-   * 为什么需要它：`publishSummarySource()` 要求调用方**直接把条目数组传进来**
-   * ⇒ 没有任何路径能**从已落盘的真实存档取数**，于是"报告来源"在生产上不可达
-   * （调用方要么自己读盘再拼装，要么根本无法发布）。
-   *
-   * 语义：
-   *  - 读**真实**报告存档（`stateDirectory/main-agent-reports`）的索引与报告正文；
-   *  - 映射为可回溯条目（`报告#任务`），交由既有 `publishSummarySource` 发布；
-   *  - **空任务** ⇒ `entryCount: 0`/`manifestRevision: 0`（不发布空清单冒充成功）；
-   *  - 存档中缺字段/不可读的报告**逐条跳过**，不让整批失败。
-   */
+  /** SUM-01-04：从真实报告存档取数并发布报告来源摘要（已迁入 summary-facet）。 */
   async publishReportSummarySourceFromArchive(input: {
     missionId: string;
     sourceIdentifier: string;
     detailLevel?: SummaryDetailLevel;
-  }): Promise<{
-    sourceKind: PublicSummarySourceSummary["sourceKind"];
-    sourceIdentifier: string;
-    manifestRevision: number;
-    chunkCount: number;
-    coveredThroughSourceRevision: number;
-    entryCount: number;
-    generatorVersion: string;
-  }> {
-    this.assertOpen();
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError(
-        "summary-unavailable",
-        "应用未绑定状态目录，无法读取报告存档",
-      );
-    }
-    const { MainAgentReportArchiveIngestor } = await import(
-      "./orchestration/main-agent-report-archive.js"
-    );
-    const ingestor = new MainAgentReportArchiveIngestor({
-      baseDirectory: this.stateDirectory,
-    });
-    const indexEntries = await ingestor.readIndex(input.missionId);
-    const reports: Array<{
-      reportIdentifier: string;
-      taskIdentifier: string;
-      summaryText: string;
-      recordedAtIso: string;
-    }> = [];
-    for (const indexEntry of indexEntries) {
-      const report = await ingestor.readReport(input.missionId, indexEntry.reportId);
-      if (report === null) {
-        /** 索引有、正文不可读 ⇒ **跳过该条**，不让整批失败。 */
-        continue;
-      }
-      reports.push({
-        reportIdentifier: report.reportId,
-        taskIdentifier: report.taskBundleId,
-        summaryText: report.summary,
-        recordedAtIso: report.createdAtIso,
-      });
-    }
-    return await this.publishSummarySource({
-      sourceKind: "report",
-      sourceIdentifier: input.sourceIdentifier,
-      reports,
-      ...(input.detailLevel === undefined ? {} : { detailLevel: input.detailLevel }),
-    });
+  }) {
+    return await this.createSummaryFacet().publishReportSummarySourceFromArchive(input);
   }
 
+  /** 列出当前会话 Agent 已发布的摘要来源（已迁入 summary-facet）。 */
   async listSummarySources(): Promise<PublicSummarySourceSummary[]> {
-    this.assertOpen();
-    const store = await this.createSummaryIndexStore();
-    const views = await store.listSourceKeys(this.runtime.mainAgentInstanceId);
-    return views.map((view) => ({ ...view }));
+    return await this.createSummaryFacet().listSummarySources();
   }
 
-  /**
-   * 默认摘要读取（四级详细度）。`expectedManifestRevision` 用于翻页一致性：
-   * 清单已前进时拒绝，避免把跨 revision 的页拼在一起。
-   */
+  /** 默认摘要读取（已迁入 summary-facet）。 */
   async readSummaryView(input: {
     sourceIdentifier: string;
     sourceKind?: PublicSummarySourceSummary["sourceKind"];
@@ -5064,147 +4934,17 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     maximumExcerptCharacters?: number;
     maximumReturnUnitCount?: number;
   }): Promise<PublicSummaryView> {
-    this.assertOpen();
-    const store = await this.createSummaryIndexStore();
-    const key = {
-      agentInstanceId: this.runtime.mainAgentInstanceId,
-      sourceKind: input.sourceKind ?? ("work-archive" as const),
-      sourceIdentifier: input.sourceIdentifier,
-    };
-    const manifest = await store.readManifest(key);
-    if (manifest === null) {
-      throw new PublicApplicationError(
-        "summary-not-found",
-        "没有已发布的摘要来源: " + input.sourceIdentifier,
-      );
-    }
-    if (
-      input.expectedManifestRevision !== undefined &&
-      input.expectedManifestRevision !== manifest.manifestRevision
-    ) {
-      throw new PublicApplicationError(
-        "stale-cursor",
-        "摘要清单已前进（期望 r" +
-          String(input.expectedManifestRevision) +
-          "，现有 r" +
-          String(manifest.manifestRevision) +
-          "），请重新取页",
-      );
-    }
-    const detailLevel = input.detailLevel ?? "summary";
-    const cursor = createSummaryCursor({
-      manifest,
-      detailLevel,
-      nextChunkIndex: input.pageIndex ?? 0,
-    });
-    const page = readSummaryPage({
-      manifest,
-      cursor,
-      pageSize: input.pageSize ?? 10,
-      chunkReader: createManifestChunkReader(manifest),
-      ...(input.maximumReturnUnitCount !== undefined
-        ? { maximumReturnUnitCount: input.maximumReturnUnitCount }
-        : {}),
-    });
-    const maximumExcerptCharacters = input.maximumExcerptCharacters ?? 400;
-    const { metrics } = await measureSummaryOperation({
-      operation: async () => page,
-      readManifestFileBytes: async () => store.manifestFileSizeBytes(key),
-      extract: (measured) => ({
-        chunkCount: manifest.chunks.length,
-        narrativeCharacterCount: manifest.narrativeText?.length ?? 0,
-        returnedUnitCount: measured.returnedUnitCount,
-        sourceAccessCount: 0,
-        isReturnBounded: measured.isReturnBounded,
-        diskReadOperationCount: 1,
-      }),
-    });
-    return {
-      kind: "page",
-      sourceIdentifier: input.sourceIdentifier,
-      detailLevel,
-      manifestRevision: manifest.manifestRevision,
-      chunks: page.chunks.map((chunk) =>
-        this.toPublicSummaryChunk(chunk, maximumExcerptCharacters),
-      ),
-      hasMore: page.nextCursor !== null,
-      nextPageIndex: page.nextCursor?.nextChunkIndex ?? null,
-      coverage: {
-        coveredThroughSourceRevision:
-          page.coverage.coveredThroughSourceRevision,
-        pendingSourceRevisions: [...page.coverage.pendingSourceRevisions],
-        chunkCount: page.coverage.chunkCount,
-      },
-      themeSummaries: page.themeSummaries,
-      isReturnBounded: page.isReturnBounded,
-      returnedUnitCount: page.returnedUnitCount,
-      resourceMetrics: { ...metrics },
-    };
+    return await this.createSummaryFacet().readSummaryView(input);
   }
 
-  /** 章节展开：定点取一节（有界节选 + 证据指针）。 */
+  /** 章节展开（已迁入 summary-facet）。 */
   async expandSummarySectionView(input: {
     sourceIdentifier: string;
     chunkIdentifier: string;
     sourceKind?: PublicSummarySourceSummary["sourceKind"];
     maximumExcerptCharacters?: number;
   }): Promise<PublicSummarySectionView> {
-    this.assertOpen();
-    const store = await this.createSummaryIndexStore();
-    const key = {
-      agentInstanceId: this.runtime.mainAgentInstanceId,
-      sourceKind: input.sourceKind ?? ("work-archive" as const),
-      sourceIdentifier: input.sourceIdentifier,
-    };
-    const manifest = await store.readManifest(key);
-    if (manifest === null) {
-      throw new PublicApplicationError(
-        "summary-not-found",
-        "没有已发布的摘要来源: " + input.sourceIdentifier,
-      );
-    }
-    const chunk = manifest.chunks.find(
-      (candidate) => candidate.chunkIdentifier === input.chunkIdentifier,
-    );
-    if (chunk === undefined) {
-      throw new PublicApplicationError(
-        "chunk-not-found",
-        "摘要清单中不存在该章节: " + input.chunkIdentifier,
-      );
-    }
-    const maximumExcerptCharacters = input.maximumExcerptCharacters ?? 800;
-    const { metrics } = await measureSummaryOperation({
-      operation: async () => chunk,
-      readManifestFileBytes: async () => store.manifestFileSizeBytes(key),
-      extract: () => ({
-        chunkCount: manifest.chunks.length,
-        narrativeCharacterCount: manifest.narrativeText?.length ?? 0,
-        returnedUnitCount: chunk.estimatedUnitCount,
-        sourceAccessCount: 0,
-        isReturnBounded: chunk.summaryText.length > maximumExcerptCharacters,
-        diskReadOperationCount: 1,
-      }),
-    });
-    return {
-      kind: "section",
-      sourceIdentifier: input.sourceIdentifier,
-      chunkIdentifier: chunk.chunkIdentifier,
-      sourceRevisionFrom: chunk.sourceRevisionFrom,
-      sourceRevisionTo: chunk.sourceRevisionTo,
-      manifestRevision: manifest.manifestRevision,
-      excerpt: chunk.summaryText.slice(0, maximumExcerptCharacters),
-      isExcerptBounded: chunk.summaryText.length > maximumExcerptCharacters,
-      narrativeExcerpt:
-        manifest.narrativeText === null
-          ? null
-          : manifest.narrativeText.slice(0, maximumExcerptCharacters),
-      evidencePointers: chunk.evidencePointers.map((pointer) => ({
-        sourceIdentifier: pointer.sourceIdentifier,
-        sourceRevision: pointer.sourceRevision,
-        contentHash: pointer.contentHash,
-      })),
-      resourceMetrics: { ...metrics },
-    };
+    return await this.createSummaryFacet().expandSummarySectionView(input);
   }
 
   // ─── AUTH-SCOPE-03：范围授权公共入口（预演/单次授权/登记工程根） ───
