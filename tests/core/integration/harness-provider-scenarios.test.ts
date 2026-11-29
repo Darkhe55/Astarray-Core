@@ -24,6 +24,8 @@ import {
 } from "../../../packages/core/src/runtime/openai-compatible-provider-registration.js";
 import { ProviderRuntimeRegistry } from "../../../packages/core/src/runtime/provider-runtime-registry.js";
 import {
+  sseTextDelta,
+  sseToolCallDelta,
   startFakeProviderServer,
   type FakeProviderServer,
 } from "../../support/fake-provider-server.js";
@@ -240,5 +242,64 @@ describe("HARNESS-PROVIDER-01：Core 作为 harness 的黄金场景", () => {
     const result = await runToTerminal(application, "无完成事件探针");
 
     expect(result.status).not.toBe("done");
+  });
+
+  it("⑦ SSE 按字节分片返回工具调用 ⇒ 解析器跨 chunk 组装后照常执行", async () => {
+    await writeFixture("harness-frag.txt", FIXTURE_CONTENT_A);
+    const frame = sseToolCallDelta({
+      toolName: "readFile",
+      argumentsJson: JSON.stringify({ filePath: "harness-frag.txt" }),
+      toolCallId: "tc-frag",
+    });
+    /** 切成 7 字符一片：真实网络里 SSE 帧几乎不会一次到齐。 */
+    const chunks: string[] = [];
+    for (let offset = 0; offset < frame.length; offset += 7) {
+      chunks.push(frame.slice(offset, offset + 7));
+    }
+    const server = await startServer([
+      { kind: "chunked-raw", chunks },
+      { kind: "text", text: "分片也读到了。\n" + completionMarkerLine() },
+    ]);
+    const application = await createApplication(server.endpoint);
+    const result = await runToTerminal(application, "分片返回工具调用");
+
+    expect(result.status).toBe("done");
+    const toolMessages = toolMessagesOf(server.requests[1] as { rawBody: string });
+    expect(toolMessages).toHaveLength(1);
+    expect(String(toolMessages[0]?.content)).toContain(FIXTURE_CONTENT_A);
+  });
+
+  it("⑧ 同一响应里文本 + 工具调用混排 ⇒ 工具仍被执行、观察回填", async () => {
+    await writeFixture("harness-mixed.txt", FIXTURE_CONTENT_B);
+    const mixedBody =
+      sseTextDelta("我先读取文件，再汇报。") +
+      sseToolCallDelta({
+        toolName: "readFile",
+        argumentsJson: JSON.stringify({ filePath: "harness-mixed.txt" }),
+        toolCallId: "tc-mixed",
+      });
+    const server = await startServer([
+      { kind: "raw", sseBody: mixedBody },
+      { kind: "text", text: "已读取。\n" + completionMarkerLine() },
+    ]);
+    const application = await createApplication(server.endpoint);
+    const result = await runToTerminal(application, "混排响应");
+
+    expect(result.status).toBe("done");
+    const toolMessages = toolMessagesOf(server.requests[1] as { rawBody: string });
+    expect(toolMessages).toHaveLength(1);
+    expect(String(toolMessages[0]?.content)).toContain(FIXTURE_CONTENT_B);
+  });
+
+  it("⑨ 上游不应答（断流/超时）⇒ 有界失败、非 done、进程不崩", async () => {
+    const server = await startServer([{ kind: "hang" }]);
+    const application = await createApplication(server.endpoint);
+    const startedAt = Date.now();
+    const result = await runToTerminal(application, "触发上游挂起");
+    const elapsed = Date.now() - startedAt;
+
+    expect(result.status).not.toBe("done");
+    expect(elapsed).toBeLessThan(45_000);
+    expect(server.requests.length).toBeGreaterThanOrEqual(1);
   });
 });

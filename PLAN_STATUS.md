@@ -9100,3 +9100,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 新增 6 个黄金场景（`tests/core/integration/harness-provider-scenarios.test.ts`）：文本直答、一次工具调用
 >   观察回填、多轮工具、非法参数、Provider 500、缺完成事件；并用 6 条基础设施自检钉住服务端契约。
 > - 门禁：typecheck/lint 0；**1037 files / 6541 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok；build 成功。
+
+> **HARNESS-PROVIDER-01 追加场景（2026-11-30）**
+>
+> - 假 Provider 新增 `chunked-raw`（按字节分片 + 可选间隔）与 `hang`（不应答）两种步骤；
+>   `close()` 先 `closeAllConnections()` 再关闭，避免挂起连接阻塞清理。
+> - 黄金场景追加三条：分片工具调用、文本+工具调用混排、上游挂起/超时（有界失败）。
+> - 门禁：typecheck/lint 0；**1037 files / 6545 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。

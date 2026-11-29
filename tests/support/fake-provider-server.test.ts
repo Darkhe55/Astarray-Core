@@ -134,6 +134,15 @@ describe("假 Provider 服务端：自身契约", () => {
     expect(server.requests).toHaveLength(3);
   });
 
+  it("⑦ 分片步骤 ⇒ 按序写出全部 chunk（跨 chunk 组装由上层解析器负责）", async () => {
+    const frame = sseToolCallDelta({ toolName: "readFile", argumentsJson: '{"filePath":"a"}' });
+    const chunks = [frame.slice(0, 7), frame.slice(7, 21), frame.slice(21)];
+    const server = await start([{ kind: "chunked-raw", chunks }]);
+    const response = await postJson(server.endpoint, {});
+    expect(response.status).toBe(200);
+    expect(response.text).toBe(frame);
+  });
+
   it("⑥ SSE 帧辅助函数与步骤渲染共用同一形状（防止两套实现漂移）", () => {
     const textFrame = sseTextDelta("x");
     const toolFrame = sseToolCallDelta({ toolName: "t", argumentsJson: "{}" });

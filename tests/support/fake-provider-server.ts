@@ -27,7 +27,14 @@ export type FakeProviderStep =
   /** HTTP 错误（状态码 + 纯文本体）。 */
   | { readonly kind: "http-error"; readonly status: number; readonly body?: string }
   /** 直接把原始 SSE 文本写回（用于畸形/分片/空响应等场景）。 */
-  | { readonly kind: "raw"; readonly sseBody: string };
+  | { readonly kind: "raw"; readonly sseBody: string }
+  /**
+   * **按字节分片**写回（2026-11-30）：证明流式解析器能跨 chunk 组装工具调用/文本；
+   * `chunkDelayMs` > 0 时逐片间隔写出，模拟真实网络抖动。
+   */
+  | { readonly kind: "chunked-raw"; readonly chunks: readonly string[]; readonly chunkDelayMs?: number }
+  /** 永不应答（直到连接被关闭），用于超时/断流场景。 */
+  | { readonly kind: "hang" };
 
 export interface FakeProviderRequest {
   readonly index: number;
@@ -89,6 +96,20 @@ export function sseToolCallDelta(input: {
   );
 }
 
+async function writeChunks(
+  response: http.ServerResponse,
+  chunks: readonly string[],
+  delayMs: number,
+): Promise<void> {
+  for (const chunk of chunks) {
+    if (response.writableEnded || response.destroyed) return;
+    response.write(chunk);
+    if (delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 function renderStep(step: FakeProviderStep): { status: number; contentType: string; body: string } {
   switch (step.kind) {
     case "text":
@@ -115,6 +136,10 @@ function renderStep(step: FakeProviderStep): { status: number; contentType: stri
         contentType: "text/event-stream; charset=utf-8",
         body: step.sseBody,
       };
+    case "chunked-raw":
+    case "hang":
+      /** 已在请求处理函数里单独处理（需要写出时序，不能一次性渲染）。 */
+      throw new Error("该步骤类型不接受一次性渲染: " + step.kind);
     default: {
       const exhaustive: never = step;
       throw new Error("未知的假 Provider 步骤: " + String(exhaustive));
@@ -158,6 +183,20 @@ export async function startFakeProviderServer(options: {
       requests.push({ index, headers: request.headers, rawBody, json });
 
       const step = steps[Math.min(index, steps.length - 1)] as FakeProviderStep;
+      if (step.kind === "hang") {
+        /** 永不应答：由客户端超时或 close() 断开。 */
+        return;
+      }
+      if (step.kind === "chunked-raw") {
+        response.writeHead(200, {
+          "content-type": "text/event-stream; charset=utf-8",
+          connection: "close",
+        });
+        void writeChunks(response, step.chunks, step.chunkDelayMs ?? 0).then(() => {
+          response.end();
+        });
+        return;
+      }
       const rendered = renderStep(step);
       response.writeHead(rendered.status, {
         "content-type": rendered.contentType,
@@ -178,6 +217,8 @@ export async function startFakeProviderServer(options: {
     baseUrl,
     requests,
     async close() {
+      /** hang/长连接场景：先把活动连接断开，否则 http.Server.close 会一直等待。 */
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
