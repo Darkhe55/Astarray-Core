@@ -9107,3 +9107,13 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   `close()` 先 `closeAllConnections()` 再关闭，避免挂起连接阻塞清理。
 > - 黄金场景追加三条：分片工具调用、文本+工具调用混排、上游挂起/超时（有界失败）。
 > - 门禁：typecheck/lint 0；**1037 files / 6545 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R1：任务卡一致性对账（2026-11-30）**
+>
+> - 产出 [STATUS_CARD_CONSISTENCY_2026-11-30](docs/reports/STATUS_CARD_CONSISTENCY_2026-11-30.md)：
+>   12 组在范围卡逐卡核对「卡片声明 vs 代码/测试证据」（L1 存在性，不做夸大）。
+> - 重要更正：**PROJECT-01 的"跨项目 I/O 未接线"已过期**——端口与受控默认实现已接、20 个测试文件存在；
+>   W1 缩为"验收/文档收口"。SMART-01 缩为"TUI + GUI 两入口"（CLI 已在）。
+> - 真缺口集中在：ALIGN-04 自动触发、COORD-05 整卡装配、HISTORY-01 TUI 视图、RELOCATE-01 GUI 共用服务、
+>   EXEC-01 输出扫描闸/SDK 执行入口、LESSON-03 接线、COMM-01-02 剩余、OBS-01 默认开关（用户决策）。
+> - 三条用户决策项待定：OBS-01 默认开启、TOKTRACE-01 热路径/跨 mission、REMOTE-01 处置。
