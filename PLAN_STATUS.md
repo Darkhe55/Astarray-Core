@@ -8999,3 +8999,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 修复：测试改为"陈旧 ⇒ 用响应回传的 `toolDefinitionRevision` + 唯一请求标识重试（最多 3 次）"，
 >   三次请求（已分配/未知工具/missing-capability）统一走该助手；不绕过陈旧判定。
 > - 本地：typecheck/lint 0，目标用例通过。
+
+> **P2 续：SDK 公开 DTO 类型拆分（2026-11-29）**
+>
+> - 新增 `packages/core/src/public-sdk-types.ts`（435 行）：33 个 `Public*` DTO 类型整体迁出；
+>   门面用 `export * from "./public-sdk-types.js"` 再导出（导入路径/名字不变），并按需 `import type` 供内部使用。
+> - 运行时辅助函数 `toPublicRecoveryMissionView` 留在门面（类型文件不放实现）；未使用导入随之清理。
+> - `public-sdk.ts`：**8512 → 8092 行**（−420）。
+> - 门禁：typecheck/lint 0；build 成功；全量（排除 4 个受本机策略阻止的 helper 文件）**1029 files / 6488 tests 全过**。
