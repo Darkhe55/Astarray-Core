@@ -63,8 +63,19 @@ export type SandboxBrokerDecision =
       readonly detail: string;
     };
 
+/**
+ * 平台感知归一化。
+ *
+ * CI-LINUX-01（2026-11-29）：此前用宿主 `path.normalize`，在 Linux 上处理 Windows 路径会
+ * 得到错误结果（而 Windows 上又用宿主 `path.sep` 判段边界）。纯判定层必须**显式按平台**归一化，
+ * 否则同一份策略在不同宿主上得出不同准入结论。
+ */
+function platformPathApi(platform: NodeJS.Platform): typeof path.win32 {
+  return platform === "win32" ? path.win32 : path.posix;
+}
+
 function normalizeForComparison(value: string, platform: NodeJS.Platform): string {
-  const normalized = path.normalize(value);
+  const normalized = platformPathApi(platform).normalize(value);
   return platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
@@ -77,7 +88,8 @@ export function isPathWithinRoot(
   const candidate = normalizeForComparison(candidatePath, platform);
   const root = normalizeForComparison(rootPath, platform).replace(/[\\/]+$/u, "");
   if (candidate === root) return true;
-  const withSeparator = root.endsWith(path.sep) ? root : root + path.sep;
+  const separator = platform === "win32" ? "\\" : "/";
+  const withSeparator = root.endsWith(separator) ? root : root + separator;
   return candidate.startsWith(withSeparator);
 }
 
@@ -100,8 +112,17 @@ export function evaluateSandboxBrokerRequest(input: {
   readonly authenticatedCallerSid: string | null;
   readonly policy: SandboxBrokerPolicy;
   readonly seenRequestIdentifiers?: ReadonlySet<string>;
+  /**
+   * CI-LINUX-01：路径语义所属平台（缺省宿主平台）。
+   *
+   * 显式传入用于跨平台确定性测试与"按策略平台评估"——例如 Windows broker 的策略在 Linux
+   * 测试宿主上评估时，不能因宿主是 POSIX 就判 `C:\...` 非绝对路径。
+   */
+  readonly platform?: NodeJS.Platform;
 }): SandboxBrokerDecision {
   const { request, authenticatedCallerSid, policy } = input;
+  const platform = input.platform ?? process.platform;
+  const pathApi = platformPathApi(platform);
   const reject = (
     reasonCode: SandboxBrokerRejectionReason,
     detail: string,
@@ -128,12 +149,12 @@ export function evaluateSandboxBrokerRequest(input: {
   if (executablePath === "" || hasControlCharacters(executablePath)) {
     return reject("invalid-request", "可执行文件路径为空或含控制字符。");
   }
-  if (!path.isAbsolute(executablePath)) {
+  if (!pathApi.isAbsolute(executablePath)) {
     return reject("executable-not-allowed", "可执行文件必须是登记过的绝对路径（不接受 PATH 解析）。");
   }
-  const normalizedExecutable = normalizeForComparison(executablePath, process.platform);
+  const normalizedExecutable = normalizeForComparison(executablePath, platform);
   const isExecutableAllowed = environment.allowedExecutablePaths.some(
-    (allowedPath) => normalizeForComparison(allowedPath, process.platform) === normalizedExecutable,
+    (allowedPath) => normalizeForComparison(allowedPath, platform) === normalizedExecutable,
   );
   if (!isExecutableAllowed) {
     return reject("executable-not-allowed", `可执行文件不在登记清单：${executablePath}`);
@@ -142,11 +163,11 @@ export function evaluateSandboxBrokerRequest(input: {
   if (workingDirectory === "" || hasControlCharacters(workingDirectory)) {
     return reject("invalid-request", "工作目录为空或含控制字符。");
   }
-  if (!path.isAbsolute(workingDirectory)) {
+  if (!pathApi.isAbsolute(workingDirectory)) {
     return reject("working-directory-not-allowed", "工作目录必须是绝对路径。");
   }
   const isWorkingDirectoryAllowed = environment.allowedWorkingDirectoryRoots.some((rootPath) =>
-    isPathWithinRoot(workingDirectory, rootPath),
+    isPathWithinRoot(workingDirectory, rootPath, platform),
   );
   if (!isWorkingDirectoryAllowed) {
     return reject("working-directory-not-allowed", `工作目录不在登记根之内：${workingDirectory}`);

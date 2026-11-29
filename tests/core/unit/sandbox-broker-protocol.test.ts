@@ -52,6 +52,11 @@ function evaluate(
       options.callerSid === undefined ? policy.allowedCallerSid : options.callerSid,
     policy: options.overridePolicy ?? policy,
     ...(options.seen === undefined ? {} : { seenRequestIdentifiers: options.seen }),
+    /**
+     * CI-LINUX-01（2026-11-29）：本文件策略是 Windows 形态（SID + `C:\` 路径）。
+     * 显式声明平台，避免"在 Linux 宿主上跑 Windows 策略"时把 `C:\...` 判成非绝对路径。
+     */
+    platform: "win32",
   });
 }
 
@@ -143,5 +148,44 @@ describe("E3 broker 请求准入", () => {
       kind: "rejected",
       reasonCode: "invalid-request",
     });
+  });
+});
+
+describe("CI-LINUX-01：平台感知路径判定", () => {
+  it("⑩ POSIX 平台：/ 路径按 posix 语义判定（不因宿主是 Windows 而误判）", () => {
+    const posixPolicy: SandboxBrokerPolicy = {
+      allowedCallerSid: "S-1-5-21-1000",
+      allowedEnvironments: {
+        "node-basic": {
+          allowedExecutablePaths: ["/opt/node/bin/node"],
+          allowedWorkingDirectoryRoots: ["/work/project-a"],
+        },
+      },
+      maximumMemoryBytes: 1024,
+      maximumProcessCount: 4,
+      maximumTimeoutMilliseconds: 60_000,
+    };
+    const decision = evaluateSandboxBrokerRequest({
+      request: {
+        requestIdentifier: "req-posix",
+        environmentIdentifier: "node-basic",
+        executablePath: "/opt/node/bin/node",
+        arguments: ["-e", "1"],
+        workingDirectory: "/work/project-a/src",
+        resourceLimits: { maximumMemoryBytes: 512, maximumProcessCount: 2 },
+        timeoutMilliseconds: 1000,
+      },
+      authenticatedCallerSid: posixPolicy.allowedCallerSid,
+      policy: posixPolicy,
+      platform: "linux",
+    });
+    expect(decision).toEqual({ kind: "accepted" });
+
+    expect(isPathWithinRoot("/work/project-a-evil", "/work/project-a", "linux")).toBe(false);
+    expect(isPathWithinRoot("/work/project-a/src", "/work/project-a", "linux")).toBe(true);
+  });
+
+  it("⑪ 同一份 Windows 策略在 Linux 宿主上评估 ⇒ 仍按 win32 语义接受", () => {
+    expect(evaluate(buildRequest())).toEqual({ kind: "accepted" });
   });
 });

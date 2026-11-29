@@ -8969,3 +8969,16 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   test:scripts/隐私/解耦规则（此前只有 Windows helper 构建流水线）。
 > - 门禁（本机，排除 4 个受应用控制策略阻止的 helper 测试文件）：**1026 files / 6478 tests 全过**；
 >   test:scripts 62/62；typecheck/lint 0；隐私/解耦规则 ok；build 与 CLI --help 实测通过。
+
+> **CI-LINUX-01 失败修复：broker 纯判定层平台感知（2026-11-29）**
+>
+> - 失败事实（GitHub Actions run 46242963442，job 141283683912）：Node/构建/typecheck/lint/bubblewrap 全过，
+>   **Unit and integration tests 失败**；注解定位到 `tests/core/unit/sandbox-broker-protocol.test.ts`
+>   5 条用例：期望 `accepted / working-directory-not-allowed / resource-limit-exceeded / invalid-request`，
+>   实际全部 `executable-not-allowed`。
+> - 根因（代码缺陷，非环境）：纯判定层用**宿主** `path.isAbsolute`/`path.normalize`/`path.sep` 评估
+>   Windows 形态策略（`C:\...`）；在 Linux 宿主上 `C:\...` 不是绝对路径 ⇒ 提前拒绝，
+>   且 `isPathWithinRoot(..., "win32")` 混用宿主 `path.sep`。
+> - 修复：`evaluateSandboxBrokerRequest` 新增可选 `platform`（缺省宿主），归一化/绝对路径/前缀判定全部按
+>   该平台（`path.win32` / `path.posix`）；测试显式声明 `platform: "win32"`，并新增 2 条 POSIX 语义用例。
+> - 本机门禁：**1029 files / 6488 tests 全过**；typecheck/lint 0。推送后由 CI 复跑验证。
