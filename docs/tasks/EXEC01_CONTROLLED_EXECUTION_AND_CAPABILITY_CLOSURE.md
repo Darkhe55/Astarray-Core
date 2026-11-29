@@ -833,3 +833,16 @@ D5 裁决："模型可见执行输出采用 block，完整扫描得到 clean 后
 > | 脚本化 Provider 经真实装配跑通（读夹具→改代码→processExecution 跑测试→…） | **仍缺（真缺口）** | 无该链路端到端用例；沙箱后端在 CI/本机的可用性另见平台证据 |
 >
 > ⇒ EXEC-01 剩余**只剩第 3 项**（脚本化 Provider 全链路），其它项的"未做"表述已按证据更正。
+
+> **2026-11-30（NEXT60 R7）：脚本化 Provider 全链路的"启动 → 回执回填 → 完成"段已通**
+>
+> - 门面新增两个**宿主注入缝**（缺省 undefined ⇒ 行为不变）：
+>   `sandboxExecutionBackend`（测试/嵌入注入沙箱后端）与 `executionEnvironmentRegistrations`
+>   （启动时登记执行环境；缺省空 ⇒ 进程执行 fail-closed）。
+> - 新增端到端用例 `tests/core/integration/harness-provider-scenarios.test.ts` ⑩：
+>   模型发起 `processExecution{action:"start"}` ⇒ **真实执行控制器启动** ⇒ 回执（含 `executionId`）
+>   回填给模型 ⇒ 完成门禁通过（`done`）。
+> - **边界（如实）**：该用例因"执行归属给 worker、门面主体是 main"而以
+>   `execution-not-authorized` 证明**所有权边界有效**；同主体的有界输出读取与扫描策略由
+>   `exec01-04-sdk-execution-surface.test.ts` 单独覆盖。**仍未做**：在 worker 工具循环内自适应
+>   发起 `readOutput`（需要可回调的假服务端，下一轮再评估）。

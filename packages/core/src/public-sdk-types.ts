@@ -25,6 +25,8 @@ import type {
   ProviderRuntimeCapability,
   ProviderRuntimeRegistry,
 } from "./runtime/provider-runtime-registry.js";
+import type { SandboxExecutionBackend } from "./execution/process-execution-controller.js";
+import type { RegisterExecutionEnvironmentInput } from "./execution/execution-contract.js";
 
 export type PublicTaskStatus =
   | "accepted"
@@ -667,6 +669,18 @@ export interface PublicApplicationOptions {
   allowCorruptedIdempotencyLedger?: boolean;
   /** 模型可用输入空间（token）；用于把全局上下文预算裁剪到模型窗口以内。 */
   modelInputSpaceTokens?: number | null;
+  /**
+   * EXEC-01-02（2026-11-30）：**注入沙箱执行后端**（测试/嵌入缝）。
+   *
+   * 缺省 undefined ⇒ 按平台探测（探测不到 ⇒ 拒绝执行，不降级宿主）；null ⇒ 明确不可用。
+   */
+  sandboxExecutionBackend?: SandboxExecutionBackend | null;
+  /**
+   * EXEC-01-02（2026-11-30）：**启动时登记的执行环境**（宿主提供）。
+   *
+   * 缺省空 ⇒ 进程执行一律因"环境未登记"被拒（fail-closed）。
+   */
+  executionEnvironmentRegistrations?: readonly RegisterExecutionEnvironmentInput[];
 }
 
 /** 公开 Provider 配置：只含受保护凭据引用与允许列表，不含秘密内容。 */

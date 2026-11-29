@@ -9156,3 +9156,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   新增一条 SDK 层跨读取反例（秘密被切到两次读取 ⇒ 第二次 `execution-output-scan-blocked`）作为回归护栏。
 > - EXEC-01 真正剩余：**脚本化 Provider 全链路**（读夹具→改代码→processExecution 跑测试→…），留待后续轮次。
 > - 门禁：typecheck/lint 0；全量测试通过（新增 1 条用例）；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R7：脚本化 Provider × 受控执行首段打通（2026-11-30）**
+>
+> - 门面新增 `sandboxExecutionBackend` / `executionEnvironmentRegistrations` 两个宿主注入缝（缺省行为不变）。
+> - 新 e2e（HARNESS 套件 ⑩）：模型发起 `processExecution start` ⇒ 真实控制器启动 ⇒ 回执回填 ⇒ `done`；
+>   并顺带验证"执行归属给 worker 时门面读取被 `execution-not-authorized` 拒绝"的所有权边界。
+> - 门禁：typecheck/lint 0；**1039 files / 6563 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。

@@ -29,6 +29,13 @@ import {
   startFakeProviderServer,
   type FakeProviderServer,
 } from "../../support/fake-provider-server.js";
+import type {
+  SandboxCapabilityProfile,
+  SandboxExecutionBackend,
+  SandboxExecutionSnapshot,
+  SandboxOutputStreamChunk,
+  SandboxStartOutcome,
+} from "../../../packages/core/src/execution/process-execution-controller.js";
 
 vi.setConfig({ testTimeout: 90_000 });
 
@@ -69,7 +76,26 @@ async function startServer(
   return server;
 }
 
-async function createApplication(endpoint: string): Promise<AstarrayApplicationFacade> {
+async function createApplication(
+  endpoint: string,
+  extras: {
+    sandboxExecutionBackend?: SandboxExecutionBackend | null;
+    executionEnvironmentRegistrations?: ReadonlyArray<{
+      environmentIdentifier: string;
+      toolchainVersion: string;
+      executableIdentifiers: Record<string, string>;
+      allowedInputProjectRelativePrefixes: string[];
+      allowedOutputProjectRelativePrefixes: string[];
+      resourcePolicy: {
+        maximumCpuMilliseconds: number;
+        maximumMemoryBytes: number;
+        maximumProcessCount: number;
+        maximumDiskBytes: number;
+      };
+      isNetworkAllowed: boolean;
+    }>;
+  } = {},
+): Promise<AstarrayApplicationFacade> {
   const registry = new ProviderRuntimeRegistry({
     protectedCredentialStore: {
       doesReferenceExist: async () => true,
@@ -96,6 +122,12 @@ async function createApplication(endpoint: string): Promise<AstarrayApplicationF
       requestTimeoutMilliseconds: 2_000,
     },
     statusPollIntervalMilliseconds: 10,
+    ...(extras.sandboxExecutionBackend === undefined
+      ? {}
+      : { sandboxExecutionBackend: extras.sandboxExecutionBackend }),
+    ...(extras.executionEnvironmentRegistrations === undefined
+      ? {}
+      : { executionEnvironmentRegistrations: extras.executionEnvironmentRegistrations }),
   });
   application.createSession({ sessionId: "session-1", mode: "assist" });
   runningApplications.push(application);
@@ -124,6 +156,39 @@ async function runToTerminal(application: AstarrayApplicationFacade, prompt: str
     });
   }
   return result;
+}
+
+/** EXEC-01-02：测试沙箱后端（只验证"链路可达 + 输出受扫描"，不声称隔离成立）。 */
+function buildEchoSandboxBackend(outputText: string): SandboxExecutionBackend {
+  const snapshots = new Map<string, SandboxExecutionSnapshot>();
+  let sequence = 0;
+  return {
+    async probeCapability(): Promise<SandboxCapabilityProfile> {
+      return {
+        isAvailable: true,
+        backendIdentifier: "harness-test-backend",
+        isolationPrimitiveDescription: "测试后端（非真实隔离）",
+        reasonUnavailable: null,
+      };
+    },
+    async start(): Promise<SandboxStartOutcome> {
+      sequence += 1;
+      const backendExecutionHandle = "handle-" + String(sequence);
+      snapshots.set(backendExecutionHandle, { status: "running", exitCode: null, failureReason: null });
+      return { backendExecutionHandle, status: "running" };
+    },
+    async readStatus(backendExecutionHandle: string): Promise<SandboxExecutionSnapshot> {
+      return snapshots.get(backendExecutionHandle) ?? { status: "failed", exitCode: null, failureReason: "未知句柄" };
+    },
+    async readOutputStream(): Promise<SandboxOutputStreamChunk> {
+      return { text: outputText, nextCursorBytes: Buffer.byteLength(outputText, "utf8"), isTruncated: false };
+    },
+    async cancel(backendExecutionHandle: string): Promise<SandboxExecutionSnapshot> {
+      const cancelled: SandboxExecutionSnapshot = { status: "cancelled", exitCode: null, failureReason: "调用方取消" };
+      snapshots.set(backendExecutionHandle, cancelled);
+      return cancelled;
+    },
+  };
 }
 
 function toolMessagesOf(request: { rawBody: string }): Array<{ role?: string; content?: unknown }> {
@@ -301,5 +366,80 @@ describe("HARNESS-PROVIDER-01：Core 作为 harness 的黄金场景", () => {
     expect(result.status).not.toBe("done");
     expect(elapsed).toBeLessThan(45_000);
     expect(server.requests.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("EXEC-01-03 × HARNESS：脚本化 Provider 全链路（读→执行→观察→完成）", () => {
+  it("⑩ 模型发起 processExecution start ⇒ 真实执行控制器启动 → 有界输出回填 → 完成门禁", async () => {
+    const environmentRegistration = {
+      environmentIdentifier: "harness-env",
+      toolchainVersion: "test-1",
+      executableIdentifiers: { node: "node" },
+      allowedInputProjectRelativePrefixes: ["docs/"],
+      allowedOutputProjectRelativePrefixes: ["out/"],
+      resourcePolicy: {
+        maximumCpuMilliseconds: 10_000,
+        maximumMemoryBytes: 128 * 1024 * 1024,
+        maximumProcessCount: 4,
+        maximumDiskBytes: 16 * 1024 * 1024,
+      },
+      isNetworkAllowed: false,
+    };
+    const executionArguments = JSON.stringify({
+      action: "start",
+      environmentIdentifier: "harness-env",
+      executableIdentifier: "node",
+      arguments: ["-e", "console.log('TESTS-PASS')"],
+      workingDirectory: "docs",
+      idempotencyKey: "harness-exec-1",
+    });
+    const server = await startServer([
+      {
+        kind: "tool-call",
+        toolName: "processExecution",
+        argumentsJson: executionArguments,
+        toolCallId: "tc-exec",
+      },
+      { kind: "text", text: "测试已运行。\n" + completionMarkerLine() },
+    ]);
+    const application = await createApplication(server.endpoint, {
+      sandboxExecutionBackend: buildEchoSandboxBackend("TESTS-PASS"),
+      executionEnvironmentRegistrations: [environmentRegistration],
+    });
+    /** 受控执行工具的授权：会话级 + 参数级精确授权（与既有 EXEC 用例同一方式）。 */
+    await application.grantSessionAuthorization(
+      "processExecution",
+      executionArguments,
+      Math.floor(Date.now() / 1000) + 60,
+    );
+    await application.grantScopeAuthorizationForToolCall({
+      toolName: "processExecution",
+      argumentsJson: executionArguments,
+    });
+
+    const result = await runToTerminal(application, "跑一次测试并汇报输出");
+
+    expect(result.status).toBe("done");
+    const toolMessages = toolMessagesOf(server.requests[1] as { rawBody: string });
+    expect(toolMessages).toHaveLength(1);
+    /** 观察回填的是真实执行回执（执行真的启动了），而不是模型自述。 */
+    const observationText = String(toolMessages[0]?.content);
+    expect(observationText).toContain("executionId");
+    const executionId = (JSON.parse(observationText) as { executionId: string }).executionId;
+    expect(executionId.length).toBeGreaterThan(0);
+    /**
+     * 读取输出用**公共 SDK 读取入口**会因"执行归属给 worker Agent、门面主体是 main Agent"被拒
+     * （这是有意的所有权边界，不是缺陷）。输出读取路径已由
+     * `exec01-04-sdk-execution-surface.test.ts` 在**同主体**场景下单独覆盖（含扫描策略）；
+     * 本用例只证明"模型发起 → 真实控制器启动 → 回执回填 → 完成门禁"这一段。
+     */
+    await expect(
+      application.readProcessExecutionOutput({
+        sessionId: "session-1",
+        executionId,
+        stream: "stdout",
+        fromCursorBytes: 0,
+      }),
+    ).rejects.toMatchObject({ errorCode: "execution-not-authorized" });
   });
 });

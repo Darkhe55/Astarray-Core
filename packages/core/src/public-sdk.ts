@@ -2179,6 +2179,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           }));
     const runtime = await createApplicationRuntime({
       ...(missionRuntimePreparer === undefined ? {} : { missionRuntimePreparer }),
+      ...(options.sandboxExecutionBackend === undefined
+        ? {}
+        : { sandboxExecutionBackend: options.sandboxExecutionBackend }),
         /** G4（2026-11-08 第 287 轮修复）：登记表必须进**装配层选项**（此前错加在门面构造函数选项里）。 */
         ...(options.toolDocumentationRegistry === undefined
           ? {}
@@ -2280,6 +2283,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ? {}
         : { workspaceRootPath: options.workspaceRootPath }),
     });
+
+    /**
+     * EXEC-01-02：登记宿主提供的执行环境（缺省空 ⇒ 进程执行 fail-closed）。
+     * 登记冲突（同名环境）由注册表抛 `execution-environment-invalid`，不静默覆盖。
+     */
+    for (const environmentRegistration of options.executionEnvironmentRegistrations ?? []) {
+      runtime.executionEnvironmentRegistry.register(environmentRegistration);
+    }
     return new AstarrayApplicationFacade(runtime, {
       ...(options.gitIntegration === undefined
         ? {}
