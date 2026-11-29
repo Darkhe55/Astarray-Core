@@ -260,6 +260,7 @@ import { PermissionFacet } from "./public-sdk-facets/permission-facet.js";
 import { OpsFacet } from "./public-sdk-facets/ops-facet.js";
 import { SummaryFacet } from "./public-sdk-facets/summary-facet.js";
 import { GuidanceFacet } from "./public-sdk-facets/guidance-facet.js";
+import { PreservationFacet } from "./public-sdk-facets/preservation-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
 import { ContextFacet } from "./public-sdk-facets/context-facet.js";
 import { MissionFacet } from "./public-sdk-facets/mission-facet.js";
@@ -857,11 +858,7 @@ import type {
   AccuracyTier,
   CompletionDeclaration,
 } from "./orchestration/task-accuracy-verifier.js";
-import type {
-  LocalPreservationManifest,
-  RemoteSyncFailureClass,
-  RemoteSyncStatus,
-} from "./orchestration/local-preservation-service.js";
+import type { RemoteSyncStatus } from "./orchestration/local-preservation-service.js";
 
 // ─── SUM-02：计量、请求预算、事实核验、缓存分离与质量评估的公开入口 ───
 export {
@@ -3919,6 +3916,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private missionFacetInstance: MissionFacet | null = null;
   private summaryFacetInstance: SummaryFacet | null = null;
   private guidanceFacetInstance: GuidanceFacet | null = null;
+  private preservationFacetInstance: PreservationFacet | null = null;
 
   get permission(): PermissionFacet {
     return this.createPermissionFacet();
@@ -3946,6 +3944,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   get guidance(): GuidanceFacet {
     return this.createGuidanceFacet();
+  }
+
+  get preservation(): PreservationFacet {
+    return this.createPreservationFacet();
   }
 
   /**
@@ -4329,6 +4331,24 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
     }
     return this.missionSubmissionServiceInstance;
+  }
+
+  /** P2 续：本地保全子门面的窄接口装配（首次构造后缓存）。 */
+  private createPreservationFacet(): PreservationFacet {
+    if (this.preservationFacetInstance === null) {
+      this.preservationFacetInstance = new PreservationFacet({
+        assertOpen: () => this.assertOpen(),
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+        toPublicError: (error: unknown) =>
+          error instanceof DomainError
+            ? new PublicApplicationError(error.errorCode, error.message)
+            : null,
+        nowIso: () => new Date().toISOString(),
+        service: this.runtime.localPreservationService,
+      });
+    }
+    return this.preservationFacetInstance;
   }
 
   /** P2 续：指导子门面的窄接口装配（首次构造后缓存）。 */
@@ -5267,31 +5287,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   // ─── GIT-PRESERVE-03：本地保全产品入口（状态/完整性/独立恢复） ───
 
-  private toPublicLocalPreservationPoint(
-    manifest: LocalPreservationManifest,
-  ): PublicLocalPreservationPoint {
-    return {
-      preservationPointId: manifest.preservationPointId,
-      missionId: manifest.missionId,
-      status: manifest.localPreservation.status,
-      remoteSyncStatus: manifest.remoteSync.status,
-      createdAtIso: manifest.createdAtIso,
-      restoredAtIso: manifest.restoredAtIso,
-      referenceNames: manifest.repository.referenceOids.map(
-        (reference) => reference.referenceName,
-      ),
-      untrackedFileCount: manifest.untrackedFiles.length,
-      hasStagedChanges: manifest.index.cachedPatchPath !== null,
-      hasUnstagedChanges: manifest.worktreeChanges.unstagedPatchPath !== null,
-      hasObjectArchive: manifest.objectArchive.filePath !== null,
-      integrityFailures: [...manifest.localPreservation.integrityResult.failures],
-    };
-  }
-
   /**
    * 上报远端同步结果：失败（网络/缺远端/认证/拒绝/未知）立即生成或复用本地保全点；
    * 成功或未失败不保全。触发判定与快照都在本地确定性代码中完成。
    */
+  /** 上报远端同步结果（已迁入 preservation-facet）。 */
   async recordRemoteSyncOutcome(input: {
     missionId: string;
     repositoryPath: string;
@@ -5303,111 +5303,39 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     attemptCount?: number;
     observedFailureMessage?: string | null;
   }): Promise<PublicLocalPreservationRecordResult> {
-    this.assertOpen();
-    const result =
-      await this.runtime.localPreservationService.preserveAfterRemoteSyncOutcome({
-        missionId: input.missionId,
-        repositoryPath: input.repositoryPath,
-        worktreePath: input.worktreePath ?? null,
-        reason: input.reason,
-        remoteSyncOutcome: {
-          status: input.syncStatus,
-          remoteName: input.remoteName ?? null,
-          branchName: input.branchName ?? null,
-          attemptCount: input.attemptCount ?? 1,
-          lastFailureClass: input.syncStatus.startsWith("failed-")
-            ? (input.syncStatus as RemoteSyncFailureClass)
-            : null,
-          observedAtIso: new Date().toISOString(),
-          observedFailureMessage: input.observedFailureMessage ?? null,
-        },
-      });
-    return {
-      shouldPreserve: result.shouldPreserve,
-      isReused: result.isReused,
-      point:
-        result.manifest === null
-          ? null
-          : this.toPublicLocalPreservationPoint(result.manifest),
-    };
+    return await this.createPreservationFacet().recordRemoteSyncOutcome(input);
   }
 
+  /** 列出某 mission 的保全点（已迁入 preservation-facet）。 */
   async listLocalPreservationPoints(
     missionId: string,
   ): Promise<PublicLocalPreservationPoint[]> {
-    this.assertOpen();
-    const manifests =
-      await this.runtime.localPreservationService.listPreservationPoints(missionId);
-    return manifests.map((manifest) =>
-      this.toPublicLocalPreservationPoint(manifest),
-    );
+    return await this.createPreservationFacet().listLocalPreservationPoints(missionId);
   }
 
+  /** 读取单个保全点（已迁入 preservation-facet）。 */
   async readLocalPreservationPoint(input: {
     missionId: string;
     preservationPointId: string;
   }): Promise<PublicLocalPreservationPoint> {
-    this.assertOpen();
-    return this.toPublicLocalPreservationPoint(
-      await this.callPreservationOperation(() =>
-        this.runtime.localPreservationService.readPreservationPoint(
-          input.missionId,
-          input.preservationPointId,
-        ),
-      ),
-    );
+    return await this.createPreservationFacet().readLocalPreservationPoint(input);
   }
 
+  /** 校验保全点完整性（已迁入 preservation-facet）。 */
   async verifyLocalPreservationIntegrity(input: {
     missionId: string;
     preservationPointId: string;
   }): Promise<PublicLocalPreservationIntegrityReport> {
-    this.assertOpen();
-    const report = await this.callPreservationOperation(() =>
-      this.runtime.localPreservationService.verifyPreservationPointIntegrity(
-        input,
-      ),
-    );
-    return {
-      isIntact: report.isIntact,
-      missingFilePaths: [...report.missingFilePaths],
-      mismatchedFilePaths: [...report.mismatchedFilePaths],
-      failures: [...report.failures],
-      checkedItemCount: report.checkedItemCount,
-    };
+    return await this.createPreservationFacet().verifyLocalPreservationIntegrity(input);
   }
 
-  /** 独立恢复到新目录（拒绝覆盖非空目标；不依赖原仓库）。 */
+  /** 独立恢复保全点到新目录（已迁入 preservation-facet）。 */
   async restoreLocalPreservationPoint(input: {
     missionId: string;
     preservationPointId: string;
     restoreDirectoryPath: string;
   }): Promise<PublicLocalPreservationRestoreResult> {
-    this.assertOpen();
-    const result = await this.callPreservationOperation(() =>
-      this.runtime.localPreservationService.restorePreservationPoint(input),
-    );
-    return {
-      preservationPointId: result.preservationPointId,
-      restoreDirectoryPath: result.restoreDirectoryPath,
-      restoredUntrackedFilePaths: [...result.restoredUntrackedFilePaths],
-      restoredIndexTreeOid: result.restoredIndexTreeOid,
-      restoredAtIso: result.restoredAtIso,
-      isOriginalRepositoryRequired: result.isOriginalRepositoryRequired,
-    };
-  }
-
-  private async callPreservationOperation<T>(
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    try {
-      return await operation();
-    } catch (error) {
-      if (error instanceof DomainError) {
-        throw new PublicApplicationError(error.errorCode, error.message);
-      }
-      throw error;
-    }
+    return await this.createPreservationFacet().restoreLocalPreservationPoint(input);
   }
 
   // ─── GUIDE 增量：追加/修订/新建任务的变更意图（复用 GUIDE-01 接收/应用回执） ───

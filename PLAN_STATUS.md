@@ -9036,3 +9036,15 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   插入失败不半成功、历史/有效性/关闭态）。
 > - 门禁：typecheck/lint 0；**6504 tests 全过**（排除 4 个本机策略阻止的 helper 文件）；test:scripts 62/62；
 >   隐私/解耦规则 ok。
+
+> **P2 续：本地保全子门面 `PreservationFacet`（2026-11-29）**
+>
+> - 新增 `public-sdk-facets/preservation-facet.ts`（202 行）：`recordRemoteSyncOutcome`、
+>   `listLocalPreservationPoints`、`readLocalPreservationPoint`、`verifyLocalPreservationIntegrity`、
+>   `restoreLocalPreservationPoint` + 投影/错误转换两个私有助手。
+> - 门面保留同签名委托并新增 `facade.preservation` getter；`public-sdk.ts` **7608 → 7536 行**；
+>   顺手删除门面中已成孤儿的 `toPublicLocalPreservationPoint`。
+> - 反例 6 条（失败即保全分类/时钟、成功不伪造、列表投影、领域错误转换与非领域原样重抛、
+>   报告数组隔离、恢复映射与关闭态）。
+> - 门禁：typecheck/lint 0；**6510 tests 全过**（排除 4 个本机策略阻止的 helper 文件）；test:scripts 62/62；
+>   隐私/解耦规则 ok。
