@@ -9079,3 +9079,16 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - `public-sdk.ts` **7315 → 7066 行**；`public-sdk-types.ts` 692 行。
 > - 门禁：typecheck/lint 0；build 成功；**6523 tests 全过**（排除 4 个本机策略阻止的 helper 文件）；
 >   test:scripts 62/62；隐私/解耦规则 ok。
+
+> **P2 续：`summarizeArchivedMission` 与 `applyChatSettingChange` 切片（2026-11-30）**
+>
+> - `summarizeArchivedMission`（110 行）并入既有 `SummaryFacet`：复用其状态目录/索引存储/主 Agent 端口，
+>   **零新增端口**；工作存档读取仍走真实 `AgentWorkArchiveStore` 动态导入。
+> - `applyChatSettingChange`（99 行）迁到新 `SettingsFacet`：无状态目录 ⇒ `state-directory-required`，
+>   仅支持 `permission-profile-default`，应用后**读回校验**（不一致即失败），只有 `applied` 才前移 revision。
+> - `public-sdk.ts` **7066 → 6926 行**；新增反例 6 条（设置变更）。
+> - **变异锚点同步**：`configchat-port-skips-readback`、`configchat-port-accepts-unsupported-key` 的
+>   `targetFile` 改为 `settings-facet.ts`、find 改为 `this.host.switchPermissionProfile`；
+>   `--check-anchors` **313/313 有效**。
+> - 门禁：typecheck/lint 0；**6529 tests 全过**（排除 4 个本机策略阻止的 helper 文件）；test:scripts 62/62；
+>   隐私/解耦规则 ok；build 成功。

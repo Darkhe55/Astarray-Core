@@ -17,6 +17,7 @@ import {
   buildDeferredFileSummaryEntries,
   buildLocalExtractiveNarrative,
   buildReportSummaryEntries,
+  buildWorkArchiveSummaryEntries,
   type ConversationSummaryTurn,
   type DeferredFileSummaryRecord,
   type ReportSummaryRecord,
@@ -26,6 +27,7 @@ import { advanceSummaryGeneration } from "../summarization/summary-generation-se
 import type { SummaryIndexStore } from "../summarization/summary-index-store.js";
 import type { SummarySourceEntry } from "../summarization/summary-fact-extractor.js";
 import type {
+  PublicSummaryBuildResult,
   PublicSummaryChunkView,
   PublicSummarySectionView,
   PublicSummarySourceSummary,
@@ -184,6 +186,82 @@ export class SummaryFacet {
       reports,
       ...(input.detailLevel === undefined ? {} : { detailLevel: input.detailLevel }),
     });
+  }
+
+  /**
+   * 把一个 mission 的真实工作存档（多个 Agent 个体存档）汇总为摘要来源并原子发布。
+   * 生成器默认是本地抽取式（`local-extractive-1`，不调用模型）；真实模型生成器由 SUM-02 接入。
+   */
+  async summarizeArchivedMission(input: {
+    missionId: string;
+  }): Promise<PublicSummaryBuildResult> {
+    this.host.assertOpen();
+    const store = await this.host.createSummaryIndexStore();
+    const { AgentWorkArchiveStore } = await import(
+      "../orchestration/work-archive-store.js"
+    );
+    const archiveStore = new AgentWorkArchiveStore({
+      baseDirectory: this.host.stateDirectory ?? "",
+    });
+    const agentInstanceIds = await archiveStore.listAgentIdsWithArchive(input.missionId);
+    const sources: Array<{
+      missionId: string;
+      agentInstanceId: string;
+      entries: Array<{
+        archiveEntryId: string;
+        recordedAtIso: string;
+        taskId: string | null;
+        entryType:
+          | "assignment"
+          | "progress"
+          | "decision"
+          | "result"
+          | "failure"
+          | "handoff";
+        summary: string;
+        artifactReferences: string[];
+      }>;
+    }> = [];
+    for (const agentInstanceId of agentInstanceIds) {
+      const archive = await archiveStore.readArchive(input.missionId, agentInstanceId);
+      if (archive === null || archive.entries.length === 0) {
+        continue;
+      }
+      sources.push({ missionId: input.missionId, agentInstanceId, entries: archive.entries });
+    }
+    const entries = buildWorkArchiveSummaryEntries(sources);
+    const ownerAgentInstanceId = this.host.mainAgentInstanceId;
+    const generatorVersion = "local-extractive-1";
+    const generation = await advanceSummaryGeneration({
+      store,
+      agentInstanceId: ownerAgentInstanceId,
+      sourceKind: "work-archive",
+      sourceIdentifier: input.missionId,
+      entries,
+      narrativeGenerator: {
+        generateNarrative: async (generationInput) =>
+          buildLocalExtractiveNarrative(generationInput.facts),
+      },
+      generatorVersion,
+    });
+    if (generation.manifest === null) {
+      return {
+        sourceIdentifier: input.missionId,
+        manifestRevision: 0,
+        chunkCount: 0,
+        coveredThroughSourceRevision: 0,
+        entryCount: entries.length,
+        generatorVersion,
+      };
+    }
+    return {
+      sourceIdentifier: input.missionId,
+      manifestRevision: generation.manifest.manifestRevision,
+      chunkCount: generation.manifest.chunks.length,
+      coveredThroughSourceRevision: generation.manifest.coveredThroughSourceRevision,
+      entryCount: entries.length,
+      generatorVersion,
+    };
   }
 
   async listSummarySources(): Promise<PublicSummarySourceSummary[]> {

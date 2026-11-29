@@ -1126,8 +1126,8 @@ export const MUTATIONS = [
   },
   {
     mutationIdentifier: "configchat-port-skips-readback",
-    targetFile: "packages/core/src/public-sdk.ts",
-    find: "        await this.switchPermissionProfile(reference);",
+    targetFile: "packages/core/src/public-sdk-facets/settings-facet.ts",
+    find: "        await this.host.switchPermissionProfile(reference);",
     replace: "        // 变异：不真正切换，只回报 applied",
     testFiles: ["tests/core/integration/configchat01-port-wiring.test.ts"],
     expectedFailingTestNames: ["① 切换 permission-profile-default"],
@@ -1136,7 +1136,7 @@ export const MUTATIONS = [
   },
   {
     mutationIdentifier: "configchat-port-accepts-unsupported-key",
-    targetFile: "packages/core/src/public-sdk.ts",
+    targetFile: "packages/core/src/public-sdk-facets/settings-facet.ts",
     find: "        if (applyInput.settingKey !== \"permission-profile-default\") {",
     replace: '        if (applyInput.settingKey !== "permission-profile-default") {\n          return { appliedValueJson: applyInput.proposedValueJson, appliedRevision: revision + 1 };\n        }\n        if (false) {',
     testFiles: ["tests/core/integration/configchat01-port-wiring.test.ts"],
