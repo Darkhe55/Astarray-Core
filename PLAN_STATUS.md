@@ -9060,3 +9060,13 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   上下文结束后必清空、审计过滤复制、关闭态四入口拒绝）。
 > - 门禁：typecheck/lint 0；**6516 tests 全过**（排除 4 个本机策略阻止的 helper 文件）；test:scripts 62/62；
 >   隐私/解耦规则 ok。
+
+> **P2 续：人工核验子门面 `VerificationFacet`（2026-11-29）**
+>
+> - 新增 `public-sdk-facets/verification-facet.ts`（176 行）：`listPendingVerifications`、
+>   `recordVerificationDecision`（含 2026-10-10 的 `verification-entry-stale` 防 500 修复路径）。
+> - 门面同签名委托 + `facade.verification` getter；`public-sdk.ts` **7421 → 7315 行**。
+> - 反例 7 条（排序与复制、无状态目录、任务/胶囊/图缺失、节点非关闭态点名状态、签收/否决绑定
+>   revision 与领域错误转换、关闭态两入口拒绝）。
+> - 门禁：typecheck/lint 0；**6523 tests 全过**（排除 4 个本机策略阻止的 helper 文件）；test:scripts 62/62；
+>   隐私/解耦规则 ok。

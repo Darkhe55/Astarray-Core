@@ -68,7 +68,6 @@ import type { ParameterAuthorizationRule } from "./tools/parameter-authorization
 
 // 装配层内部使用（不是再导出）：把真实用量观测接到账目存储上（2026-10-06 接线）。
 import { createProviderUsageLedgerObserver } from "./orchestration/provider-usage-ledger-observer.js";
-import { CLOSED_CONTEXT_NODE_STATES } from "./orchestration/local-context-graph-store.js";
 // GUI-02-02：存档域目录名是 `sanitizePathSegment` 的转义形式，列表返回时必须解码回身份。
 import { decodePathSegment } from "./orchestration/work-archive-store.js";
 // GUI-02-01 片②：权限询问的请求实体与公共事件（门面统一负责"登记 + 广播"）。
@@ -262,6 +261,7 @@ import { SummaryFacet } from "./public-sdk-facets/summary-facet.js";
 import { GuidanceFacet } from "./public-sdk-facets/guidance-facet.js";
 import { PreservationFacet } from "./public-sdk-facets/preservation-facet.js";
 import { AccuracyFacet } from "./public-sdk-facets/accuracy-facet.js";
+import { VerificationFacet } from "./public-sdk-facets/verification-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
 import { ContextFacet } from "./public-sdk-facets/context-facet.js";
 import { MissionFacet } from "./public-sdk-facets/mission-facet.js";
@@ -3745,151 +3745,19 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * GUI-01-R-03b：列出本地存档中所有 Agent 的待追认项。
    * 按 owner（`agentInstanceId`）分组返回，不做跨 Agent 合并或推断。
    */
+  /** 列出跨 Agent 的待追认任务（已迁入 verification-facet）。 */
   async listPendingVerifications(): Promise<PublicPendingVerification[]> {
-    this.assertOpen();
-    const pending: PublicPendingVerification[] = [];
-    for (const ownerAgentInstanceId of await this.listAgentMemoryOwners()) {
-      const tasks =
-        await this.runtime.humanVerificationController.listDeferredVerificationTasks(
-          ownerAgentInstanceId,
-        );
-      for (const task of tasks) {
-        pending.push({
-          ownerAgentInstanceId,
-          taskIdentifier: task.taskIdentifier,
-          contextNodeIdentifier: task.contextNodeIdentifier,
-          contextGraphRevision: task.contextGraphRevision,
-          humanSteps: task.humanSteps,
-          risks: [...task.risks],
-          artifactOrCommitReferences: [...task.artifactOrCommitReferences],
-          automaticTestReferences: [...task.automaticTestReferences],
-          createdAtIso: task.createdAtIso,
-        });
-      }
-    }
-    return pending.sort((left, right) => {
-      if (left.ownerAgentInstanceId !== right.ownerAgentInstanceId) {
-        return left.ownerAgentInstanceId.localeCompare(right.ownerAgentInstanceId);
-      }
-      return left.taskIdentifier.localeCompare(right.taskIdentifier);
-    });
+    return await this.createVerificationFacet().listPendingVerifications();
   }
 
-  /**
-   * GUI-01-R-03b：人工裁决（签收/否决）。
-   * 任务必须属于给定 owner（跨 Agent 访问一律拒绝）；签收绑定上下文图 revision，
-   * 图已前进时以 `stale-revision` 失败而不是覆盖。
-   */
+  /** 人工裁决核验任务（已迁入 verification-facet）。 */
   async recordVerificationDecision(input: {
     ownerAgentInstanceId: string;
     taskIdentifier: string;
     decision: "accepted" | "rejected";
     reason?: string;
   }): Promise<PublicVerificationDecisionResult> {
-    this.assertOpen();
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError(
-        "verification-unavailable",
-        "应用未绑定状态目录，无法裁决核验任务",
-      );
-    }
-    const task =
-      await this.runtime.humanVerificationController.readDeferredVerificationTask(
-        input.ownerAgentInstanceId,
-        input.taskIdentifier,
-      );
-    if (task === null) {
-      throw new PublicApplicationError(
-        "verification-not-found",
-        "待追认任务不存在或不属于该 Agent: " + input.taskIdentifier,
-      );
-    }
-    const capsules =
-      await this.runtime.contextClosureCapsuleStore.listCapsules(
-        input.ownerAgentInstanceId,
-      );
-    const capsule = capsules.find(
-      (candidate) => candidate.contentHash === task.closureCapsuleHash,
-    );
-    if (capsule === undefined) {
-      throw new PublicApplicationError(
-        "verification-context-missing",
-        "未找到待追认任务对应的关闭胶囊: " + input.taskIdentifier,
-      );
-    }
-    const graph = await this.runtime.contextGraphStore.readGraph(
-      input.ownerAgentInstanceId,
-      capsule.missionId,
-    );
-    if (graph === null) {
-      throw new PublicApplicationError(
-        "context-graph-not-found",
-        "上下文图不存在，拒绝裁决: " + capsule.missionId,
-      );
-    }
-    /**
-     * **2026-10-10 修复（真实用户报告「裁决失败：internal-error」）**：
-     * 条目可能**已不可能被裁决** —— 例如它在**修复前**的服务器上被否决过，
-     * 陈旧条目残留在磁盘，而节点早已是 `reopened`（非关闭态）。此时：
-     *  - 否决会走到 `reopenNode` 并抛 `context-node-not-closable`
-     *    （"只有已关闭节点可以重新开放"），GUI 路由未映射该码 ⇒ 500 `internal-error`；
-     *  - 追认会因 revision 过期抛 `stale-revision`。
-     * 两者对用户都应是**明确的业务失败**，不是 500。故在裁决前显式判定并给稳定错误码。
-     */
-    const decisionNode = graph.nodes.find(
-      (node) => node.contextNodeIdentifier === task.contextNodeIdentifier,
-    );
-    if (
-      decisionNode === undefined ||
-      !CLOSED_CONTEXT_NODE_STATES.includes(decisionNode.state)
-    ) {
-      throw new PublicApplicationError(
-        "verification-entry-stale",
-        "该待追认项已失效（节点当前状态为 " +
-          (decisionNode?.state ?? "不存在") +
-          "，非已关闭态，无法再裁决）: " +
-          input.taskIdentifier,
-      );
-    }
-    try {
-      if (input.decision === "accepted") {
-        const acceptance =
-          await this.runtime.humanVerificationController.recordUserAcceptance({
-            ownerAgentInstanceId: input.ownerAgentInstanceId,
-            contextGraphRevision: task.contextGraphRevision,
-            currentContextGraphRevision: graph.revision,
-            nodeIdentifiers: [task.contextNodeIdentifier],
-            summaryHash: task.closureCapsuleHash,
-            userId: "authenticated-user",
-          });
-        return {
-          ownerAgentInstanceId: input.ownerAgentInstanceId,
-          taskIdentifier: input.taskIdentifier,
-          decision: "accepted",
-          acceptanceIdentifier: acceptance.acceptanceIdentifier,
-          reopenedNodeIdentifiers: [],
-        };
-      }
-      const rejection =
-        await this.runtime.humanVerificationController.recordUserRejection({
-          ownerAgentInstanceId: input.ownerAgentInstanceId,
-          graphIdentifier: capsule.missionId,
-          allNodeIdentifiers: [task.contextNodeIdentifier],
-          reason: input.reason ?? "认证用户否决",
-        });
-      return {
-        ownerAgentInstanceId: input.ownerAgentInstanceId,
-        taskIdentifier: input.taskIdentifier,
-        decision: "rejected",
-        acceptanceIdentifier: null,
-        reopenedNodeIdentifiers: [...rejection.reopenedNodeIdentifiers],
-      };
-    } catch (error) {
-      if (error instanceof DomainError) {
-        throw new PublicApplicationError(error.errorCode, error.message);
-      }
-      throw error;
-    }
+    return await this.createVerificationFacet().recordVerificationDecision(input);
   }
 
   // ─── AXIOMATIC-DESIGN P2：子门面只读入口（CLI/宿主按需依赖，避免整门面耦合） ───
@@ -3902,6 +3770,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private guidanceFacetInstance: GuidanceFacet | null = null;
   private preservationFacetInstance: PreservationFacet | null = null;
   private accuracyFacetInstance: AccuracyFacet | null = null;
+  private verificationFacetInstance: VerificationFacet | null = null;
 
   get permission(): PermissionFacet {
     return this.createPermissionFacet();
@@ -3937,6 +3806,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   get accuracy(): AccuracyFacet {
     return this.createAccuracyFacet();
+  }
+
+  get verification(): VerificationFacet {
+    return this.createVerificationFacet();
   }
 
   /**
@@ -4320,6 +4193,27 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
     }
     return this.missionSubmissionServiceInstance;
+  }
+
+  /** P2 续：人工核验子门面的窄接口装配（首次构造后缓存）。 */
+  private createVerificationFacet(): VerificationFacet {
+    if (this.verificationFacetInstance === null) {
+      this.verificationFacetInstance = new VerificationFacet({
+        assertOpen: () => this.assertOpen(),
+        stateDirectory: this.stateDirectory,
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+        toPublicError: (error: unknown) =>
+          error instanceof DomainError
+            ? new PublicApplicationError(error.errorCode, error.message)
+            : null,
+        listAgentMemoryOwners: async () => await this.listAgentMemoryOwners(),
+        humanVerificationController: this.runtime.humanVerificationController,
+        contextClosureCapsuleStore: this.runtime.contextClosureCapsuleStore,
+        contextGraphStore: this.runtime.contextGraphStore,
+      });
+    }
+    return this.verificationFacetInstance;
   }
 
   /** P2 续：完成校验子门面的窄接口装配（首次构造后缓存，gate 复用实例随 facet 存活）。 */
