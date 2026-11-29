@@ -621,3 +621,11 @@ fail-closed 语义**此前已正确实现**（由上一轮的 `CrossProjectTarge
 
 **仍未做（如实）**：CLI 其余文件操作（如工具包安装、导出）仍走各自的专用实现，未逐一收口；
 "版本冲突检查"在 CLI 跨项目路径上由既有 `expectedTargetContentHash` 守卫承担，未新增机制。
+
+> **2026-11-30（NEXT60 R8 复核）：接线缺口已消除，剩余为人工验收**
+>
+> - 逐条核对结果见 [PROJECT01_ACCEPTANCE_CHECKLIST_2026-11-30](../reports/PROJECT01_ACCEPTANCE_CHECKLIST_2026-11-30.md)：
+>   `crossProjectResourceIo` 已注入并在缺省时回退受控实现，仓库内 20 个跨项目测试文件覆盖授权/回执/并发/崩溃/陈旧覆盖/
+>   受保护存储/隔离等路径。
+> - 卡头"实际资源读取与导入 I/O 接线未完成"**已过期**，以本段为准（历史行保留不改写）。
+> - 整卡状态保持 `implemented-unverified`：**人工验收**（辨别副本/原件、压测结论、真实布局体验）仍未做，不填绿。

@@ -9163,3 +9163,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 新 e2e（HARNESS 套件 ⑩）：模型发起 `processExecution start` ⇒ 真实控制器启动 ⇒ 回执回填 ⇒ `done`；
 >   并顺带验证"执行归属给 worker 时门面读取被 `execution-not-authorized` 拒绝"的所有权边界。
 > - 门禁：typecheck/lint 0；**1039 files / 6563 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R8：PROJECT-01 验收清单与状态更正（2026-11-30）**
+>
+> - 产出 [PROJECT01_ACCEPTANCE_CHECKLIST_2026-11-30](docs/reports/PROJECT01_ACCEPTANCE_CHECKLIST_2026-11-30.md)：
+>   14 条自动可证条目逐条对应测试文件；3 条待人工验收项明确挂起（不填绿）。
+> - PROJECT-01 卡追加复核段：**接线缺口已消除**，卡头过期表述以新段为准；整卡仍为 `implemented-unverified`。
+> - 门禁：typecheck/lint 0；test:scripts 62/62；隐私/解耦规则 ok；全量由 CI 覆盖。
