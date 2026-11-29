@@ -9026,3 +9026,13 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   `summary-facet.ts` 后变 6 ⇒ 脚本测试失败（本机此前只跑了 `npm test`，未跑 `test:scripts`，故未暴露）。
 > - 修复：改为"五个必备域必须存在 + 总数 ≥ 5"，不再锁死数量（新增 facet 不产生隐式耦合）。
 > - 本机 `test:scripts` **62/62** 通过；解耦规则/隐私检查通过。
+
+> **P2 续：指导子门面 `GuidanceFacet`（2026-11-29）**
+>
+> - 新增 `public-sdk-facets/guidance-facet.ts`（411 行）：`submitRuntimeGuidance`、`queryGuidanceStatus`、
+>   `submitGuidanceChange`、`queryGuidanceChangeHistory`、`isTaskCompletionDeclarationStillValid`。
+> - 门面保留同签名委托并新增 `facade.guidance` getter；`public-sdk.ts` **7832 → 7608 行**（−224）。
+> - 反例 8 条（空文本、受理落库、record-only、拒绝不落库、状态合并/损坏上抛、new-task 澄清与插入、
+>   插入失败不半成功、历史/有效性/关闭态）。
+> - 门禁：typecheck/lint 0；**6504 tests 全过**（排除 4 个本机策略阻止的 helper 文件）；test:scripts 62/62；
+>   隐私/解耦规则 ok。

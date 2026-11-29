@@ -259,6 +259,7 @@ import {
 import { PermissionFacet } from "./public-sdk-facets/permission-facet.js";
 import { OpsFacet } from "./public-sdk-facets/ops-facet.js";
 import { SummaryFacet } from "./public-sdk-facets/summary-facet.js";
+import { GuidanceFacet } from "./public-sdk-facets/guidance-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
 import { ContextFacet } from "./public-sdk-facets/context-facet.js";
 import { MissionFacet } from "./public-sdk-facets/mission-facet.js";
@@ -846,7 +847,6 @@ export {
 } from "./summarization/summary-source-adapters.js";
 import { advanceSummaryGeneration } from "./summarization/summary-generation-service.js";
 import { SummaryIndexStore } from "./summarization/summary-index-store.js";
-import { buildRuntimeGuidanceEvent } from "./runtime-guidance/runtime-guidance.js";
 import {
   AccuracyCompletionGate,
   AccuracyPolicyError,
@@ -3918,6 +3918,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private contextFacetInstance: ContextFacet | null = null;
   private missionFacetInstance: MissionFacet | null = null;
   private summaryFacetInstance: SummaryFacet | null = null;
+  private guidanceFacetInstance: GuidanceFacet | null = null;
 
   get permission(): PermissionFacet {
     return this.createPermissionFacet();
@@ -3941,6 +3942,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   get summary(): SummaryFacet {
     return this.createSummaryFacet();
+  }
+
+  get guidance(): GuidanceFacet {
+    return this.createGuidanceFacet();
   }
 
   /**
@@ -4324,6 +4329,30 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
     }
     return this.missionSubmissionServiceInstance;
+  }
+
+  /** P2 续：指导子门面的窄接口装配（首次构造后缓存）。 */
+  private createGuidanceFacet(): GuidanceFacet {
+    if (this.guidanceFacetInstance === null) {
+      this.guidanceFacetInstance = new GuidanceFacet({
+        assertOpen: () => this.assertOpen(),
+        requireAuthenticatedUserId: () => this.requireAuthenticatedUserId(),
+        nextGuidanceSequence: (sequenceKey: string) => {
+          const sequence = (this.guidanceSequenceBySource.get(sequenceKey) ?? 0) + 1;
+          this.guidanceSequenceBySource.set(sequenceKey, sequence);
+          return sequence;
+        },
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+        nowIso: () => new Date().toISOString(),
+        controlQueue: this.runtime.guidanceControlQueue,
+        submissionJournal: this.runtime.guidanceSubmissionJournal,
+        changeIntentController: this.runtime.guidanceChangeIntentController,
+        changeIntentJournal: this.runtime.guidanceChangeIntentJournal,
+        taskSequenceInsertion: this.runtime.taskSequenceManageController,
+      });
+    }
+    return this.guidanceFacetInstance;
   }
 
   /** P2 续：摘要子门面的窄接口装配（首次构造后缓存）。 */
@@ -5045,6 +5074,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 提交运行中指导：经 GUIDE-01-01 契约校验后进入控制队列。
    * 是否真正改变行为取决于运行中的任务是否在安全点消费（单进程 CLI 调用只会排队）。
    */
+  /** 提交运行中指导（已迁入 guidance-facet）。 */
   async submitRuntimeGuidance(input: {
     missionIdentifier: string;
     taskIdentifier: string;
@@ -5053,122 +5083,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     expiresAtIso?: string | null;
     sourceKind?: "authenticated-user" | "file-task-observation";
   }): Promise<PublicGuidanceSubmissionResult> {
-    this.assertOpen();
-    const instructionText = input.instructionText.trim();
-    if (instructionText === "") {
-      throw new PublicApplicationError(
-        "invalid-arguments",
-        "指导文本为空，拒绝提交",
-      );
-    }
-    const sourceKind = input.sourceKind ?? "authenticated-user";
-    const sourceIdentifier =
-      sourceKind === "authenticated-user"
-        ? this.requireAuthenticatedUserId()
-        : "local-observation";
-    const sequenceKey = sourceKind + "|" + sourceIdentifier;
-    const sequence = (this.guidanceSequenceBySource.get(sequenceKey) ?? 0) + 1;
-    this.guidanceSequenceBySource.set(sequenceKey, sequence);
-    const submittedAtIso = new Date().toISOString();
-    const event = buildRuntimeGuidanceEvent({
-      guidanceIdentifier:
-        "guide-" +
-        createHash("sha256")
-          .update(
-            [input.missionIdentifier, input.taskIdentifier, instructionText, String(sequence)].join("|"),
-            "utf8",
-          )
-          .digest("hex")
-          .slice(0, 12),
-      guidanceRevision: 1,
-      sequence,
-      sourceKind,
-      sourceIdentifier,
-      issuedAtIso: submittedAtIso,
-      expiresAtIso: input.expiresAtIso ?? null,
-      behaviorTier: input.behaviorTier ?? "safe-point-guidance",
-      scope: {
-        scopeKind: "task",
-        missionIdentifier: input.missionIdentifier,
-        taskIdentifier: input.taskIdentifier,
-        resourceIdentifier: null,
-      },
-      instructionText,
-    });
-    const result = this.runtime.guidanceControlQueue.enqueueControlGuidance({
-      event,
-      target: {
-        missionIdentifier: input.missionIdentifier,
-        taskIdentifier: input.taskIdentifier,
-        resourceIdentifier: null,
-      },
-      nowIso: submittedAtIso,
-    });
-    if (result.status !== "rejected") {
-      // 提交必须落盘后才算受理：保证另一个进程/CLI 能查到接收状态。
-      await this.runtime.guidanceSubmissionJournal.recordSubmission({
-        guidanceIdentifier: event.guidanceIdentifier,
-        guidanceRevision: event.guidanceRevision,
-        behaviorTier: event.behaviorTier,
-        missionIdentifier: input.missionIdentifier,
-        taskIdentifier: input.taskIdentifier,
-        status: event.behaviorTier === "record-only" ? "applied" : "queued",
-        submittedAtIso,
-        appliedAtIso: event.behaviorTier === "record-only" ? submittedAtIso : null,
-        latencyMilliseconds: event.behaviorTier === "record-only" ? 0 : null,
-        dropReason: null,
-        isApplicationStatusKnown: event.behaviorTier === "record-only",
-      });
-    }
-    return {
-      status: result.status,
-      guidanceIdentifier: event.guidanceIdentifier,
-      guidanceRevision: event.guidanceRevision,
-      behaviorTier: result.behaviorTier,
-      reasons: [...result.reasons],
-      isDuplicateDelivery: result.isDuplicateDelivery,
-      submittedAtIso,
-    };
+    return await this.createGuidanceFacet().submitRuntimeGuidance(input);
   }
 
-  /**
-   * 查看指导接收/应用状态（含安全点应用延迟）。
-   * 内存队列（本进程）优先；其余来自跨进程状态日志，未回写时如实标注未知。
-   */
+  /** 查看指导接收/应用状态（已迁入 guidance-facet）。 */
   async queryGuidanceStatus(input?: {
     guidanceIdentifier?: string;
   }): Promise<PublicGuidanceStatusEntry[]> {
-    this.assertOpen();
-    const keyOf = (entry: {
-      guidanceIdentifier: string;
-      guidanceRevision: number;
-    }): string => entry.guidanceIdentifier + "@" + String(entry.guidanceRevision);
-    const merged = new Map<string, PublicGuidanceStatusEntry>();
-    /**
-     * RELIABILITY-01（2026-10-10）：日志损坏必须**显式失败**。
-     *
-     * 此前 `readAll()` 遇到损坏会静默返回空日志 ⇒ 这里报告 0 条，
-     * 用户指导**静默消失**且无法与"从未提交"区分。
-     * 故默认路径改用严格读取（fail-closed），把损坏暴露给调用方。
-     */
-    for (const journalEntry of await this.runtime.guidanceSubmissionJournal.readAllStrict()) {
-      merged.set(keyOf(journalEntry), { ...journalEntry });
-    }
-    for (const memoryEntry of this.runtime.guidanceControlQueue.listGuidanceStatus()) {
-      merged.set(keyOf(memoryEntry), {
-        ...memoryEntry,
-        isApplicationStatusKnown: true,
-      });
-    }
-    const entries = [...merged.values()].sort((left, right) =>
-      left.submittedAtIso.localeCompare(right.submittedAtIso),
-    );
-    if (input?.guidanceIdentifier === undefined) {
-      return entries.map((entry) => ({ ...entry }));
-    }
-    return entries
-      .filter((entry) => entry.guidanceIdentifier === input.guidanceIdentifier)
-      .map((entry) => ({ ...entry }));
+    return await this.createGuidanceFacet().queryGuidanceStatus(input);
   }
 
   // ─── ACCURACY-03：档位/预算/跳过状态的产品入口（默认标准档；仅认证用户可配置） ───
@@ -5494,6 +5416,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 提交指导变更：必须显式 changeIntent；未明确且可能改变目标/范围 → 澄清，
    * 不静默替换旧目标。接受时复用 GUIDE-01 控制队列（受理 ≠ 已应用）。
    */
+  /** 提交指导变更（已迁入 guidance-facet）。 */
   async submitGuidanceChange(input: {
     missionIdentifier: string;
     taskIdentifier: string | null;
@@ -5505,7 +5428,6 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     invalidatedArtifactIdentifiers?: string[];
     invalidatedAcceptanceEntryIdentifiers?: string[];
     behaviorTier?: PublicGuidanceSubmissionResult["behaviorTier"];
-    /** new-task 必填：插入目标（次级 agentInstanceId + 序列 + 观察 revision + 锚点）。 */
     insertionTarget?: {
       ownerAgentInstanceId: string;
       sequenceId: string;
@@ -5515,168 +5437,22 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     } | null;
     insertionTaskTitle?: string | null;
   }): Promise<PublicGuidanceChangeResult> {
-    this.assertOpen();
-    const guidanceIdentifier =
-      "guide-change-" +
-      createHash("sha256")
-        .update(
-          [
-            input.missionIdentifier,
-            input.taskIdentifier ?? "",
-            input.changeIntent ?? "unclear",
-            input.instructionText,
-            String(input.requestedTaskSequenceRevision),
-            input.newTaskIdentifier ?? "",
-          ].join("|"),
-          "utf8",
-        )
-        .digest("hex")
-        .slice(0, 12);
-    let insertedSequenceRevision: number | null = null;
-    if (input.changeIntent === "new-task") {
-      if (input.insertionTarget === null || input.insertionTarget === undefined) {
-        return {
-          status: "needs-clarification",
-          guidanceIdentifier,
-          changeIntent: "new-task",
-          newTaskSequenceRevision: null,
-          invalidatedArtifactIdentifiers: [],
-          invalidatedAcceptanceEntryIdentifiers: [],
-          isDuplicateDelivery: false,
-          reasons: [
-            "needs-clarification: 新建任务必须指定所属次级与任务序列（插入偏序集）",
-          ],
-          clarificationQuestion:
-            "新任务应插入哪个次级 agentInstanceId 的哪个任务序列？观察到的序列 revision 是多少？",
-          historyEntryCount: 0,
-          insertedSequenceRevision: null,
-        };
-      }
-      if (
-        input.newTaskIdentifier !== null &&
-        input.newTaskIdentifier !== undefined &&
-        input.newTaskIdentifier.trim() !== ""
-      ) {
-        try {
-          const insertedDocument =
-            await this.runtime.taskSequenceManageController.insertTask({
-              ownerAgentInstanceId: input.insertionTarget.ownerAgentInstanceId,
-              actor: {
-                sourceKind: "user",
-                actorId: this.requireAuthenticatedUserId(),
-              },
-              sequenceId: input.insertionTarget.sequenceId,
-              expectedRevision: input.insertionTarget.expectedSequenceRevision,
-              task: {
-                taskId: input.newTaskIdentifier,
-                title:
-                  input.insertionTaskTitle ??
-                  input.instructionText.slice(0, 120),
-                priorityTier: input.derivedTaskPriorityTier ?? 0,
-                externalReference: guidanceIdentifier,
-              },
-              anchor: {
-                predecessorTaskIds:
-                  input.insertionTarget.predecessorTaskIds ?? [],
-                successorTaskIds:
-                  input.insertionTarget.successorTaskIds ?? [],
-              },
-            });
-          insertedSequenceRevision = insertedDocument.revision;
-        } catch (error) {
-          return {
-            status: "rejected",
-            guidanceIdentifier,
-            changeIntent: "new-task",
-            newTaskSequenceRevision: null,
-            invalidatedArtifactIdentifiers: [],
-            invalidatedAcceptanceEntryIdentifiers: [],
-            isDuplicateDelivery: false,
-            reasons: ["task-insertion-failed: " + (error as Error).message],
-            clarificationQuestion: null,
-            historyEntryCount: 0,
-            insertedSequenceRevision: null,
-          };
-        }
-      }
-    }
-
-    const decision = this.runtime.guidanceChangeIntentController.applyChange({
-      guidanceIdentifier,
-      guidanceRevision: 1,
-      changeIntent: input.changeIntent,
-      targetTaskIdentifier: input.taskIdentifier,
-      newTaskIdentifier: input.newTaskIdentifier ?? null,
-      instructionText: input.instructionText,
-      requestedTaskSequenceRevision: input.requestedTaskSequenceRevision,
-      derivedTaskPriorityTier: input.derivedTaskPriorityTier ?? 1,
-      invalidatedArtifactIdentifiers: input.invalidatedArtifactIdentifiers,
-      invalidatedAcceptanceEntryIdentifiers:
-        input.invalidatedAcceptanceEntryIdentifiers,
-      sourceKind: "authenticated-user",
-      sourceIdentifier: this.requireAuthenticatedUserId(),
-    });
-    await this.runtime.guidanceChangeIntentJournal.write(
-      this.runtime.guidanceChangeIntentController.snapshot(),
-    );
-    if (decision.status === "accepted" && input.taskIdentifier !== null) {
-      await this.submitRuntimeGuidance({
-        missionIdentifier: input.missionIdentifier,
-        taskIdentifier: input.taskIdentifier,
-        instructionText: input.instructionText,
-        behaviorTier: input.behaviorTier ?? "safe-point-guidance",
-      });
-    }
-    return {
-      status: decision.status,
-      guidanceIdentifier: decision.guidanceIdentifier,
-      changeIntent: decision.changeIntent,
-      newTaskSequenceRevision: decision.newTaskSequenceRevision,
-      insertedSequenceRevision,
-      invalidatedArtifactIdentifiers: [...decision.invalidatedArtifactIdentifiers],
-      invalidatedAcceptanceEntryIdentifiers: [
-        ...decision.invalidatedAcceptanceEntryIdentifiers,
-      ],
-      isDuplicateDelivery: decision.isDuplicateDelivery,
-      reasons: [...decision.reasons],
-      clarificationQuestion: decision.clarificationQuestion,
-      historyEntryCount: decision.historyEntryCount,
-    };
+    return await this.createGuidanceFacet().submitGuidanceChange(input);
   }
 
-  /** 任务变更历史（追加/修订保留历史，供审计与旧声明核对）。 */
+  /** 任务变更历史（已迁入 guidance-facet）。 */
   async queryGuidanceChangeHistory(
     taskIdentifier: string,
   ): Promise<PublicGuidanceChangeHistoryEntry[]> {
-    this.assertOpen();
-    return this.runtime.guidanceChangeIntentController
-      .readHistory(taskIdentifier)
-      .map((entry) => ({
-        taskIdentifier: entry.taskIdentifier,
-        taskSequenceRevision: entry.taskSequenceRevision,
-        guidanceIdentifier: entry.guidanceIdentifier,
-        guidanceRevision: entry.guidanceRevision,
-        changeIntent: entry.changeIntent,
-        instructionText: entry.instructionText,
-        appliedAtIso: entry.appliedAtIso,
-        invalidatedArtifactIdentifiers: [
-          ...entry.invalidatedArtifactIdentifiers,
-        ],
-        invalidatedAcceptanceEntryIdentifiers: [
-          ...entry.invalidatedAcceptanceEntryIdentifiers,
-        ],
-      }));
+    return await this.createGuidanceFacet().queryGuidanceChangeHistory(taskIdentifier);
   }
 
-  /** 旧完成声明（revision 落后于当前）在指导变更使 revision 变化后失效。 */
+  /** 旧完成声明是否仍有效（已迁入 guidance-facet）。 */
   async isTaskCompletionDeclarationStillValid(input: {
     taskIdentifier: string;
     declaredTaskSequenceRevision: number;
   }): Promise<boolean> {
-    this.assertOpen();
-    return this.runtime.guidanceChangeIntentController.isCompletionDeclarationStillValid(
-      input,
-    );
+    return await this.createGuidanceFacet().isTaskCompletionDeclarationStillValid(input);
   }
 
   private async createRecoveryCenterController(): Promise<RecoveryCenterController> {
