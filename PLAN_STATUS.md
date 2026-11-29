@@ -9092,3 +9092,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   `--check-anchors` **313/313 有效**。
 > - 门禁：typecheck/lint 0；**6529 tests 全过**（排除 4 个本机策略阻止的 helper 文件）；test:scripts 62/62；
 >   隐私/解耦规则 ok；build 成功。
+
+> **HARNESS-PROVIDER-01：假 Provider 黄金场景套件（2026-11-30）**
+>
+> - 新增共享假 Provider（`tests/support/fake-provider-server.ts`）：脚本化 SSE、HTTP 错误、请求捕获、
+>   **强制 `connection: close`**（防连接池复用抖动）。
+> - 新增 6 个黄金场景（`tests/core/integration/harness-provider-scenarios.test.ts`）：文本直答、一次工具调用
+>   观察回填、多轮工具、非法参数、Provider 500、缺完成事件；并用 6 条基础设施自检钉住服务端契约。
+> - 门禁：typecheck/lint 0；**1037 files / 6541 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok；build 成功。
