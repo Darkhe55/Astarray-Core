@@ -9048,3 +9048,15 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   报告数组隔离、恢复映射与关闭态）。
 > - 门禁：typecheck/lint 0；**6510 tests 全过**（排除 4 个本机策略阻止的 helper 文件）；test:scripts 62/62；
 >   隐私/解耦规则 ok。
+
+> **P2 续：完成校验子门面 `AccuracyFacet`（2026-11-29）**
+>
+> - 新增 `public-sdk-facets/accuracy-facet.ts`（217 行）：`queryAccuracyPolicy`、`configureAccuracyPolicy`、
+>   `verifyTaskCompletion`、`queryAccuracyVerificationAudit`。
+> - **状态随迁移一起搬**：`gate` 复用实例（预算/幂等累计不重置）与 `invocationContext`（写入→校验→
+>   `finally` 清空）都改由 facet 持有；门面只剩同签名委托 + `facade.accuracy` getter。
+> - `public-sdk.ts` **7536 → 7421 行**；清理 4 处迁移后无用导入与遗留 `AccuracyInvocationContext`。
+> - 反例 6 条（策略映射与复制、认证默认与错误转换/原样重抛、关闭态跳过不发起校验层、
+>   上下文结束后必清空、审计过滤复制、关闭态四入口拒绝）。
+> - 门禁：typecheck/lint 0；**6516 tests 全过**（排除 4 个本机策略阻止的 helper 文件）；test:scripts 62/62；
+>   隐私/解耦规则 ok。
