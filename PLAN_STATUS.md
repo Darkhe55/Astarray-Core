@@ -9127,3 +9127,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   `tests/tui/unit/smart01-instruction-tui-state.test.ts`。
 > - 边界记录：本仓 TUI = CLI，交互式 TUI/GUI 不在本仓，不冒充交付。
 > - 门禁：typecheck/lint 0；**1038 files / 6553 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R3：决策项汇总（2026-11-30）**
+>
+> - 产出 [NEXT60_DECISION_ITEMS_2026-11-30](docs/reports/NEXT60_DECISION_ITEMS_2026-11-30.md)：
+>   D1 OBS-01 默认开关（默认 A：保持关闭）、D2 TOKTRACE-01 两项（默认 A：维持不做）、
+>   D3 REMOTE-01（默认 A：保持 blocked）、D4 W2 TUI/GUI 边界（本仓仅 CLI，已按事实记录）。
+> - 未决项一律按"保持现状 + 记录"继续，不阻塞后续轮次；用户随时可覆盖。
+> - 按默认口径，W12 关闭、W8 缩为错误路径，**省下约 4–5 轮**前移给 W3/W4。
