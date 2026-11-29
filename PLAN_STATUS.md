@@ -8991,3 +8991,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 根因：测试用**先前读取**的 `chain.revision` 发后续请求；慢 runner 上 mission 在此期间推进，
 >   该 revision 落后 ⇒ 被判 stale（陈旧判定语义本身正确，是测试用过期 revision）。
 > - 修复：发 `missing-capability` 请求前重读任务链，取当前 revision；本地单测通过。
+
+> **CI-LINUX-01 第三轮失败修复：控制器 revision 与磁盘 revision 短暂不一致（2026-11-29）**
+>
+> - 第三轮（run 46246653255，SHA `7ea17f41`）仍失败于同一用例：重读磁盘任务链 revision 后仍被判
+>   `stale-request` ⇒ 证明控制器按**读取时**的 mission revision 判定，磁盘文件可能滞后。
+> - 修复：测试改为"陈旧 ⇒ 用响应回传的 `toolDefinitionRevision` + 唯一请求标识重试（最多 3 次）"，
+>   三次请求（已分配/未知工具/missing-capability）统一走该助手；不绕过陈旧判定。
+> - 本地：typecheck/lint 0，目标用例通过。

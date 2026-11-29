@@ -96,12 +96,36 @@ describe("AUDIT-REPAIR-01-04 装配级：工具说明回访", () => {
       expect(task, "任务链没有声明 readFile 的任务").toBeDefined();
       if (task === undefined) throw new Error("unreachable");
 
-      const assignedResponse = await runtime.controller.answerToolHelpRequest({
-        request: buildHelpRequest("readFile", chain.revision),
-        requesterAgentInstanceId: task.assignedAgentId ?? "worker-1",
-        defaultSuperiorAgentInstanceId: "secondary-1",
-        missionId: missionIdentifier,
-      });
+      /**
+       * CI-LINUX-01 修复（2026-11-29）：控制器按**读取时**的 mission revision 判陈旧；
+       * 磁盘任务链 revision 与内存 revision 可能短暂不一致（慢 runner 上更明显）。
+       * 这里按"陈旧 ⇒ 用响应回传的当前 revision + 唯一请求标识重试"处理：
+       * 陈旧判定语义本身正确（不绕过），测试不再依赖时序。
+       */
+      const answerWithCurrentRevision = async (
+        build: (revision: number, attempt: number) => Record<string, unknown>,
+      ) => {
+        let revision =
+          (await runtime.taskStore.readTaskChain(missionIdentifier))?.revision ?? chain.revision;
+        let lastResponse: Awaited<ReturnType<typeof runtime.controller.answerToolHelpRequest>>;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          lastResponse = await runtime.controller.answerToolHelpRequest({
+            request: build(revision, attempt),
+            requesterAgentInstanceId: task.assignedAgentId ?? "worker-1",
+            defaultSuperiorAgentInstanceId: "secondary-1",
+            missionId: missionIdentifier,
+          });
+          if (lastResponse.resolution !== "stale-request") return lastResponse;
+          if (lastResponse.toolDefinitionRevision !== null) {
+            revision = lastResponse.toolDefinitionRevision;
+          }
+        }
+        return lastResponse!;
+      };
+
+      const assignedResponse = await answerWithCurrentRevision((revision) =>
+        buildHelpRequest("readFile", revision),
+      );
       expect(
         assignedResponse.resolution,
         `resolution=${assignedResponse.resolution}`,
@@ -110,12 +134,9 @@ describe("AUDIT-REPAIR-01-04 装配级：工具说明回访", () => {
       /** 给用法 ≠ 授权。 */
       expect(assignedResponse.isAuthorizationGranted).toBe(false);
 
-      const unknownResponse = await runtime.controller.answerToolHelpRequest({
-        request: buildHelpRequest("definitelyNotATool", chain.revision),
-        requesterAgentInstanceId: task.assignedAgentId ?? "worker-1",
-        defaultSuperiorAgentInstanceId: "secondary-1",
-        missionId: missionIdentifier,
-      });
+      const unknownResponse = await answerWithCurrentRevision((revision) =>
+        buildHelpRequest("definitelyNotATool", revision),
+      );
       /**
        * 未知工具 + `usage-help` 语义 ⇒ known-but-not-usable（不泄露 schema、不当作 missing-capability）。
        * `escalated-missing-tool` 属 `missing-capability` 请求，另有用例覆盖。
@@ -123,29 +144,21 @@ describe("AUDIT-REPAIR-01-04 装配级：工具说明回访", () => {
       expect(unknownResponse.resolution).toBe("known-but-not-usable");
       expect(unknownResponse.usageDocumentation).toBeNull();
       expect(unknownResponse.escalationIdentifier).not.toBeNull();
+
       /**
        * `missing-capability` 请求：能力不存在 ⇒ 向上级反馈（missing-tool）。
-       *
-       * CI-LINUX-01 修复（2026-11-29）：慢 runner 上 mission 可能在"取旧 revision → 发后续请求"之间
-       * 推进，导致 `knownToolGroupRevision` 落后被判 `stale-request`（本地快跑看不到）。
-       * 这里在发请求前**重读**任务链取当前 revision——陈旧判定语义本身正确，测试不该用过期 revision。
+       * 重试时启用唯一请求标识（控制器按 requestIdentifier 去重，重试不能复用旧标识）。
        */
-      const freshChain = await runtime.taskStore.readTaskChain(missionIdentifier);
-      const missingResponse = await runtime.controller.answerToolHelpRequest({
-        request: {
-          controlEventType: "ASTARRAY_TOOL_HELP_REQUEST_V1",
-          requestIdentifier: "req-missing",
-          taskExecutionIdentifier: "exec-1",
-          requestKind: "missing-capability",
-          toolIdentifier: null,
-          capabilityIntent: "需要访问远端仓库",
-          blockingReason: "no-known-match",
-          knownToolGroupRevision: freshChain?.revision ?? chain.revision,
-        },
-        requesterAgentInstanceId: task.assignedAgentId ?? "worker-1",
-        defaultSuperiorAgentInstanceId: "secondary-1",
-        missionId: missionIdentifier,
-      });
+      const missingResponse = await answerWithCurrentRevision((revision, attempt) => ({
+        controlEventType: "ASTARRAY_TOOL_HELP_REQUEST_V1",
+        requestIdentifier: attempt === 0 ? "req-missing" : `req-missing-retry-${String(attempt)}`,
+        taskExecutionIdentifier: "exec-1",
+        requestKind: "missing-capability",
+        toolIdentifier: null,
+        capabilityIntent: "需要访问远端仓库",
+        blockingReason: "no-known-match",
+        knownToolGroupRevision: revision,
+      }));
       expect(missingResponse.resolution).toBe("escalated-missing-tool");
       expect(missingResponse.escalationIdentifier).not.toBeNull();
     } finally {
