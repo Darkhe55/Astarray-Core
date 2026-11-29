@@ -261,6 +261,7 @@ import { OpsFacet } from "./public-sdk-facets/ops-facet.js";
 import { SummaryFacet } from "./public-sdk-facets/summary-facet.js";
 import { GuidanceFacet } from "./public-sdk-facets/guidance-facet.js";
 import { PreservationFacet } from "./public-sdk-facets/preservation-facet.js";
+import { AccuracyFacet } from "./public-sdk-facets/accuracy-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
 import { ContextFacet } from "./public-sdk-facets/context-facet.js";
 import { MissionFacet } from "./public-sdk-facets/mission-facet.js";
@@ -848,16 +849,8 @@ export {
 } from "./summarization/summary-source-adapters.js";
 import { advanceSummaryGeneration } from "./summarization/summary-generation-service.js";
 import { SummaryIndexStore } from "./summarization/summary-index-store.js";
-import {
-  AccuracyCompletionGate,
-  AccuracyPolicyError,
-  type AccuracyPolicy,
-} from "./orchestration/accuracy-policy-store.js";
-import type {
-  AcceptanceEntry,
-  AccuracyTier,
-  CompletionDeclaration,
-} from "./orchestration/task-accuracy-verifier.js";
+import { AccuracyPolicyError } from "./orchestration/accuracy-policy-store.js";
+import type { AccuracyTier } from "./orchestration/task-accuracy-verifier.js";
 import type { RemoteSyncStatus } from "./orchestration/local-preservation-service.js";
 
 // ─── SUM-02：计量、请求预算、事实核验、缓存分离与质量评估的公开入口 ───
@@ -1711,15 +1704,6 @@ import type {
   PublicLocalPreservationIntegrityReport,
   PublicVerificationDecisionResult,
 } from "./public-sdk-types.js";
-
-/** 单次完成校验的调用上下文（由公共入口输入装配，不驻留于运行时）。 */
-interface AccuracyInvocationContext {
-  acceptanceEntries: AcceptanceEntry[];
-  currentTaskSequenceRevision: number;
-  expectedRecipientIdentifier: string;
-  currentArtifactRevisions: Record<string, number>;
-  isClarificationRequired: boolean;
-}
 
 /** 应用创建选项：由消费者从公开 exports 传入，不接触内部控制器。 */
 export interface PublicApplicationOptions {
@@ -3917,6 +3901,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private summaryFacetInstance: SummaryFacet | null = null;
   private guidanceFacetInstance: GuidanceFacet | null = null;
   private preservationFacetInstance: PreservationFacet | null = null;
+  private accuracyFacetInstance: AccuracyFacet | null = null;
 
   get permission(): PermissionFacet {
     return this.createPermissionFacet();
@@ -3948,6 +3933,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   get preservation(): PreservationFacet {
     return this.createPreservationFacet();
+  }
+
+  get accuracy(): AccuracyFacet {
+    return this.createAccuracyFacet();
   }
 
   /**
@@ -4331,6 +4320,28 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
     }
     return this.missionSubmissionServiceInstance;
+  }
+
+  /** P2 续：完成校验子门面的窄接口装配（首次构造后缓存，gate 复用实例随 facet 存活）。 */
+  private createAccuracyFacet(): AccuracyFacet {
+    if (this.accuracyFacetInstance === null) {
+      this.accuracyFacetInstance = new AccuracyFacet({
+        assertOpen: () => this.assertOpen(),
+        requireAuthenticatedUserId: () => this.requireAuthenticatedUserId(),
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+        toPublicError: (error: unknown) =>
+          error instanceof AccuracyPolicyError
+            ? new PublicApplicationError(error.errorCode, error.message)
+            : null,
+        gateBase: {
+          policyStore: this.runtime.accuracyPolicyStore,
+          journal: this.runtime.accuracyAttemptJournal,
+          auditLog: this.runtime.accuracyVerificationAuditLog,
+        },
+      });
+    }
+    return this.accuracyFacetInstance;
   }
 
   /** P2 续：本地保全子门面的窄接口装配（首次构造后缓存）。 */
@@ -5113,71 +5124,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return await this.createGuidanceFacet().queryGuidanceStatus(input);
   }
 
-  // ─── ACCURACY-03：档位/预算/跳过状态的产品入口（默认标准档；仅认证用户可配置） ───
+  // ─── ACCURACY-03：档位/预算/跳过状态的产品入口（已迁入 accuracy-facet） ───
 
-  private accuracyCompletionGate: AccuracyCompletionGate | null = null;
-  private accuracyInvocationContext: AccuracyInvocationContext | null = null;
-
-  private toPublicAccuracyPolicy(policy: AccuracyPolicy): PublicAccuracyPolicy {
-    return {
-      isEnabled: policy.isEnabled,
-      tier: policy.tier,
-      budget: { ...policy.budget },
-      taskTierOverrides: { ...policy.taskTierOverrides },
-      revision: policy.revision,
-      updatedByUserId: policy.updatedByUserId,
-      updatedAtIso: policy.updatedAtIso,
-    };
-  }
-
-  private requireAccuracyInvocationContext(): AccuracyInvocationContext {
-    if (this.accuracyInvocationContext === null) {
-      throw new PublicApplicationError(
-        "accuracy-invocation-missing",
-        "完成校验缺少本次调用的验收上下文",
-      );
-    }
-    return this.accuracyInvocationContext;
-  }
-
-  /** 复用同一门实例：预算与幂等在同一进程内累计，不因多次调用重置。 */
-  private createAccuracyCompletionGate(): AccuracyCompletionGate {
-    if (this.accuracyCompletionGate === null) {
-      this.accuracyCompletionGate = new AccuracyCompletionGate({
-        policyStore: this.runtime.accuracyPolicyStore,
-        journal: this.runtime.accuracyAttemptJournal,
-        auditLog: this.runtime.accuracyVerificationAuditLog,
-        ports: {
-          getAcceptanceEntries: async () =>
-            this.requireAccuracyInvocationContext().acceptanceEntries,
-          getCurrentTaskSequenceRevision: async () =>
-            this.requireAccuracyInvocationContext().currentTaskSequenceRevision,
-          getExpectedRecipientIdentifier: async () =>
-            this.requireAccuracyInvocationContext().expectedRecipientIdentifier,
-          getArtifactRevision: async (evidence) =>
-            this.requireAccuracyInvocationContext().currentArtifactRevisions[
-              evidence.evidenceIdentifier
-            ] ?? null,
-          isClarificationRequired: async () =>
-            this.requireAccuracyInvocationContext().isClarificationRequired,
-        },
-      });
-    }
-    return this.accuracyCompletionGate;
-  }
-
-  /** 读取当前准确性策略（默认标准档 + 预算上界；关闭状态如实返回）。 */
+  /** 读取当前准确性策略（已迁入 accuracy-facet）。 */
   async queryAccuracyPolicy(): Promise<PublicAccuracyPolicy> {
-    this.assertOpen();
-    return this.toPublicAccuracyPolicy(
-      await this.runtime.accuracyPolicyStore.readPolicy(),
-    );
+    return await this.createAccuracyFacet().queryAccuracyPolicy();
   }
 
-  /**
-   * 配置准确性策略：仅认证用户可调用；`requestingAgentInstanceId` 非空表示 Agent 请求，
-   * 降级或关闭会被拒绝（`accuracy-tier-downgrade-rejected`）。
-   */
+  /** 配置准确性策略（已迁入 accuracy-facet）。 */
   async configureAccuracyPolicy(input: {
     tier?: AccuracyTier;
     isEnabled?: boolean;
@@ -5188,37 +5142,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     updatedByUserId?: string;
     requestingAgentInstanceId?: string | null;
   }): Promise<PublicAccuracyPolicy> {
-    this.assertOpen();
-    try {
-      const policy = await this.runtime.accuracyPolicyStore.configurePolicy({
-        tier: input.tier,
-        isEnabled: input.isEnabled,
-        budget: {
-          ...(input.maximumModelCallCount === undefined
-            ? {}
-            : { maximumModelCallCount: input.maximumModelCallCount }),
-          ...(input.maximumWallClockMilliseconds === undefined
-            ? {}
-            : { maximumWallClockMilliseconds: input.maximumWallClockMilliseconds }),
-        },
-        taskTierOverrides: input.taskTierOverrides,
-        expectedRevision: input.expectedRevision,
-        updatedByUserId: input.updatedByUserId ?? this.requireAuthenticatedUserId(),
-        requestingAgentInstanceId: input.requestingAgentInstanceId ?? null,
-      });
-      return this.toPublicAccuracyPolicy(policy);
-    } catch (error) {
-      if (error instanceof AccuracyPolicyError) {
-        throw new PublicApplicationError(error.errorCode, error.message);
-      }
-      throw error;
-    }
+    return await this.createAccuracyFacet().configureAccuracyPolicy(input);
   }
 
-  /**
-   * 校验完成声明：关闭时返回 `quality-check-skipped(accuracy-disabled)` 且不发起校验层；
-   * 标准/严格档受预算约束；同一 `completionAttemptId` 重放返回既有结论。
-   */
+  /** 校验完成声明（已迁入 accuracy-facet）。 */
   async verifyTaskCompletion(input: {
     taskIdentifier: string;
     completionAttemptId: string;
@@ -5233,56 +5160,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     expectedRecipientIdentifier?: string;
     isClarificationRequired?: boolean;
   }): Promise<PublicAccuracyVerificationResult> {
-    this.assertOpen();
-    const declaration: CompletionDeclaration = {
-      taskIdentifier: input.taskIdentifier,
-      completionAttemptId: input.completionAttemptId,
-      taskSequenceRevision: input.taskSequenceRevision,
-      completedEntryIdentifiers: [...input.completedEntryIdentifiers],
-      evidenceReferences: input.evidenceReferences.map((evidence) => ({ ...evidence })),
-      understandingConfirmation: input.understandingConfirmation ?? null,
-      deliveredToRecipientIdentifier: input.deliveredToRecipientIdentifier,
-    };
-    this.accuracyInvocationContext = {
-      acceptanceEntries: input.acceptanceEntries.map((entry) => ({ ...entry })),
-      currentTaskSequenceRevision:
-        input.currentTaskSequenceRevision ?? input.taskSequenceRevision,
-      expectedRecipientIdentifier:
-        input.expectedRecipientIdentifier ?? this.requireAuthenticatedUserId(),
-      currentArtifactRevisions: { ...(input.currentArtifactRevisions ?? {}) },
-      isClarificationRequired: input.isClarificationRequired ?? false,
-    };
-    try {
-      const result = await this.createAccuracyCompletionGate().verifyCompletion({
-        declaration,
-      });
-      return {
-        verdict: result.verdict,
-        tier: result.tier,
-        isSkipped: result.isSkipped,
-        skipReason: result.skipReason,
-        budgetStatus: result.budgetStatus,
-        reasons: [...result.reasons],
-        isIdempotentReplay: result.verification?.isIdempotentReplay ?? false,
-      };
-    } finally {
-      this.accuracyInvocationContext = null;
-    }
+    return await this.createAccuracyFacet().verifyTaskCompletion(input);
   }
 
-  /** 读取逐次校验审计（跨进程）；用于证明关闭/跳过时未发起校验层。 */
+  /** 读取逐次校验审计（已迁入 accuracy-facet）。 */
   async queryAccuracyVerificationAudit(input?: {
     taskIdentifier?: string;
   }): Promise<PublicAccuracyVerificationAuditRecord[]> {
-    this.assertOpen();
-    const records = await this.createAccuracyCompletionGate().readVerificationAudit();
-    const selected =
-      input?.taskIdentifier === undefined
-        ? records
-        : records.filter(
-            (record) => record.taskIdentifier === input.taskIdentifier,
-          );
-    return selected.map((record) => ({ ...record }));
+    return await this.createAccuracyFacet().queryAccuracyVerificationAudit(input);
   }
 
   // ─── GIT-PRESERVE-03：本地保全产品入口（状态/完整性/独立恢复） ───
