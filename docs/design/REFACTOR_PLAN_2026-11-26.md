@@ -160,5 +160,5 @@ task-chain → receipts → independent-verdict
 | `main-controller.ts` 行数 | 6183 | 6160 | < 4500 |
 | `main-controller.ts` import 数 | 107 | 107（P1 未减） | < 70 |
 | `application-runtime.ts` 行数 | 5734 | 5734 | < 4500 |
-| `public-sdk.ts` 行数 | 8540 | **7315**（DTO + summary/guidance/preservation/accuracy/verification 各自成 facet） |
+| `public-sdk.ts` 行数 | 8540 | **7066**（类型契约全在 `public-sdk-types.ts` 692 行；域逻辑在 6 个新 facet） |
 | 分支覆盖率 | 83.05% | **83.3%**（P5 后实测） | ≥ 83.05%（达 85% 全局阈值仍差 1.7pp，属既有 B9 缺口） |

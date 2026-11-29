@@ -13,6 +13,18 @@ import type {
 import type { RemoteSyncStatus } from "./orchestration/local-preservation-service.js";
 import type { SummaryDetailLevel } from "./summarization/summary-manifest.js";
 import type { MainController } from "./orchestration/main-controller.js";
+import type { StartupRecoveryPolicy } from "./orchestration/startup-recovery-policy.js";
+import type { ToolPublicDocumentationRegistryEntry } from "./tools/tool-public-documentation-registry.js";
+import type { BackupDeletionAuthorizationControlPort } from "./core/types.js";
+import type { InstallationGateUserPort } from "./tools/installation-gate-guard.js";
+import type {
+  CrossProjectResourceIoPort,
+  CrossProjectTargetHumanEditGuardPort,
+} from "./orchestration/cross-project-authorization-store.js";
+import type {
+  ProviderRuntimeCapability,
+  ProviderRuntimeRegistry,
+} from "./runtime/provider-runtime-registry.js";
 
 export type PublicTaskStatus =
   | "accepted"
@@ -433,3 +445,248 @@ export interface PublicVerificationDecisionResult {
   reopenedNodeIdentifiers: string[];
 }
 
+export interface PublicApplicationOptions {
+  stateDirectory: string;
+  /**
+   * 工作区根（2026-10-02）：工具写入与**产物对账**共同使用的工作区目录。
+   * 缺省为进程 cwd；嵌入方（含测试）应显式指定，避免写入宿主仓库。
+   */
+  workspaceRootPath?: string;
+  /**
+   * GUI-02-03（2026-11-08）：**所属项目标识**。
+   *
+   * 与范围判定（`registeredProjectRoots`）同源：装配层用它登记工程根，
+   * 这里透传给运行时，使**新建 mission 的摘要记录所属项目**，
+   * 历史列表才能呈现卡内点名的「项目」字段。
+   * 缺省时运行时按既有约定回退为 `"workspace"`（**行为不变**）。
+   */
+  projectIdentifier?: string;
+  /**
+   * E2（2026-11-25）：按平台自动探测沙箱后端（缺省 false）。
+   *
+   * 产品入口（CLI `run --sandbox-weak`）显式开启；探测不到组件时后端为 null ⇒ 一律拒绝执行。
+   */
+  isSandboxBackendAutoDetected?: boolean;
+  /**
+   * E2：允许强档不可用时回退到**弱档**（受限令牌 + Low IL）。默认 false。
+   *
+   * 弱档**读不设防**，必须由用户显式开启；未开启 `isSandboxBackendAutoDetected` 时拒绝（不猜）。
+   */
+  isSandboxWeakIsolationEnabled?: boolean;
+  /** E2：强制弱档（跳过强档探测；仍需 isSandboxWeakIsolationEnabled=true）。 */
+  isSandboxWeakIsolationForced?: boolean;
+  /** E2：自动探测/弱档时用于定位随包辅助程序的根目录（缺省进程 cwd）。 */
+  sandboxApplicationRootPath?: string;
+  /**
+   * WIRING-04 整链验收缝（方案 ③，2026-11-25）：任务创建后、首次 provider 请求前的钩子。
+   *
+   * 只用于测试/宿主集成；缺省不调用，不改变生产行为。
+   */
+  onMissionPrepared?: (observation: {
+    readonly missionIdentifier: string;
+    readonly projectIdentifier: string | null;
+    readonly conversationIdentifier: string | null;
+    readonly taskIdentifiers: readonly string[];
+    readonly taskSequenceIdentifier: string | null;
+    readonly sequenceOwnerAgentInstanceIdentifier: string | null;
+  }) => Promise<void> | void;
+  /** GUI-04-06：开启时段检测器（缺省关闭；GUI 作为宿主显式开启）。 */
+  isWorkWindowResumeMonitorEnabled?: boolean;
+  /** GUI-04-06：rest→working 时自动恢复被休息挡住的 mission（缺省开启）。 */
+  isWorkWindowAutoResumeEnabled?: boolean;
+  /**
+   * 启动自动恢复策略（可选）：缺省读状态目录里的 policy.json；
+   * 宿主可整体覆盖（测试/嵌入式）而不落盘。
+   */
+  startupRecoveryPolicy?: StartupRecoveryPolicy;
+  /** 启动后自动执行恢复（默认 false；策略关闭时仍不会恢复）。 */
+  isStartupRecoveryOnBootEnabled?: boolean;
+  mode: AgentMode;
+  /** 运行时选择：mock（离线）或 provider（真实 Provider，T07D-R2）。 */
+  runtime?: "mock" | "provider";
+  /** Provider 配置（runtime=provider 时必填；只含受保护凭据引用）。 */
+  provider?: PublicProviderConfiguration;
+  /** 可选：会话/Agent 可切换的其他模型配置（同 registry、不同 endpoint/credential）。 */
+  modelConfigurations?: Array<{
+    providerId: string;
+    modelIdentifier: string;
+    baseUrl: string;
+    protectedCredentialReferenceId: string;
+    requestTimeoutMilliseconds: number;
+    maxOutputTokens?: number;
+    allowedModelIdentifiers?: string[];
+  }>;
+  /** Provider 运行时注册表（嵌入方注入；runtime=provider 且未提供则稳定失败）。 */
+  providerRuntimeRegistry?: ProviderRuntimeRegistry;
+  /**
+   * R81（2026-10-31）：**目标模式开关透传**（缺省全关，不改变现有行为）。
+   *
+   * - `isGoalModeEnforcementEnabled`：门禁不通过时**阻断**派发（缺省只观察）；
+   * - `isGoalCompletionRequired`：完成前要求目标证据齐备；
+   * - `missionToolCallBudget`：任务级工具调用预算（与目标上限取更严）。
+   */
+  /**
+   * R100（2026-11-01）：**模型任务分解**（缺省关；开启后由规划器产出多节点任务）。
+   *
+   * 需要 provider 运行时的 worker 工厂；mock 下保持单节点。
+   */
+  isModelTaskPlanningEnabled?: boolean;
+  isGoalModeEnforcementEnabled?: boolean;
+  isGoalCompletionRequired?: boolean;
+  missionToolCallBudget?: number | null;
+  /** 可选流式输出钩子（headless 写 stderr；不暴露内部字段）。 */
+  streamOutput?: (missionIdentifier: string | null, text: string) => void;
+  /** 显式对话模式（GUI 聊天）：无工具/产物时不要求完成控制事件。 */
+  isConversationMode?: boolean;
+  /** 权限询问默认有效期（秒）；null/缺省 = 无期限。 */
+  permissionAskDefaultLifetimeSeconds?: number | null;
+  /**
+   * GUI-02-01 片①（2026-10-11）：权限询问**携带绝对身份**的上报口（可选）。
+   *
+   * 未提供时行为与之前**逐字一致**。CLI 侧用它登记 `PermissionAskRequestStore`
+   * 的请求实体（该 store 按 `agent-memory/<owner>/permission-ask-requests/` 落盘）。
+   */
+  onPermissionAskWithIdentity?: (input: {
+    ownerAgentInstanceId: string;
+    taskId: string;
+    message: string;
+  }) => void;
+  /** 权限询问（含工具名与精确参数；GUI 登记待授权请求用）。 */
+  onPermissionAsk?: (ask: {
+    missionId: string;
+    taskId: string;
+    toolName: string;
+    argumentsJson: string;
+    explanation: string;
+  }) => void;
+  concurrency?: number;
+  failureThreshold?: number;
+  maximumLoopIterations?: number;
+  /** 权威状态轮询间隔（毫秒）；测试可注入更小值。 */
+  statusPollIntervalMilliseconds?: number;
+  /**
+   * T04：是否启用独立反馈进程。缺省 false（嵌入方自担进程拓扑；mock 测试保持离线）；
+   * 产品入口（CLI run / GUI）应在真实 Provider 运行时显式开启，禁止退化为进程内定时器。
+   */
+  useFeedbackProcess?: boolean;
+  /**
+   * OBS-01／PERF-01-02（2026-11-08，第 83 轮）：**是否采集性能样本**。
+   *
+   * **缺省 false（保持既有行为不变）** —— 本卡明写「观察开销预算**先测再定**」，
+   * 故**不在未测量开销的情况下默认打开**每次工具调用都追加一行 JSONL 的行为。
+   * 打开后，工具循环的样本会经编排层补齐身份并落库到
+   * `<stateDirectory>` 下的性能样本文件，从而让 `queryPerfOverview`（CLI/GUI 只读概览）
+   * **在生产里真的看得见数据**。
+   *
+   * 此前该链路**从未接线**（`perfSampleSink` 只被声明、只有测试传过）⇒ 概览恒空。
+   */
+  isPerformanceCollectionEnabled?: boolean;
+  /**
+   * EVENT-01（2026-10-24）：生产事件源默认开启；传 `false` 关闭。
+   */
+  isEventControlEnabled?: boolean;
+  /**
+   * OBS-01／DIAG-01（2026-11-08，第 85 轮）：**是否采集诊断事件**。
+   *
+   * **缺省 false（保持既有行为不变）** —— 新写入路径不擅自默认开启；
+   * 是否默认开启**属决策事项**。
+   * 打开后：工具循环上报的**真实执行失败**（工具执行报错）经编排层补齐身份后落库，
+   * 使 `queryDiagnosticSummary`（CLI/GUI 只读诊断）**在生产里真的看得见数据**。
+   *
+   * **不会采集**（卡内硬约束：拒绝/取消与程序故障分开）：
+   * 权限拒绝、工具不存在、敏感内容禁读、作用域待授权/被拒等**执行前拒绝**，以及**取消**。
+   */
+  isDiagnosticCollectionEnabled?: boolean;
+  /** CLUSTER-01：实验性诊断聚类（**缺省关**，与采集开关相互独立）。 */
+  isDiagnosticClusteringEnabled?: boolean;
+  /** G2（第 130 轮）：活锁/循环守卫开关。**缺省 false**。 */
+  isProgressGuardEnabled?: boolean;
+  /** G2（第 162 轮）：任务链总调用预算（缺省 undefined ⇒ 200，**默认行为不变**）。 */
+  progressGuardTaskTotalCallBudget?: number;
+  /** G3（第 133 轮）：高严谨性强制事实验证开关。**缺省 false**。 */
+  /**
+   * G5（2026-11-08 第 235 轮）：**早停 ⇒ 从检查点有界续跑**（缺省关）。
+   * 仅当工具循环明确上报早停、且本任务续跑次数 < 2 时续跑。
+   */
+  /** R147：主 Agent 自动提交提案（缺省关；ponder 模式输出为 JSON 提案时提交）。 */
+  isMainAgentProposalAutoSubmitEnabled?: boolean;
+  isCheckpointResumeEnabled?: boolean;
+  /** G1（第 245 轮）：**Git 集成**（缺省不启用）。传入即构造分配器/验证器/报告存储/恢复点/协调器。
+   *  ⚠️ 不含目标分支合并（AGENTS.md 五道门禁）⇒ 本层无"自动合并"开关。 */
+  gitIntegration?: { repositoryPath: string; targetBranchName: string };
+  /**
+   * G4（2026-11-08 第 281 轮）：**工具公开用法登记**（缺省空 ⇒ 不注入任何说明）。
+   *
+   * 产品**默认不内置**任何登记内容：`examples`/`limitations` 无法从描述符推导，
+   * 必须由使用方显式登记（禁止编造）。
+   */
+  toolDocumentationRegistry?: Record<string, ToolPublicDocumentationRegistryEntry>;
+  isHighRigorEnforcementEnabled?: boolean;
+  /** T04：反馈进程入口模块路径；缺省按包内 dist 入口自动解析。 */
+  feedbackProcessModulePath?: string | null;
+  /**
+   * 检查点 B：可信认证用户标识。缺省取宿主用户上下文；两者都不可用时为 null，
+   * 此时需要人工授权的操作一律 fail-closed（不再伪造固定 "sdk-user"）。
+   */
+  authenticatedUserId?: string | null;
+  /** 检查点 B：主 Agent 实例 ID；缺省逐运行时唯一生成。 */
+  mainAgentInstanceId?: string;
+  /** 检查点 B：删除备份的交互授权端口（协同模式逐次授权；缺端口即拒绝且不等待）。 */
+  backupDeletionControlPort?: BackupDeletionAuthorizationControlPort | null;
+  /** 检查点 B：安装交互端口（询问已有资源 + 精确计划逐次授权；缺端口即拒绝且不等待）。 */
+  installationUserPort?: InstallationGateUserPort | null;
+  /**
+   * GUI-02-02 专用流程（2026-10-12）：**由界面承载安装询问**（独立于普通授权卡）。
+   *
+   * 置为 `true` 时，门面**自建** `InstallationInquiryRegistry` 与界面侧通道，
+   * 并由 `listPendingInstallationInquiries()` / `answerInstallationInquiry()` /
+   * `decideInstallationAllowOnce()` 供界面读取与回答。
+   *
+   * **与 `installationUserPort` 互斥**：两者都提供时以 `installationUserPort` 为准
+   * （显式注入的宿主实现优先）。**未开启任一者 ⇒ 安装 fail-closed**（维持既有语义）。
+   */
+  isInstallationGateOnInterface?: boolean;
+  /** 界面承载安装询问时的等待上限（毫秒；必须为正数）。缺省 15 分钟。 */
+  installationInquiryTimeoutMilliseconds?: number;
+  /**
+   * PROJECT-01-04：跨项目传输的资源 I/O 端口。
+   *
+   * 未注入时跨项目只读/导入会**如实失败**（不伪装成功）——SDK 消费者必须显式提供
+   * 受控的读写实现，避免"回执成立但文件不存在"的假完成。
+   */
+  crossProjectResourceIo?: CrossProjectResourceIoPort | null;
+  /** PROJECT-01-04：目标人工改动守卫（缺守卫且目标已存在 ⇒ 拒绝覆盖，fail-closed）。 */
+  crossProjectHumanEditGuard?: CrossProjectTargetHumanEditGuardPort | null;
+  /**
+   * RELIABILITY-01-02 · R4：幂等账目损坏时是否仍允许启动。
+   *
+   * 缺省 false ⇒ **fail-closed 拒绝启动**（`idempotency-ledger-corrupted`），
+   * 避免把"既有 claim 读不全"当成"全新开始"而重复执行同一请求。
+   * 显式传 true 才会沿用可解析条目继续（调用方自担重复副作用风险）。
+   */
+  allowCorruptedIdempotencyLedger?: boolean;
+  /** 模型可用输入空间（token）；用于把全局上下文预算裁剪到模型窗口以内。 */
+  modelInputSpaceTokens?: number | null;
+}
+
+/** 公开 Provider 配置：只含受保护凭据引用与允许列表，不含秘密内容。 */
+export interface PublicProviderConfiguration {
+  providerId: string;
+  modelIdentifier: string;
+  allowedModelIdentifiers: string[];
+  requiredCapabilities?: ProviderRuntimeCapability[];
+  baseUrl?: string | null;
+  protectedCredentialReferenceId?: string | null;
+  requestTimeoutMilliseconds?: number;
+  /** 单次输出上限（来自模型能力；不传则用运行时默认）。 */
+  maxOutputTokens?: number;
+  /**
+   * `baseUrl` 的来源：`true` = 取自受保护凭据条目，`false` = 取自调用方显式给出的端点。
+   *
+   * 为什么需要它（2026-10-10 真实 Provider 实测）：显式端点与凭据端点**可能不同形态**
+   * （例如凭据存的是 OpenAI 形态 `…/v1`，而 `anthropic-messages` 需要完整端点
+   * `…/anthropic/v1/messages`）。两者混用时，一个 404 会有**多种**可能解释；
+   * 标明来源后，诊断能立刻回答"**我用的到底是谁的端点**"。
+   */
+  isEndpointFromCredential?: boolean;
+}

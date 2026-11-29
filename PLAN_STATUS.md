@@ -9070,3 +9070,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   revision 与领域错误转换、关闭态两入口拒绝）。
 > - 门禁：typecheck/lint 0；**6523 tests 全过**（排除 4 个本机策略阻止的 helper 文件）；test:scripts 62/62；
 >   隐私/解耦规则 ok。
+
+> **P2 续：`PublicApplicationOptions` 类型迁移（2026-11-30）**
+>
+> - 把 `PublicApplicationOptions`（约 240 行，含全部宿主装配开关说明）与 `PublicProviderConfiguration`
+>   迁到 `public-sdk-types.ts`；门面经既有 `export *` 再导出，**导入路径与名字不变**。
+> - 同步补入 8 个类型级依赖导入（启动恢复策略、安装门、跨项目 I/O/守卫、Provider 运行时等）。
+> - `public-sdk.ts` **7315 → 7066 行**；`public-sdk-types.ts` 692 行。
+> - 门禁：typecheck/lint 0；build 成功；**6523 tests 全过**（排除 4 个本机策略阻止的 helper 文件）；
+>   test:scripts 62/62；隐私/解耦规则 ok。
