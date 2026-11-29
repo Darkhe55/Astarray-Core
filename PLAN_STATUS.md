@@ -9135,3 +9135,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   D3 REMOTE-01（默认 A：保持 blocked）、D4 W2 TUI/GUI 边界（本仓仅 CLI，已按事实记录）。
 > - 未决项一律按"保持现状 + 记录"继续，不阻塞后续轮次；用户随时可覆盖。
 > - 按默认口径，W12 关闭、W8 缩为错误路径，**省下约 4–5 轮**前移给 W3/W4。
+
+> **NEXT60 R4：胶囊回访自动触发判定层（2026-11-30）**
+>
+> - 新增 `context-recall-trigger.ts`（纯函数）：默认关闭、缺省预算 0，六类 skip 原因全部 fail-closed；
+>   活锁预算优先于 token 预算，超预算不截断。
+> - 反例 8 条（先红后绿）；**未接装配**（卡内要求先定触发时机与预算，属产品决策）。
+> - 门禁：typecheck/lint 0；**1039 files / 6561 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。

@@ -389,3 +389,14 @@
 定向通过；**权威门禁** `npx vitest run --maxWorkers=1` ⇒ **673 files / 4582 passed + 3 skipped / exit 0**。
 
 （第 52 轮曾因未处理拒绝回退此接线；该拒绝已在 `ad8db73e` 修掉，本轮重接并通过串行门禁。）
+
+> **2026-11-30（NEXT60 R4）：胶囊回访"自动触发判定"层交付（默认关）**
+>
+> - 新增纯函数 `packages/core/src/orchestration/context-recall-trigger.ts`：
+>   `evaluateContextRecallTrigger({policy, observation})` —— 只回答"这次装配要不要自动回访"，**不执行回访**。
+> - 默认策略 `isEnabled: false`（与既有装配行为逐字等价）；缺省 token 预算 0 ⇒ 任何正估算都被拒绝。
+> - fail-closed 原因：`disabled` / `no-task-execution` / `nothing-to-recall` /
+>   `recall-budget-exhausted`（活锁保护优先）/ `token-budget-exceeded`（不截断、不部分注入）/ `invalid-input`。
+> - 反例 8 条：`tests/core/unit/context-recall-trigger.test.ts`（先红后绿）。
+> - **仍未接线（如实）**：判定层尚未接进上下文装配；接线属产品决策（触发时机 + 预算上界），
+>   计划在 R5 评估后再单独提交，不在本轮冒充完成。
