@@ -28,6 +28,31 @@ afterEach(async () => {
 });
 
 describe("解耦 import 规则", () => {
+  it("⓪ 反例：facet 被门面之外的模块 import ⇒ 违规（拆分不得绕过门面）", () => {
+    const violations = findImportViolations([
+      {
+        relativePath: "packages/core/src/orchestration/rogue-service.ts",
+        source: String.raw`import { CrossProjectFacet } from "../public-sdk-facets/cross-project-facet.js";` + "\n",
+      },
+    ]);
+    assert.equal(violations.length, 1);
+    assert.equal(violations[0].rule, "facets-must-not-be-imported-outside-facade");
+  });
+
+  it("⓪b 允许：门面自身与门面类型文件 import facet", () => {
+    const violations = findImportViolations([
+      {
+        relativePath: "packages/core/src/public-sdk.ts",
+        source: String.raw`import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";` + "\n",
+      },
+      {
+        relativePath: "packages/core/src/public-sdk-types.ts",
+        source: String.raw`export type { X } from "./public-sdk-facets/context-facet.js";` + "\n",
+      },
+    ]);
+    assert.deepEqual(violations, []);
+  });
+
   it("① 提取 import/export-from 说明符（含多行 import）", () => {
     const source = `import { a } from "./a.js";\nimport type {\n  B,\n} from "../b.js";\nexport type { C } from "./c.js";\nimport "./side-effect.js";\n`;
     assert.deepEqual(collectImportSpecifiers(source), [

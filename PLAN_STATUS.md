@@ -9269,3 +9269,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   新增**写路径单例**（只读视图仍每次新建，保证看到其它实例写入）。
 > - 变异锚点随迁（`project01-import-guard-missing-without-baseline` → facet 文件），锚点活性 313/313。
 > - 门禁：typecheck/lint 0；**1050 files / 6609 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R23：facet 只能服务门面（解耦规则 + 反例）**
+>
+> - `scripts/lib/decoupling-import-rules.mjs` 新增规则 `facets-must-not-be-imported-outside-facade`：
+>   只有 `public-sdk.ts` / `public-sdk-types.ts` 可 import `public-sdk-facets/*`。
+> - 反例 2 条（先红后绿）：orchestration 直接 import facet ⇒ 违规；门面与门面类型文件 ⇒ 允许。
+> - 门禁：typecheck/lint 0；**1050 files / 6609 tests 全过**；test:scripts **64/64**；隐私/解耦规则 ok。
+> - **R22 提交仍在等推送/CI**（网络）。

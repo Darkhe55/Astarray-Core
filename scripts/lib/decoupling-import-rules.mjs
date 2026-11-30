@@ -27,6 +27,13 @@ const FORBIDDEN_FOR_ORCHESTRATION = [
 
 const FORBIDDEN_FOR_FACETS = [/(^|\/)public-sdk\.js$/, /(^|\/)application\//];
 
+/** 允许 import facet 的文件（门面本体与其类型文件）。 */
+const FACET_IMPORTERS_ALLOWED = [
+  "packages/core/src/public-sdk.ts",
+  "packages/core/src/public-sdk-types.ts",
+];
+const FACET_SPECIFIER_PATTERN = /(^|\/)public-sdk-facets\//;
+
 const IMPORT_PATTERN = /(?:^|\n)\s*(?:import|export)\b[^'"`]*?from\s*["']([^"']+)["']/g;
 /** 纯副作用 import（无 from 子句）。 */
 const SIDE_EFFECT_IMPORT_PATTERN = /(?:^|\n)\s*import\s*["']([^"']+)["']/g;
@@ -66,6 +73,25 @@ export function findImportViolations(files) {
         }
       }
       continue;
+    }
+
+    /**
+     * NEXT60 R23：**facet 只服务门面**。
+     *
+     * 拆分后若任意模块都能直接 import facet，就会绕过门面的状态/错误语义，
+     * 形成"第二条产品路径"。允许的仅门面本体与门面类型文件。
+     */
+    for (const specifier of specifiers) {
+      if (
+        FACET_SPECIFIER_PATTERN.test(specifier) &&
+        !FACET_IMPORTERS_ALLOWED.includes(normalized)
+      ) {
+        violations.push({
+          path: normalized,
+          specifier,
+          rule: "facets-must-not-be-imported-outside-facade",
+        });
+      }
     }
 
     const baseName = path.posix.basename(normalized);
