@@ -119,6 +119,17 @@ export {
 } from "./orchestration/usage-budget-reservation.js";
 // SMART-01-04：指令窗口与三分钟期限必须由**产品入口**真实驱动（此前只有 re-export 的独立组件）。
 import { InstructionWindowStore } from "./orchestration/instruction-window-store.js";
+import { FolderGrantStore } from "./orchestration/folder-grant-store.js";
+import type {
+  FolderGrantCollectionV1,
+  FolderGrantDecision,
+  FolderGrantIssueOutcome,
+  FolderGrantReadOutcome,
+} from "./orchestration/folder-grant-store.js";
+import type {
+  FolderGrantCandidateInput,
+  ProjectRootRegistration,
+} from "./orchestration/folder-grant-request.js";
 import type { InstructionWindowSnapshot } from "./orchestration/instruction-window-store.js";
 // PROJECT-01-04：跨项目传输的真实 I/O 与人工改动守卫（由嵌入方注入）。
 import {
@@ -6166,6 +6177,64 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly invalidatedRequirementIdentifiers: readonly string[];
   }> {
     return this.createGoalFacet().invalidateGoalEvidence(input);
+  }
+
+  /** CLIENT-01 FOLDER-01-03（2026-11-30）：文件夹授权的公开入口（与工具共用同一存储与判定）。 */
+  private folderGrantStoreInstance: FolderGrantStore | null = null;
+
+  private getFolderGrantStore(): FolderGrantStore {
+    this.assertOpen();
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError(
+        "missing-state-directory",
+        "未配置状态目录：无法读写文件夹授权（拒绝隐式落盘到当前目录）",
+      );
+    }
+    if (this.folderGrantStoreInstance === null) {
+      this.folderGrantStoreInstance = new FolderGrantStore({ baseDirectory: this.stateDirectory });
+    }
+    return this.folderGrantStoreInstance;
+  }
+
+  async issueFolderGrant(input: {
+    candidate: FolderGrantCandidateInput;
+    registeredRoots: ReadonlyArray<ProjectRootRegistration>;
+    grantIdentifier: string;
+    projectRevision: number;
+    issuedAtIso: string;
+    expiresAtIso?: string | null;
+    isHumanConfirmed: boolean;
+  }): Promise<FolderGrantIssueOutcome> {
+    return await this.getFolderGrantStore().issueGrant(input);
+  }
+
+  async listFolderGrants(input: {
+    projectIdentifier: string;
+  }): Promise<FolderGrantReadOutcome> {
+    return await this.getFolderGrantStore().read(input.projectIdentifier);
+  }
+
+  async revokeFolderGrant(input: {
+    projectIdentifier: string;
+    grantIdentifier: string;
+    revokedAtIso: string;
+    reason: string;
+  }): Promise<
+    | { readonly kind: "revoked"; readonly collection: FolderGrantCollectionV1 }
+    | { readonly kind: "not-found"; readonly reason: string }
+    | { readonly kind: "rejected"; readonly reason: string }
+  > {
+    return await this.getFolderGrantStore().revokeGrant(input);
+  }
+
+  async evaluateFolderGrant(input: {
+    projectIdentifier: string;
+    targetPath: string;
+    requiredPermission: "read-only" | "read-write";
+    projectRevision: number;
+    nowIso: string;
+  }): Promise<FolderGrantDecision> {
+    return await this.getFolderGrantStore().evaluate(input);
   }
 
   async shutdown(): Promise<void> {

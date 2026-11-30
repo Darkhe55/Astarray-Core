@@ -9277,3 +9277,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 反例 2 条（先红后绿）：orchestration 直接 import facet ⇒ 违规；门面与门面类型文件 ⇒ 允许。
 > - 门禁：typecheck/lint 0；**1050 files / 6609 tests 全过**；test:scripts **64/64**；隐私/解耦规则 ok。
 > - **R22 提交仍在等推送/CI**（网络）。
+
+> **NEXT60 R24：CLIENT-01 FOLDER-01-03 公开入口（2026-11-30）**
+>
+> - 门面新增 4 个文件夹授权方法（委托 `FolderGrantStore`）；3 条反例（先红后绿）。
+> - 诚实边界：CLI/TUI/GUI 展示与交互仍未做；整卡保持 `in_progress`。
+> - 门禁：typecheck/lint 0；**1051 files / 6612 tests 全过**；test:scripts 64/64；隐私/解耦规则 ok。

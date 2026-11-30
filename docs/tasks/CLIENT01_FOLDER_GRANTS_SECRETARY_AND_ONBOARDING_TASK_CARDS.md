@@ -112,5 +112,10 @@ SECRETARY-01 / ONBOARD(习惯引导) **仍未开始**。
 
 记录commit/dirty基线、平台、命令退出码、包哈希、真实状态/来源证据及人工体验结论。未跑场景标未验证；独立测试/验收及阶段提交推送遵循现有规则，不夹带别人修改。共享索引/状态由集成者安全更新，本轮不修改。
 
-
-
+> **2026-11-30（NEXT60 R24）：FOLDER-01-03 公开入口（SDK）**
+>
+> - 门面新增 `issueFolderGrant / listFolderGrants / revokeFolderGrant / evaluateFolderGrant`，
+>   直接委托 `FolderGrantStore`（与工具**共用**同一判定与存储，不复制规则）；无状态目录 ⇒ 明确失败。
+> - 反例 3 条（先红后绿）：签发→列出→复检允许只读且写被拒；未人工确认 ⇒ 拒绝签发；
+>   撤销后复检 `denied(revoked)` 且历史保留。
+> - **仍未做（如实）**：CLI/TUI/GUI 展示入口（UI/CLI 层消费）、TUI 交互体验；整卡仍 `in_progress`。
