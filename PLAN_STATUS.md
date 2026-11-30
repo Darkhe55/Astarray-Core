@@ -9185,3 +9185,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   CLI 侧分页/检索/游标/只读已具备；交互式 TUI/GUI 面板属 UI 仓边界，人工体验挂起。
 > - HISTORY-01 卡追加评估段；W5 不再占用轮次，轮次转给 W9/W8/W11。
 > - 门禁：typecheck/lint 0；test:scripts 62/62；隐私/解耦规则 ok；全量由 CI 覆盖。
+
+> **NEXT60 R11：LESSON-01-03 真实存档层（2026-11-30）**
+>
+> - 新增 `lesson-record-store.ts`：契约校验 + 跨个体拒绝 + 损坏显式失败 + 最新 revision 覆盖；新增 6 条反例。
+> - 新增两个稳定错误码到 `DomainErrorCode`：`lesson-cross-agent-write-forbidden`、`lesson-record-corrupted`。
+> - 如实边界：三节点投递内容装配、场景 A/B/C 端到端仍未做。
+> - 门禁：typecheck/lint 0；**1040 files / 6572 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。

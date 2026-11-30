@@ -152,3 +152,14 @@ Agent 可提交心得，但模型/身份/回执等权威字段由本地补齐或
 - [ ] 实现、测试和验收遵循现有职责隔离；阶段验收并本地提交后按常设规则推送，失败如实记录。
 
 首轮执行指令：先确认在途工作已收口，完整读取治理文档和本卡，只领取 LESSON-01-01；审计并复用现有模块，冻结最小契约，不提前实现后续节点。
+
+> **2026-11-30（NEXT60 R11）：真实存档层交付（"未做：真实存档解析"的一半）**
+>
+> - 新增 `packages/core/src/orchestration/lesson-record-store.ts`：经验记录的**持久化读写**。
+>   - 写入前过 `validateLessonRecord`（事实/假设混写等一律拒绝，不落盘）；
+>   - **跨个体写入拒绝**（`lesson-cross-agent-write-forbidden`），不串存档；
+>   - 目录不存在 ⇒ 空列表；**文件损坏 ⇒ `lesson-record-corrupted`**（不静默返回空表）；
+>   - 同一 `recordIdentifier` 只保留最新 revision（按请求幂等覆盖）。
+> - 反例 6 条：`tests/core/unit/lesson-record-store.test.ts`（先红后绿）。
+> - **仍未做（如实）**：把存档层接进 dispatch/receive/review 三节点的**投递内容装配**（选择/指纹/账目编排）、
+>   场景 A/B/C 端到端、UI 投递状态展示。整卡仍不主张通过。

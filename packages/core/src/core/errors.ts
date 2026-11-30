@@ -170,6 +170,9 @@ export type DomainErrorCode =
   | "execution-not-found"
   | "execution-not-authorized"
   | "execution-idempotency-conflict"
+  /** LESSON-01-03（2026-11-30）：经验记录存档层——跨个体写入与损坏文件。 */
+  | "lesson-cross-agent-write-forbidden"
+  | "lesson-record-corrupted"
   | "unknown";
 
 export class DomainError extends Error {
