@@ -8,6 +8,8 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { AgentCreationRegistry } from "../../../packages/core/src/orchestration/agent-parent-binding-store.js";
+
 import { randomUUID } from "node:crypto";
 import type { FeedbackMessage } from "../../../packages/core/src/core/types.js";
 import type { FeedbackIpcMessage } from "../../../packages/core/src/feedback-process/ipc-protocol.js";
@@ -98,6 +100,19 @@ describe("runFeedbackProcessEntry（进程内 FakeParent）", () => {
 
   beforeEach(async () => {
     temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "astarray-entry-"));
+    /**
+     * COMM-01-02（R37）：**投递地址探测**按个体登记表判定 ⇒ 夹具必须先登记收件人
+     * （这些 id 在测试里当"已知 Agent"使用）。
+     */
+    {
+      const addressRegistry = new AgentCreationRegistry({ stateDirectory: temporaryDirectory });
+      for (const recipientIdentifier of ["agent-1","instance-entry-1","recipient-single","scheduler-1","scheduler:m-1","worker-a","worker-busy"]) {
+        await addressRegistry.registerCreatedAgent({
+          agentInstanceId: recipientIdentifier,
+          createdByAgentInstanceId: null,
+        });
+      }
+    }
     exitRequests.length = 0;
     stderrLines.length = 0;
     fakeParent = new FakeParent();

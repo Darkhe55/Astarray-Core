@@ -11,6 +11,7 @@ import type { AgentStatus, FeedbackMessage, TransportHealth } from "../core/type
 import { feedbackMessageSchema } from "../core/schemas.js";
 import { deliverThenRecordReceipt } from "./delivery-receipt.js";
 import { DeliveryWorker } from "./delivery-worker.js";
+import { createDeliveryAddressProbe } from "./delivery-address-probe.js";
 import { createInProjectReplyRoutingGuard } from "../orchestration/in-project-reply-routing-guard.js";
 import { CommDeliveredMessageStore } from "../orchestration/comm-delivered-message-store.js";
 import { TaskStore } from "../infra/task-store.js";
@@ -367,15 +368,30 @@ export function runFeedbackProcessEntry(
           readonly journal: MailboxJournal;
           readonly deliverToAgent: (journaledMessage: JournaledMessage) => Promise<void>;
           readonly getRecipientStatus: (recipientId: string) => AgentStatus;
-        }) =>
-          new DeliveryWorker(
+        }) => {
+          /**
+           * COMM-01-02（2026-11-30，NEXT60 R37）：**接上地址探测**（登记表口径）。
+           *
+           * 只有**已登记且未回收**的个体是已知地址；读不到登记表 ⇒ fail-closed（不投递）。
+           * 未挂钩子前的旧行为（未知地址当作"忙碌"无限重试）不再出现。
+           */
+          const addressProbe =
+            baseDirectory === null ? undefined : createDeliveryAddressProbe({ baseDirectory });
+          return new DeliveryWorker(
             {
               journal: workerInput.journal,
               deliverToAgent: workerInput.deliverToAgent,
               getRecipientStatus: workerInput.getRecipientStatus,
+              ...(addressProbe === undefined
+                ? {}
+                : {
+                    isRecipientAddressKnown: async (message: { recipientId: string }) =>
+                      addressProbe(message.recipientId),
+                  }),
             },
             DEFAULT_MAX_DELIVERY_BACKOFF_SECONDS,
-          ));
+          );
+        });
       deliveryWorker = createDeliveryWorker({
         journal: createdJournal,
         deliverToAgent,

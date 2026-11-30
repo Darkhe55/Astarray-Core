@@ -12,6 +12,8 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { AgentCreationRegistry } from "../../../packages/core/src/orchestration/agent-parent-binding-store.js";
+
 import { DomainError } from "../../../packages/core/src/core/errors.js";
 import type { FeedbackIpcMessage } from "../../../packages/core/src/feedback-process/ipc-protocol.js";
 import {
@@ -65,6 +67,19 @@ let temporaryDirectory: string;
 
 beforeEach(async () => {
   temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "astarray-entry-refactor-"));
+    /**
+     * COMM-01-02（R37）：**投递地址探测**按个体登记表判定 ⇒ 夹具必须先登记收件人
+     * （这些 id 在测试里当"已知 Agent"使用）。
+     */
+    {
+      const addressRegistry = new AgentCreationRegistry({ stateDirectory: temporaryDirectory });
+      for (const recipientIdentifier of ["agent-1","instance-entry-1","recipient-single","scheduler-1","scheduler:m-1","worker-a","worker-busy"]) {
+        await addressRegistry.registerCreatedAgent({
+          agentInstanceId: recipientIdentifier,
+          createdByAgentInstanceId: null,
+        });
+      }
+    }
 });
 
 afterEach(async () => {
@@ -266,5 +281,37 @@ describe("B10：投递定时器与关闭清理", () => {
       type: "deliver",
       message: { messageId: validFeedbackMessage().messageId },
     });
+  });
+});
+
+describe("COMM-01-02（NEXT60 R37）：入口地址探测已接线", () => {
+  it("⑨ 未登记收件人 ⇒ 不投递（且不会无限忙碌重试误导）", async () => {
+    const parent = new FakeParent();
+    runFeedbackProcessEntry(parent, {
+      defaultBaseDirectory: temporaryDirectory,
+      processExit: () => {},
+      writeStderr: () => {},
+    });
+    hello(parent);
+    await parent.waitFor((message) => message.type === "ready", "ready");
+
+    parent.emit({
+      type: "enqueue",
+      requestId: "req-unknown-address",
+      message: {
+        ...validFeedbackMessage(),
+        messageId: "00000000-0000-4000-8000-000000000777",
+        recipientId: "never-registered-agent",
+        idempotencyKey: "unknown/1",
+      },
+    });
+    await parent.waitFor(
+      (message) => message.type === "enqueued" && message.requestId === "req-unknown-address",
+      "enqueued",
+    );
+
+    /** 未登记收件人不得投递：入口默认 worker 已挂了 `isRecipientAddressKnown`。 */
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(parent.sentMessages.some((message) => message.type === "deliver")).toBe(false);
   });
 });

@@ -9373,3 +9373,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   16 项已关闭交付（含证据）、**4 个真实缺陷**（含后果与修复）、6 项待决策/待外部、质量与风险记录。
 > - 后续轮次持续更新该文件，R60 出终版。
 > - 门禁：typecheck/lint 0；test:scripts 71/71；隐私/解耦规则 ok；全量由 CI 覆盖。
+
+> **NEXT60 R37：COMM 地址探测接线落地（2026-11-30）**
+>
+> - 入口默认投递 worker 挂上 `isRecipientAddressKnown`（登记表口径，fail-closed）；测试夹具同批改为"投递前登记收件人"。
+> - 新增反例：未登记收件人 ⇒ 不投递；入口 37 条既有用例全过。
+> - 门禁：typecheck/lint 0；**1055 files / 6631 tests 全过**；test:scripts 71/71；隐私/解耦规则 ok。

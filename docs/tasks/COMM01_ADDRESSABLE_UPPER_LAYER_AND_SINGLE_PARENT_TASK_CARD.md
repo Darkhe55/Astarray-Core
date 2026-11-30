@@ -881,3 +881,13 @@ CLI 侧已接通两条命令（`packages/tui/src/cli/inbox-command.ts`）：
 > - R30：接线两次尝试分别导致 9 / 8 个入口测试失败并回滚；证据与决策请求见
 >   [COMM01_DELIVERY_ADDRESS_EVIDENCE_2026-11-30](../reports/COMM01_DELIVERY_ADDRESS_EVIDENCE_2026-11-30.md)。
 > **待决策**："已知地址"口径（登记表 vs 状态表）与主 Agent 是否登记。**未改产品行为**。
+
+> **2026-11-30（NEXT60 R37 接线落地）**
+>
+> R30 的接线阻塞已解除：采用**登记表口径**（存在且未回收 = 已知地址；读不到登记表 ⇒ fail-closed）。
+> - `feedback-process/entrypoint.ts` 默认投递 worker 现在挂 `isRecipientAddressKnown`；
+> - 同批改造入口测试夹具：投递前**登记收件人**（此前夹具只登记发送方）；
+> - 新增反例：未登记收件人 ⇒ **不投递**（`feedback-entrypoint-refactor.test.ts` ⑨）；
+> - 既有 37 条入口测试全部通过（`feedback-entrypoint*.test.ts`）。
+>
+> **仍未做**：跨项目授权通道、经唯一上级代理转达、UI 投递状态展示（不因本次接线而声称完成）。
