@@ -9307,3 +9307,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 假 Provider 新增**动态步骤**（按已回填观察生成下一步），支持"模型自适应读取"。
 > - 反例：场景 ⑪（启动 → 回执 → 自适应 readOutput → **真实输出**回填 → done）+ 参数契约 3 条。
 > - 门禁：typecheck/lint 0；**1053 files / 6621 tests 全过**；test:scripts 64/64；隐私/解耦规则 ok。
+
+> **NEXT60 R28：W3/W11/W12 决策定稿（2026-11-30）**
+>
+> - 产出 [W3_W11_W12_DECISIONS_2026-11-30](docs/reports/W3_W11_W12_DECISIONS_2026-11-30.md)：
+>   W3 判定层可用但接线需产品决策（默认关）；W11 行数 8540→6684 已达阈值，**R28 projects-facet 迁移失败已回滚**；
+>   W12 确认为**查询时聚合**，不需要热路径采集。
+> - 门禁：typecheck/lint 0；test:scripts 64/64；隐私/解耦规则 ok；全量由 CI 覆盖。
