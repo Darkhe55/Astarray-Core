@@ -9536,3 +9536,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   A 待决策（W3 消费、COMM 口径）、B 平台阻塞/排除（REMOTE-01、macOS、UI 仓）、
 >   C 已知缺口（Linux branches、history 抖动、npm pack 挂起）、D 两次接线失败记录、E 建议顺序。
 > - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
+
+> **NEXT60 R57：发布口径说明**
+>
+> - 产出 [RELEASE_READINESS_2026-12-01](docs/reports/RELEASE_READINESS_2026-12-01.md)：
+>   11 项"可对外说可用"（均带证据）、6 项"必须说未就绪"（W3 消费、COMM 语义、UI、macOS、REMOTE-01、覆盖率）、
+>   对外表述建议与 3 件发布前人工确认事项。
+> - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
