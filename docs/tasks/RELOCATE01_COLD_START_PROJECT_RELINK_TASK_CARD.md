@@ -99,3 +99,10 @@ GUI/TUI 人工检查确认卡是否简短、准确，是否区分只看历史/�
 
 本次仅完成任务卡编制，四项实现均 pending；工作中迁移留待用户后续讨论，不能从本卡推导实现授权。
 
+> **2026-11-30（NEXT60 R26）：重定位的公开入口（SDK）**
+>
+> - 门面新增 `relocateProjectRegistration`：委托既有 `relocateProjectRegistration` 服务（含备份/原子写/旧根保留），
+>   无状态目录 ⇒ 明确失败。此前服务与 CLI 都在，但门面没有入口 ⇒ "GUI 共用服务待接"的真实含义。
+> - 反例 3 条（先红后绿）：用户确认 ⇒ 落库新根且 revision+1、旧根保留；未确认 ⇒ 拒绝且旧登记不变；
+>   新根不可达 ⇒ `new-root-not-accessible`。
+> - **仍未做（如实）**：TUI/GUI 入口与人工体验、跨平台证据；整卡仍 `implemented-unverified`。

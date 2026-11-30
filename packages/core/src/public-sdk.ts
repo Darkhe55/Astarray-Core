@@ -120,6 +120,11 @@ export {
 // SMART-01-04：指令窗口与三分钟期限必须由**产品入口**真实驱动（此前只有 re-export 的独立组件）。
 import { InstructionWindowStore } from "./orchestration/instruction-window-store.js";
 import { FolderGrantStore } from "./orchestration/folder-grant-store.js";
+import { ProjectLocationRegistrationStore } from "./orchestration/project-location-registration-store.js";
+import {
+  relocateProjectRegistration,
+  type RelocateProjectOutcome,
+} from "./orchestration/project-relocation-service.js";
 import type {
   FolderGrantCollectionV1,
   FolderGrantDecision,
@@ -6177,6 +6182,40 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly invalidatedRequirementIdentifiers: readonly string[];
   }> {
     return this.createGoalFacet().invalidateGoalEvidence(input);
+  }
+
+  /**
+   * RELOCATE-01-03（2026-11-30，NEXT60 R26）：**控制面重定位的公开入口**。
+   *
+   * 此前服务与 CLI 都在，但门面没有入口 ⇒ SDK/GUI 无法在用户确认后落库重定位。
+   * 纪律不变：必须人工确认；新根不可达/身份不符/陈旧 revision ⇒ 拒绝且**保留旧登记**。
+   */
+  async relocateProjectRegistration(input: {
+    projectIdentifier: string;
+    newRootPath: string;
+    observedProjectIdentifierAtNewRoot: string | null;
+    isNewRootAccessible: boolean;
+    expectedLocationRevision: number;
+    isHumanConfirmed: boolean;
+    confirmedAtIso?: string;
+  }): Promise<RelocateProjectOutcome> {
+    this.assertOpen();
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError(
+        "missing-state-directory",
+        "未配置状态目录：无法落库重定位（拒绝隐式落盘到当前目录）",
+      );
+    }
+    return await relocateProjectRegistration({
+      store: new ProjectLocationRegistrationStore({ baseDirectory: this.stateDirectory }),
+      projectIdentifier: input.projectIdentifier,
+      newRootPath: input.newRootPath,
+      observedProjectIdentifierAtNewRoot: input.observedProjectIdentifierAtNewRoot,
+      isNewRootAccessible: input.isNewRootAccessible,
+      expectedLocationRevision: input.expectedLocationRevision,
+      isHumanConfirmed: input.isHumanConfirmed,
+      confirmedAtIso: input.confirmedAtIso ?? new Date().toISOString(),
+    });
   }
 
   /** CLIENT-01 FOLDER-01-03（2026-11-30）：文件夹授权的公开入口（与工具共用同一存储与判定）。 */

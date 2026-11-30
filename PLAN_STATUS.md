@@ -9290,3 +9290,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 诚实边界：TUI/GUI 与人工验收仍未做。
 > - 门禁：typecheck/lint 0；**1052 files / 6614 tests 全过**；test:scripts 64/64；隐私/解耦规则 ok。
 > - **R24 提交仍在等推送/CI**（网络）。
+
+> **NEXT60 R26：RELOCATE-01 公开入口（2026-11-30）**
+>
+> - 门面新增 `relocateProjectRegistration`；3 条反例（先红后绿）。
+> - **已知不稳定用例（如实）**：`history01-run-history-e2e` ① 在两次全量并行运行中失败、单跑与复跑均通过
+>   （R18 一次、R26 一次）；已按"负载敏感"记录，**未改断言**，后续若再出现将定位其等待窗口。
+> - 门禁：typecheck/lint 0；**1053 files / 6617 tests 全过**（复跑）；test:scripts 64/64；隐私/解耦规则 ok。
