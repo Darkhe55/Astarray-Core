@@ -301,3 +301,13 @@ controller 只登记活动 mission。变异承重：移除钩子调用 ⇒ ① �
 >   （门面呈交/写回确实落盘）。
 > - **仍未做（如实）**：真实用户界面通道、**任务链/步骤恢复的写回**（当前只有回执落盘）、05-01/05-06 剩余。
 >   COORD-05 整卡仍为 `implemented-unverified`。
+
+> **2026-11-30（NEXT60 R16）：advanceStep 生产接线（05-05 最后一项）**
+>
+> - 门面 `applyUserDecision` 的 `advanceStep: async () => undefined` **空实现已替换**：
+>   经 `decision-step-advance.ts` 调用控制器 `dispatchMissionTask` 真实派发依赖步骤。
+> - 语义：`mission-not-active` ⇒ **延后推进**（答复已写回、步骤保持 waiting-on-decision，不报失败、不声称已推进）；
+>   其他拒绝（如依赖未满足）⇒ **抛错**（不把没推进报成已推进）。
+> - 反例 4 条：`tests/core/unit/coord05-decision-step-advance.test.ts`（接受/延后/其他拒绝）；既有门面与端到端用例回归通过。
+> - **已知限制（如实）**：延后推进时 `advancedStepIdentifiers` 仍会记录该步骤（写回层不知晓派发结果）；
+>   要彻底区分"已推进/延后"需改写回记录契约，留待后续切片。

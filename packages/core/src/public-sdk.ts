@@ -798,6 +798,7 @@ export type {
 } from "./orchestration/legacy-identity-migration.js";
 import { createApplicationRuntime } from "./application/application-runtime.js";
 import { DomainError } from "./core/errors.js";
+import { advanceDecisionStep } from "./orchestration/decision-step-advance.js";
 import type { RecoveryCenterController } from "./orchestration/recovery-center-controller.js";
 import type { SummaryChunk, SummaryDetailLevel } from "./summarization/summary-manifest.js";
 import type {
@@ -6086,7 +6087,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         submissionStore: new DecisionSubmissionStore({ baseDirectory: stateDirectory }),
         writebackStore: new DecisionWritebackStore({ baseDirectory: stateDirectory }),
         taskStore: new TaskStore({ baseDirectory: stateDirectory }),
-        advanceStep: async () => undefined,
+        advanceStep: async (missionIdentifier: string, stepIdentifier: string) =>
+          await advanceDecisionStep(
+            {
+              dispatchMissionTask: async (targetMission, taskId) =>
+                await this.runtime.controller.dispatchMissionTask(targetMission, taskId),
+            },
+            { missionIdentifier, stepIdentifier },
+          ),
         onDecisionApplied: ({ missionIdentifier, decisionIdentifier }) => {
           this.runtime.controller.markDecisionAppliedForMission({
             missionIdentifier,

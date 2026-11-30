@@ -9217,3 +9217,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - A/B/C 三条端到端反例通过（真实存档 → 装配 → 运行时派发 → 事件）；3 条用例。
 > - 剩余：UI 投递状态展示（UI 仓）、05-01 动态进度、05-06 请求体统计采集端、COMM-01-02 剩余。
 > - 门禁：typecheck/lint 0；**1044 files / 6588 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R16：COORD-05 advanceStep 接线（2026-11-30）**
+>
+> - 门面空实现替换为真实 `dispatchMissionTask` 派发；`mission-not-active` 延后、其他拒绝抛错；4 条反例。
+> - 已知限制：延后推进仍记入 `advancedStepIdentifiers`（需改写回契约才能彻底区分）。
+> - 门禁：typecheck/lint 0；**1045 files / 6592 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
