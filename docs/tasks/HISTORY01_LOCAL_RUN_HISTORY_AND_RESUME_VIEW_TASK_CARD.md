@@ -212,3 +212,9 @@ Bearer / api_key / sk- ⇒ GitHub `ghp_…`、AWS `AKIA…`、Slack 等前缀**�
 
 **仍未做（如实）**：`resume-boundary` / 控制事件 / 协作事件的**写入方**仍未接（采集面缺口）；
 大输出旁置分块、显示设置持久化、虚拟列表仍未做；人工体验（§7.8）属外部条件。
+
+> **2026-11-30（NEXT60 R10 评估）：TUI 面板属产品面边界**
+>
+> - 评估见 [W5_HISTORY_REMAINING_EVALUATION_2026-11-30](../reports/W5_HISTORY_REMAINING_EVALUATION_2026-11-30.md)。
+> - 结论：本仓 TUI 实为 CLI，交互式面板（虚拟列表/搜索框/锚点/滚动保持）在 UI 仓；CLI 侧分页/检索/游标/只读
+>   已具备并有测试。整卡"未完成"的 TUI 项按**边界**记录，不再作为本仓缺口；**人工体验**保持挂起，不填绿。

@@ -9178,3 +9178,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 门面新增 `escalation-user-channel-store.ts`：呈交/写回元数据回执落盘；新增 3 条反例。
 > - 如实边界：真实用户界面通道与任务链/步骤恢复写回仍未接线。
 > - 门禁：typecheck/lint 0；**1039 files / 6566 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R10：HISTORY-01 剩余项评估（2026-11-30）**
+>
+> - 产出 [W5_HISTORY_REMAINING_EVALUATION_2026-11-30](docs/reports/W5_HISTORY_REMAINING_EVALUATION_2026-11-30.md)：
+>   CLI 侧分页/检索/游标/只读已具备；交互式 TUI/GUI 面板属 UI 仓边界，人工体验挂起。
+> - HISTORY-01 卡追加评估段；W5 不再占用轮次，轮次转给 W9/W8/W11。
+> - 门禁：typecheck/lint 0；test:scripts 62/62；隐私/解耦规则 ok；全量由 CI 覆盖。
