@@ -9259,3 +9259,13 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - `obs perf` 支持 `collectionStatus`（JSON）与一行文本状态；真实读存储占用；4 条反例。
 > - 推送仍受网络阻断（累积 3 个本地提交待推）。
 > - 门禁：typecheck/lint 0；**1050 files / 6609 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R22：跨项目 read/import 迁入 facet（一次一个方法）**
+>
+> - 按**方法边界扫描**（而非注释标记）迁移：先 `readCrossProjectResource`（含懒构造服务）→ 全量绿，
+>   再 `importCrossProjectResource` → 全量绿；表面守卫全程参与。
+> - `public-sdk.ts` 6918 → **6684 行**（-234）；cross-project facet 439 行。
+> - 迁移暴露并修复**回执丢失**：并发导入各建 store 实例 ⇒ "读全表→覆盖写" last-writer-wins 丢回执；
+>   新增**写路径单例**（只读视图仍每次新建，保证看到其它实例写入）。
+> - 变异锚点随迁（`project01-import-guard-missing-without-baseline` → facet 文件），锚点活性 313/313。
+> - 门禁：typecheck/lint 0；**1050 files / 6609 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。

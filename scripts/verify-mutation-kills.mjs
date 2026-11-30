@@ -3162,7 +3162,8 @@ export const MUTATIONS = [
   },
   {
     mutationIdentifier: "project01-import-guard-missing-without-baseline",
-    targetFile: "packages/core/src/public-sdk.ts",
+    /** NEXT60 R22：read/import 已迁入 facet；锚点随之迁移。 */
+    targetFile: "packages/core/src/public-sdk-facets/cross-project-facet.ts",
     /**
      * 注意：`public-sdk.ts` 是 **CRLF** 文件（实测 4527 个 CRLF、0 个裸 LF），
      * 多行 `find` 锚点会因换行符不同而**命中 0 次**（验证器会当场报错，不会静默跳过）。

@@ -5,7 +5,6 @@
  * 消费者不导入 MainController、TUI bootstrap 或内部存储路径。
  * 会话/任务状态迁移在此冻结；提交/查询/取消委托给同一主控制器。
  */
-import { createHash } from "node:crypto";
 import type { ToolPublicDocumentationRegistryEntry } from "./tools/tool-public-documentation-registry.js";
 import { promises as fs } from "node:fs";
 import { AgentCreationRegistry } from "./orchestration/agent-parent-binding-store.js";
@@ -123,9 +122,8 @@ import { InstructionWindowStore } from "./orchestration/instruction-window-store
 import type { InstructionWindowSnapshot } from "./orchestration/instruction-window-store.js";
 // PROJECT-01-04：跨项目传输的真实 I/O 与人工改动守卫（由嵌入方注入）。
 import {
-  assertCrossProjectAccessTargetIsAuthorized,
   CrossProjectAuthorizationStore,
-  CrossProjectTransferService,
+  type CrossProjectTransferService,
   type CrossProjectImportResult,
   type CrossProjectReadResult,
   type CrossProjectResourceIoPort,
@@ -3979,6 +3977,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         assertOpen: () => this.assertOpen(),
         stateDirectory: this.stateDirectory,
         authenticatedUserId: this.runtime.authenticatedUserId,
+        crossProjectResourceIo: this.crossProjectResourceIo,
+        crossProjectHumanEditGuard: this.crossProjectHumanEditGuard,
         createPublicError: (errorCode: string, message: string) =>
           new PublicApplicationError(errorCode, message),
       });
@@ -5621,257 +5621,18 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   // ─── PROJECT-01-04：跨项目只读 / 副本导入（公开入口）──────────────────
 
-  /** 跨项目传输服务（懒构造；未注入 I/O 端口 ⇒ 如实失败，不伪装成功）。 */
-  private async getCrossProjectTransferService(): Promise<CrossProjectTransferService> {
-    if (this.crossProjectTransferService !== null) {
-      return this.crossProjectTransferService;
-    }
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError(
-        "missing-state-directory",
-        "未配置状态目录：无法访问跨项目授权存储（拒绝隐式落盘到当前目录）",
-      );
-    }
-    const store = new CrossProjectAuthorizationStore({ baseDirectory: this.stateDirectory });
-    /**
-     * 2026-10-13 安全修复：**受保护存储不得经跨项目通道访问**。
-     * 已实测：状态目录位于项目根内时（如项目里的 `.astarray/`），跨项目只读能读到
-     * `backup-vault/` 与 `backup-deletion-audit.jsonl`。授权范围判定不回答"是否受保护存储"，
-     * 故这里按同一状态目录构造 `ProtectedStoragePolicy` 并接成禁用判定器。
-     */
-    const protectedStoragePolicy = new ProtectedStoragePolicy({
-      stateDirectoryPath: this.stateDirectory,
-    });
-    this.crossProjectTransferService = new CrossProjectTransferService({
-      store,
-      ...(this.crossProjectResourceIo === null
-        ? {}
-        : { resourceIo: this.crossProjectResourceIo }),
-      ...(this.crossProjectHumanEditGuard === null
-        ? {}
-        : { humanEditGuard: this.crossProjectHumanEditGuard }),
-      isForbiddenAccessTarget: (canonicalAccessTargetPath: string) =>
-        protectedStoragePolicy.isProtectedStorageAccessTarget(canonicalAccessTargetPath),
-    });
-    return this.crossProjectTransferService;
+  async readCrossProjectResource(
+    input: Parameters<CrossProjectFacet["readCrossProjectResource"]>[0],
+  ): Promise<CrossProjectReadResult> {
+    return await this.createCrossProjectFacet().readCrossProjectResource(input);
   }
 
-  /**
-   * PROJECT-01-04：按授权**跨项目只读**（真实读取；来源零写入）。
-   *
-   * 未授权/参数不匹配/超出范围一律拒绝且 `didRead=false`（**不谎报已读**）；
-   * 成功时返回真实内容与读取前后的来源哈希（相等 ⇒ 来源零写入的可核对证据）。
-   */
-  async readCrossProjectResource(input: {
-    authorizationIdentifier: string;
-    sourceProjectIdentifier: string;
-    targetProjectIdentifier: string;
-    sourceResourcePath: string;
-    absoluteResourcePath: string;
-    /**
-     * 来源**项目根**（2026-10-13 安全修复）：必需 —— 服务据此证明
-     * `sourceResourcePath` 解析出的文件正是 `absoluteResourcePath`。
-     * 缺省 ⇒ 服务 fail-closed 拒绝（不触达资源）。
-     */
-    sourceProjectRootPath?: string;
-    argumentsHash: string;
-    nowIso?: string;
-    currentSourceProjectRevision?: number;
-    expectedContentHash?: string;
-  }): Promise<CrossProjectReadResult> {
-    this.assertOpen();
-    const service = await this.getCrossProjectTransferService();
-    return service.readResource({
-      authorizationIdentifier: input.authorizationIdentifier,
-      sourceProjectIdentifier: input.sourceProjectIdentifier,
-      targetProjectIdentifier: input.targetProjectIdentifier,
-      resourcePath: input.sourceResourcePath,
-      absoluteResourcePath: input.absoluteResourcePath,
-      ...(input.sourceProjectRootPath === undefined
-        ? {}
-        : { sourceProjectRootPath: input.sourceProjectRootPath }),
-      argumentsHash: input.argumentsHash,
-      nowIso: input.nowIso ?? new Date().toISOString(),
-      sourceWriteProbe: { writeAttemptCount: 0 },
-      ...(input.currentSourceProjectRevision === undefined
-        ? {}
-        : { currentSourceProjectRevision: input.currentSourceProjectRevision }),
-      ...(input.expectedContentHash === undefined
-        ? {}
-        : { expectedContentHash: input.expectedContentHash }),
-    });
+  async importCrossProjectResource(
+    input: Parameters<CrossProjectFacet["importCrossProjectResource"]>[0],
+  ): Promise<CrossProjectImportResult> {
+    return await this.createCrossProjectFacet().importCrossProjectResource(input);
   }
 
-  /**
-   * PROJECT-01-04：按授权**导入副本**（真实写出目标；来源零写入；拒绝陈旧覆盖）。
-   *
-   * 目标已存在时：有基线（`expectedTargetContentHash`）且一致 ⇒ 允许；
-   * 有基线但不一致、或**未提供基线** ⇒ 拒绝覆盖（fail-closed），人工字节保留。
-   */
-  async importCrossProjectResource(input: {
-    authorizationIdentifier: string;
-    sourceProjectIdentifier: string;
-    targetProjectIdentifier: string;
-    sourceResourcePath: string;
-    targetResourcePath: string;
-    absoluteSourcePath: string;
-    absoluteTargetPath: string;
-    /**
-     * 来源/目标**项目根**（2026-10-13 安全修复）：必需 —— 服务据此证明声明路径
-     * 解析出的文件正是被真实读写的那个。缺省 ⇒ fail-closed 拒绝。
-     */
-    sourceProjectRootPath?: string;
-    targetProjectRootPath?: string;
-    sourceRevision: number;
-    argumentsHash: string;
-    nowIso?: string;
-    /** 目标预期内容哈希（给出时才可判定"无人工改动"）。 */
-    expectedTargetContentHash?: string;
-  }): Promise<CrossProjectImportResult> {
-    this.assertOpen();
-    if (this.crossProjectResourceIo === null) {
-      throw new PublicApplicationError(
-        "cross-project-resource-io-missing",
-        "未注入跨项目资源 I/O 端口：拒绝执行（不产生回执假完成）",
-      );
-    }
-    /**
-     * 2026-10-13 安全修复（"先读后判"）：下面会用 `absoluteSourcePath` 读来源算哈希，
-     * 而授权范围此前是在 `importCopy` 内部才判定 ⇒ 这次前置读取本身即越权读。
-     * 故**先**证明来源/目标的访问对象与声明路径一致，再做任何 I/O。
-     */
-    const sourceTargetAuthorization = await assertCrossProjectAccessTargetIsAuthorized({
-      projectRootPath: input.sourceProjectRootPath,
-      relativeResourcePath: input.sourceResourcePath,
-      absoluteResourcePath: input.absoluteSourcePath,
-      label: "副本导入（来源）：",
-    });
-    if (!sourceTargetAuthorization.isAllowed) {
-      throw new PublicApplicationError(
-        "cross-project-access-target-mismatch",
-        sourceTargetAuthorization.detail,
-      );
-    }
-    const destinationTargetAuthorization = await assertCrossProjectAccessTargetIsAuthorized({
-      projectRootPath: input.targetProjectRootPath,
-      relativeResourcePath: input.targetResourcePath,
-      absoluteResourcePath: input.absoluteTargetPath,
-      label: "副本导入（目标）：",
-    });
-    if (!destinationTargetAuthorization.isAllowed) {
-      throw new PublicApplicationError(
-        "cross-project-access-target-mismatch",
-        destinationTargetAuthorization.detail,
-      );
-    }
-    const transferService = new CrossProjectTransferService({
-      store: await this.getCrossProjectAuthorizationStore(),
-      resourceIo: this.crossProjectResourceIo,
-      /**
-       * 2026-10-13 安全修复：副本导入同样必须拒绝受保护存储（目标或来源都不例外）。
-       * 状态目录未知时**不注入**判定器会留下缺口，故此处显式要求状态目录已配置。
-       */
-      ...(this.stateDirectory === null
-        ? {}
-        : {
-            isForbiddenAccessTarget: (canonicalAccessTargetPath: string) =>
-              new ProtectedStoragePolicy({
-                stateDirectoryPath: this.stateDirectory as string,
-              }).isProtectedStorageAccessTarget(canonicalAccessTargetPath),
-          }),
-      /**
-       * PROJECT-01-03（2026-10-31）修正两处真实缺陷：
-       *
-       * 1. **未提供 `expectedTargetContentHash` 时此处完全不给守卫** ⇒ 目标已存在恒
-       *    `target-stale-rejected`（"能读不能导"）。现回退到默认装配的守卫
-       *    （`this.crossProjectHumanEditGuard`，逐字节比较）。
-       * 2. **内联守卫读不到目标时 `return { hasHumanChange: false }`（fail-open）**
-       *    —— 读失败即放行覆盖，正是"人工字节保护"最不该的失败方向。
-       *    改为 `true`（fail-closed）。
-       * 另外把内联实现里的 `readTextFile` 换成**受控端口**上的一次读取：
-       * `this.crossProjectResourceIo!` 在该分支可能为 null（会在下面抛错），
-       * 故先判空，避免 `!` 断言的静默崩溃。
-       */
-      humanEditGuard: (() => {
-        const baselineContentHash = input.expectedTargetContentHash;
-        if (baselineContentHash === undefined) {
-          return this.crossProjectHumanEditGuard ?? undefined;
-        }
-        return {
-          hasUnexpectedHumanChange: async (guardInput: {
-            absoluteTargetPath: string;
-            expectedContent: string;
-          }) => {
-            const resourceIo = this.crossProjectResourceIo;
-            if (resourceIo === null) {
-              return {
-                hasHumanChange: true,
-                reason: "资源 I/O 端口未装配：无法确认目标内容（fail-closed）",
-              };
-            }
-            let existing: string;
-            try {
-              existing = await resourceIo.readTextFile(guardInput.absoluteTargetPath);
-            } catch (error) {
-              // **fail-closed**：读不到就不能声称"没有人工改动"。
-              return {
-                hasHumanChange: true,
-                reason:
-                  "无法读取目标现有内容（" + String((error as Error).message) +
-                  "）⇒ 按存在人工改动处理（fail-closed）",
-              };
-            }
-            return createHash("sha256").update(existing, "utf8").digest("hex") ===
-              baselineContentHash
-              ? { hasHumanChange: false }
-              : {
-                  hasHumanChange: true,
-                  reason: "目标实际内容哈希与给定基线不一致（疑似人工修改）",
-                };
-          },
-        };
-      })(),
-    });
-    // 声明的内容哈希取自**来源实际内容**：入口不猜哈希，避免把别的版本当本次许可内容。
-    let declaredContentHash = "";
-    try {
-      /**
-       * PROJECT-01（2026-11-09）：读取声明哈希时**同样要带来源项目根**。
-       * 缺它时兄弟目录布局下这次读取会被判逃逸 ⇒ 哈希为空 ⇒ 导入必然
-       * `content-hash-mismatch`（实测踩到）。
-       */
-      const sourceText = await this.crossProjectResourceIo.readTextFile(
-        input.absoluteSourcePath,
-        input.sourceProjectRootPath === undefined
-          ? undefined
-          : { allowedProjectRootPaths: [input.sourceProjectRootPath] },
-      );
-      declaredContentHash = createHash("sha256").update(sourceText, "utf8").digest("hex");
-    } catch {
-      // 来源不可读 ⇒ 保持空哈希：后续会因 "contentHash 与来源实际不一致" 被如实拒绝。
-    }
-    return transferService.importCopy({
-      authorizationIdentifier: input.authorizationIdentifier,
-      sourceProjectIdentifier: input.sourceProjectIdentifier,
-      targetProjectIdentifier: input.targetProjectIdentifier,
-      sourceResourcePath: input.sourceResourcePath,
-      targetResourcePath: input.targetResourcePath,
-      sourceRevision: input.sourceRevision,
-      contentHash: declaredContentHash,
-      argumentsHash: input.argumentsHash,
-      nowIso: input.nowIso ?? new Date().toISOString(),
-      absoluteSourcePath: input.absoluteSourcePath,
-      absoluteTargetPath: input.absoluteTargetPath,
-      ...(input.sourceProjectRootPath === undefined
-        ? {}
-        : { sourceProjectRootPath: input.sourceProjectRootPath }),
-      ...(input.targetProjectRootPath === undefined
-        ? {}
-        : { targetProjectRootPath: input.targetProjectRootPath }),
-    });
-  }
-
-  /** 跨项目授权存储（与传输服务共用同一状态目录实例）。 */
   private async getCrossProjectAuthorizationStore(): Promise<CrossProjectAuthorizationStore> {
     if (this.crossProjectAuthorizationStore !== null) {
       return this.crossProjectAuthorizationStore;
