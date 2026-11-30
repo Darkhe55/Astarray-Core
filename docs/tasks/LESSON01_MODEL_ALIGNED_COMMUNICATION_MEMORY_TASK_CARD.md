@@ -173,3 +173,13 @@ Agent 可提交心得，但模型/身份/回执等权威字段由本地补齐或
 > - 反例 6 条（先红后绿）：合法投递、三阶段不串键、审查未通过、开关关闭、未验证不注入、空存档。
 > - **仍未做（如实）**：把装配结果接进门面/编排的三节点端口（当前端口仍接受**注入**载荷）、场景 A/B/C 端到端、
 >   UI 投递状态展示。
+
+> **2026-11-30（NEXT60 R13）：三节点端口的存档驱动实现**
+>
+> - 新增 `lesson-delivery-ports.ts`：`createLessonDeliveryPorts` 由存档 + 当前模型快照生成
+>   `dispatch/receive/review` 三端口（内部调用 R12 装配层，不复制判定）。
+>   - dispatch **如实返回** `deliver`/`rejected`；receive/review **不上抛**（建议性），失败经 `onDelivery` 记录；
+>   - 审查节点以**真实结局**决定 `isReviewPassed`（failure/ambiguous ⇒ `review-required`，不能自证通过）。
+> - 反例 5 条（先红后绿）：投递键与事件、关闭不投递、读盘失败不阻塞但可见、审查结局映射、空存档不报成功。
+> - **仍未做（如实）**：把该工厂接进 `createApplicationRuntime`/编排器选项（宿主目前仍需手动注入）；
+>   场景 A/B/C 端到端、UI 投递状态展示。

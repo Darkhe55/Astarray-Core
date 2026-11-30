@@ -9198,3 +9198,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 新增 `lesson-delivery-assembly.ts`：存档 → 选择 → 投递计划的真实装配；6 条反例（先红后绿）。
 > - 如实边界：三节点端口仍未消费该装配结果；场景 A/B/C 与 UI 展示未做。
 > - 门禁：typecheck/lint 0；**1041 files / 6578 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R13：LESSON 三节点端口工厂（2026-11-30）**
+>
+> - 新增 `lesson-delivery-ports.ts`：存档驱动的 dispatch/receive/review 端口；5 条反例（先红后绿）。
+> - 如实边界：尚未接进运行时/编排器选项；宿主仍需手动注入。
+> - 门禁：typecheck/lint 0；**1042 files / 6583 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
