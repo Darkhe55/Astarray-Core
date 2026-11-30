@@ -9320,3 +9320,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 新增 `delivery-address-probe.ts` + 3 条反例；**入口接线尝试因 9 个既有测试失败已回滚**（测试夹具用未登记收件人）。
 > - 教训：接线前先让测试夹具登记收件人；探测本身已可独立验证。
 > - 门禁：typecheck/lint 0；**1054 files / 6624 tests 全过**；test:scripts 64/64；隐私/解耦规则 ok。
+
+> **NEXT60 R30：COMM 地址探测接线受阻，证据与决策请求已记录**
+>
+> - R30 两次接线尝试（登记表口径 / 状态表口径）分别导致 9 / 8 个入口测试失败，**均已回滚**（未破坏门禁）。
+> - 产出 [COMM01_DELIVERY_ADDRESS_EVIDENCE_2026-11-30](docs/reports/COMM01_DELIVERY_ADDRESS_EVIDENCE_2026-11-30.md)：
+>   记录"已知地址"口径不明、主 Agent 是否登记等**需产品决策**的问题。
+> - 门禁：typecheck/lint 0；test:scripts 64/64；隐私/解耦规则 ok；全量由 CI 覆盖。
