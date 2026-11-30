@@ -68,6 +68,14 @@ jobs:
       - name: Script tests
         run: npm run test:scripts
 
+      - name: Emit script-test diagnostics
+        if: failure()
+        run: |
+          echo "=== node version ==="
+          node --version
+          echo "=== rerun script tests verbose ==="
+          node --test scripts/lib/*.test.mjs 2>&1 | tail -80
+
       - name: Privacy check
         run: npm run verify:privacy
 
