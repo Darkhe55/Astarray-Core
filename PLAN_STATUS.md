@@ -9253,3 +9253,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >
 > - 新增 `observability-collection-status.ts` + 6 条反例；**R19 的守卫提交仍在等推送/CI**（网络）。
 > - 门禁：typecheck/lint 0；**1049 files / 6605 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R21：OBS 停采状态 CLI 呈现（2026-11-30）**
+>
+> - `obs perf` 支持 `collectionStatus`（JSON）与一行文本状态；真实读存储占用；4 条反例。
+> - 推送仍受网络阻断（累积 3 个本地提交待推）。
+> - 门禁：typecheck/lint 0；**1050 files / 6609 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。

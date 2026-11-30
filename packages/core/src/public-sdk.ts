@@ -1515,6 +1515,11 @@ export {
   type PerfSamplingPorts,
   type PerfSamplingTickOutcome,
 } from "./orchestration/observability-sampler.js";
+/** OBS-01（R20/R21）：**停采状态判定**（CLI/GUI 展示的真值来源）。 */
+export {
+  resolveObsCollectionStatus,
+  type ObsCollectionStatus,
+} from "./orchestration/observability-collection-status.js";
 /**
  * 进程样本落盘（2026-10-19 R51，用户决策：独立事件类型 + 独立文件）。
  *

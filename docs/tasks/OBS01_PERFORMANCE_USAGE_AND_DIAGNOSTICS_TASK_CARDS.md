@@ -152,3 +152,13 @@
 >   含 `isCollecting`、预算余量与剩余秒数。
 > - 6 条反例（先红后绿）：关闭/预算用尽/占用未知仍可采/未到间隔/正常采集/坏时间拒绝。
 > - **仍未做（如实）**：CLI/GUI 消费该状态并展示（下一轮接 `obs perf` 输出）。
+
+> **2026-11-30（NEXT60 R21）：停采状态接进 `obs perf`**
+>
+> - `executeObsPerfCommand` 新增可选 `isCollectionEnabled/storageBudgetBytes/minimumSampleIntervalSeconds/nowIso`：
+>   调用方给出开关时才判定，**未给则不输出**（CLI 不假装知道配置）；
+> - 真实读取 `ProcessSampleStore.readStorageBytesUsed()` 作为占用；`--json` 输出 `collectionStatus`，
+>   文本模式新增一行 `采集状态：…（采集中/已停采） — 原因`；
+> - 4 条反例（先红后绿）：关闭/预算耗尽/文本行/未提供开关不输出；
+> - `resolveObsCollectionStatus` 已在 public-sdk 导出。
+> - **仍未做（如实）**：GUI 侧展示（UI 仓）、`obs perf` 之外入口的消费。

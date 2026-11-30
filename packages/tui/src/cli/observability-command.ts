@@ -15,6 +15,8 @@ import {
   evaluateDiagnosticEvidencePackExport,
   queryDiagnosticSummary,
   queryPerfOverview,
+  resolveObsCollectionStatus,
+  type ObsCollectionStatus,
 } from "../../../core/src/public-sdk.js";
 import { EXIT_CODES, logToStderr, printJson } from "./json-output.js";
 
@@ -27,6 +29,13 @@ export interface ObsPerfCommandInput {
   readonly pageSize?: number;
   readonly cursor?: string | null;
   readonly isJsonOutput: boolean;
+  /** OBS-01（R21）：采集开关；未提供 ⇒ **不输出**采集状态（CLI 不假装知道配置）。 */
+  readonly isCollectionEnabled?: boolean;
+  /** 存储预算（字节）；缺省按 OBS 默认 10MB。 */
+  readonly storageBudgetBytes?: number;
+  readonly minimumSampleIntervalSeconds?: number;
+  /** 供测试/宿主固定"现在"；缺省取真实时间。 */
+  readonly nowIso?: string;
 }
 
 /** `obs diag` 输入。 */
@@ -73,6 +82,31 @@ export async function executeObsPerfCommand(input: ObsPerfCommandInput): Promise
   }
 
   const sampleCount = result.page?.samples.length ?? 0;
+  /** OBS-01（R21）：只有调用方明确给出开关时才判定/展示（不假装知道配置）。 */
+  const collectionEnabled = input.isCollectionEnabled;
+  const collectionStatus: ObsCollectionStatus | undefined =
+    collectionEnabled === undefined
+      ? undefined
+      : await (async () => {
+          const storageBytesUsed: number | null = await new ProcessSampleStore({
+            baseDirectory: input.stateDirectory,
+          })
+            .readStorageBytesUsed()
+            .catch(() => null);
+          const status = resolveObsCollectionStatus({
+            isCollectionEnabled: collectionEnabled,
+            storageBytesUsed,
+            ...(input.storageBudgetBytes === undefined
+              ? {}
+              : { storageBudgetBytes: input.storageBudgetBytes }),
+            lastSampleAtIso: null,
+            nowIso: input.nowIso ?? new Date().toISOString(),
+            ...(input.minimumSampleIntervalSeconds === undefined
+              ? {}
+              : { minimumSampleIntervalSeconds: input.minimumSampleIntervalSeconds }),
+          });
+          return status;
+        })();
   const payload = {
     kind: "ok" as const,
     coverage: result.coverage,
@@ -90,6 +124,7 @@ export async function executeObsPerfCommand(input: ObsPerfCommandInput): Promise
       result.coverage.matchedSampleCount === 0
         ? "没有任何匹配样本（不代表用量为零：可能未开启采集或超出时间窗）。"
         : null,
+    ...(collectionStatus === undefined ? {} : { collectionStatus }),
   };
 
   if (input.isJsonOutput) {
@@ -100,6 +135,9 @@ export async function executeObsPerfCommand(input: ObsPerfCommandInput): Promise
         `性能样本：命中 ${String(result.coverage.matchedSampleCount)} / 总 ${String(result.coverage.totalSampleCount)}（窗口 ${String(result.coverage.windowStartIso ?? "不限")} ~ ${String(result.coverage.windowEndIso ?? "不限")}）`,
         `本次返回：${String(sampleCount)} 条${result.page?.nextCursor === null || result.page === null ? "（已到末页）" : `（下一页游标 ${String(result.page.nextCursor)}）`}`,
         ...(payload.notice === null ? [] : [`说明：${payload.notice}`]),
+        ...(collectionStatus === undefined
+          ? []
+          : [`采集状态：${collectionStatus.kind}${collectionStatus.isCollecting ? "（采集中）" : "（已停采）"} — ${collectionStatus.reason}`]),
         "",
       ].join("\n"),
     );
