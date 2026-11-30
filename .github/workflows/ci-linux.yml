@@ -76,7 +76,13 @@ jobs:
           echo "=== rerun script tests verbose ==="
           set +e
           node --test scripts/lib/*.test.mjs > /tmp/scripts.log 2>&1
-          tail -60 /tmp/scripts.log | while IFS= read -r line; do
+          grep -n "^not ok" /tmp/scripts.log | head -20 | while IFS= read -r line; do
+            echo "::error::"$line""
+          done
+          grep -n "^# fail" /tmp/scripts.log | while IFS= read -r line; do
+            echo "::error::"$line""
+          done
+          grep -n -A 25 "^not ok" /tmp/scripts.log | head -120 | while IFS= read -r line; do
             echo "::error::"$line""
           done
           node --version | while IFS= read -r line; do echo "::error::node="$line""; done
@@ -86,3 +92,4 @@ jobs:
 
       - name: Decoupling import and CLI dependency rules
         run: npm run verify:decoupling-imports
+
