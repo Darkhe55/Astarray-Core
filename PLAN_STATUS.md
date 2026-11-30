@@ -9486,3 +9486,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   但 `# fail 0`（同命令本地 Node 20.19.0 74/74 通过）⇒ 疑似 Node 20.20.2 的 `node --test` 退出码异常。
 > - 矩阵已回滚为单 Node 22（CI run 66 success），异常写入 [LINUX_MATRIX_EVIDENCE_SPEC](docs/tasks/LINUX_MATRIX_EVIDENCE_SPEC.md) §R49。
 > - **未填绿**：Linux × Node20 仍缺证据。
+
+> **NEXT60 R50：P9 Linux × Node20/22 双格 CI 绿（真实证据）**
+>
+> - 根因修复：`test:scripts` 的 glob 写法只在 Node 21+ 支持、目录参数只在 Node 20 可用；
+>   新增 `scripts/run-script-tests.mjs`（显式文件列表），Node 20.20.2 / 22.21.1 / 26 本地均 74/74。
+> - **CI run 69：`gates (Node 20)` 与 `gates (Node 22)` 双双 success**（提交 `b1130f38`）。
+> - 证据：[LINUX_MATRIX_CI_EVIDENCE_2026-12-01](docs/reports/LINUX_MATRIX_CI_EVIDENCE_2026-12-01.md)；
+>   R49 记录的"Node20 fail 0 但退出 1"异常即由此根因解释，**已解决**。
+> - 未覆盖：覆盖率数值、发行版细节、macOS（按范围排除）。
