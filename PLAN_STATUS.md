@@ -9192,3 +9192,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 新增两个稳定错误码到 `DomainErrorCode`：`lesson-cross-agent-write-forbidden`、`lesson-record-corrupted`。
 > - 如实边界：三节点投递内容装配、场景 A/B/C 端到端仍未做。
 > - 门禁：typecheck/lint 0；**1040 files / 6572 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R12：LESSON 投递内容装配（2026-11-30）**
+>
+> - 新增 `lesson-delivery-assembly.ts`：存档 → 选择 → 投递计划的真实装配；6 条反例（先红后绿）。
+> - 如实边界：三节点端口仍未消费该装配结果；场景 A/B/C 与 UI 展示未做。
+> - 门禁：typecheck/lint 0；**1041 files / 6578 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
