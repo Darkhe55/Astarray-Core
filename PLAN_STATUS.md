@@ -9388,3 +9388,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - **如实边界**：运行时尚未消费该接缝（仍需产品决策触发时机），本轮只提供"可注入且默认不变"的接缝。
 > - 门禁：typecheck/lint 0；**1056 files / 6634 tests 全过**；test:scripts 71/71；隐私/解耦规则 ok。
 > - **R37 提交仍在等推送**（网络）。
+
+> **NEXT60 R39：W7 EXP 剩余项评估**
+>
+> - 产出 [W7_EXP_REMAINING_EVALUATION_2026-11-30](docs/reports/W7_EXP_REMAINING_EVALUATION_2026-11-30.md)：
+>   契约层 8 项已完成；剩余归为 A 产品决策（真实执行/触发）、B UI 仓（视图/交互）、
+>   C **tarball 验收脚本缺失（本仓可做，预计 1 轮）**、D 人工体验（挂起）。
+> - 门禁：typecheck/lint 0；test:scripts 71/71；隐私/解耦规则 ok。
+> - **R37/R38 两个提交仍在等推送**（网络）。
