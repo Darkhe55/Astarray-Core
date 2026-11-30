@@ -9465,3 +9465,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   （候选校验 / 拒绝自验 / 复用门禁 / 版本生命周期），任何一段不符即非 0 退出。
 > - 新增 `npm run verify:exp-package`（对仓库自身 dist 冒烟；安装包用 `--package-dir` 指向 node_modules 内包）。
 > - 本地实测通过（4 段全 ok）；门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
+
+> **NEXT60 R47：EXP 真实 tarball 消费验证（通过）**
+>
+> - `npm pack --ignore-scripts` → 临时消费者 `npm install <tgz>`（43 packages）→
+>   `scripts/verify-exp-package.mjs --package-dir <安装包>`：**四段全部 ok**。
+> - 证据：[EXP01_TARBALL_EVIDENCE_2026-11-30](docs/reports/EXP01_TARBALL_EVIDENCE_2026-11-30.md)（含两次环境坑：
+>   prepack 构建挂起、npm 缓存目录不可写）。
+> - 结论：W7 的 tarball 验收（本机平台）可关闭；Linux 平台仍由 P9 矩阵取证。
