@@ -1534,6 +1534,19 @@ export {
   resolveObsCollectionStatus,
   type ObsCollectionStatus,
 } from "./orchestration/observability-collection-status.js";
+/** ALIGN-04-05（R4/R35）：胶囊回访的**自动触发判定**与**注入计划**（默认关闭）。 */
+export {
+  DEFAULT_CONTEXT_RECALL_TRIGGER_POLICY,
+  evaluateContextRecallTrigger,
+  type ContextRecallTriggerDecision,
+  type ContextRecallTriggerObservation,
+  type ContextRecallTriggerPolicy,
+  type ContextRecallTriggerSkipReason,
+} from "./orchestration/context-recall-trigger.js";
+export {
+  planAutoRecallInjection,
+  type AutoRecallInjectionPlan,
+} from "./orchestration/context-recall-auto-injection.js";
 /**
  * 进程样本落盘（2026-10-19 R51，用户决策：独立事件类型 + 独立文件）。
  *

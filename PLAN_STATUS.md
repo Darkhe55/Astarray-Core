@@ -9358,3 +9358,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   每段都引用可核对文件与提交 SHA；PROJECT/HISTORY 已在 R8/R10 更正过，不重复。
 > - 更正只解决"卡面落后"，**不改变任何产品行为**；EXEC/COMM 的状态词规范化仍待维护者定夺。
 > - 门禁：typecheck/lint 0；test:scripts 71/71；隐私/解耦规则 ok；全量由 CI 覆盖。
+
+> **NEXT60 R35：W3 自动回访注入计划（纯模块）**
+>
+> - 新增 `context-recall-auto-injection.ts`：把触发判定与**可用胶囊**接起来，输出"注入哪些节点 + 剩余次数/预算"；
+>   不做 I/O、不写账本、不改运行时（缺省关闭）。
+> - 反例 6 条：默认关 / 无可用胶囊 / 预算 0 拒绝 / 次数耗尽 / 正常子集 / 预算恰好用满的边界。
+> - `evaluateContextRecallTrigger` 与 `planAutoRecallInjection` 已从 public-sdk 导出。
+> - 门禁：typecheck/lint 0；**1055 files / 6630 tests 全过**；test:scripts 71/71；隐私/解耦规则 ok。
