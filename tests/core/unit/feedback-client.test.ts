@@ -50,6 +50,25 @@ class FakeChildProcess {
 }
 
 /** 模拟 supervisor 的接线：child.on("message") → client.handleInboundMessage。 */
+/**
+ * 2026-11-30（NEXT60 R39）：**等待式取 enqueue 请求**。
+ *
+ * 此前用固定 `setTimeout(20)` 等子进程收到 enqueue；全量并行下 20ms 可能不够 ⇒ 偶发拿不到请求
+ * （本文件两条用例因此红过）。改为轮询到出现为止，**断言不变**。
+ */
+async function waitForEnqueueMessage(
+  fakeChild: FakeChildProcess,
+  timeoutMilliseconds = 2_000,
+): Promise<{ requestId: string }> {
+  const deadline = Date.now() + timeoutMilliseconds;
+  while (Date.now() < deadline) {
+    const found = fakeChild.sentMessages.find((candidate) => candidate.type === "enqueue");
+    if (found !== undefined) return found as { requestId: string };
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("等待 enqueue 请求超时");
+}
+
 function createWiredClient(
   fakeChild: FakeChildProcess,
   options?: { requestTimeoutMilliseconds?: number },
@@ -215,10 +234,7 @@ describe("ForkFeedbackClient", () => {
       await client.waitUntilReady();
 
       const enqueuePromise = client.enqueue(makeMessage("scheduler-1", "key-rejected"));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      const enqueueRequest = fakeChild.sentMessages.find(
-        (message) => message.type === "enqueue",
-      );
+      const enqueueRequest = await waitForEnqueueMessage(fakeChild);
       fakeChild.emitInbound({
         type: "enqueued",
         requestId: (enqueueRequest as { requestId: string }).requestId,
@@ -364,10 +380,7 @@ describe("ForkFeedbackClient", () => {
 
       // 先制造一条"暂时失败"留下补送文件。
       const enqueuePromise = client.enqueue(makeMessage("scheduler-1", "key-flush-dead"));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      const firstRequest = fakeChild.sentMessages.find(
-        (candidate) => candidate.type === "enqueue",
-      );
+      const firstRequest = await waitForEnqueueMessage(fakeChild);
       fakeChild.emitInbound({
         type: "enqueued",
         requestId: (firstRequest as { requestId: string }).requestId,

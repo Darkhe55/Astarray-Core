@@ -9396,3 +9396,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   C **tarball 验收脚本缺失（本仓可做，预计 1 轮）**、D 人工体验（挂起）。
 > - 门禁：typecheck/lint 0；test:scripts 71/71；隐私/解耦规则 ok。
 > - **R37/R38 两个提交仍在等推送**（网络）。
+
+> **NEXT60 R39 修复：feedback-client 计时抖动（CI run 48 红 → 已修）**
+>
+> - **CI run 48（`4074acad`）失败**：`Unit and integration tests` 步骤红。本地复跑全量后定位到
+>   `feedback-client.test.ts` 两条用例（并行负载下固定 `setTimeout(20)` 拿不到 enqueue 请求）。
+> - **修复**：新增 `waitForEnqueueMessage` 轮询助手（最长 2s），**断言未改**；全量复跑绿。
+> - 教训：固定 sleep 在并行套件里不可靠；本轮未在推送前跑全量（只跑了 typecheck/lint/test:scripts），
+>   导致红到 CI 才发现——后续每轮推送前必须跑一次全量。
