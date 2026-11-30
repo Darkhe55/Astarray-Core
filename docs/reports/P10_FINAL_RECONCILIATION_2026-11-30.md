@@ -105,3 +105,28 @@
 - `NEXT60_WIRING_CLOSURE_PLAN.md` 附录 A 已**去重并刷新到 R47**（旧文档有 3 条重复 S7、S9 仍写"已接线"）；
   现为 14 行（S1–S14），每行标注证据与当前状态。
 - 待决策/待外部清单不变：W3 运行时消费、COMM 地址口径、P9 外部矩阵、macOS。
+
+## v4 更新（2026-12-01，R53）：R45–R52 证据并入
+
+### 新增已关闭项
+
+| 轮次 | 交付 | 证据 |
+|---|---|---|
+| R46 | EXP tarball 消费验证脚本（`--package-dir`，经 dist/public-sdk 四段） | `scripts/verify-exp-package.mjs`、`npm run verify:exp-package` |
+| R47 | **真实 tarball 安装 + 四段验证通过**（43 packages 安装） | [EXP01_TARBALL_EVIDENCE](EXP01_TARBALL_EVIDENCE_2026-11-30.md) |
+| R48 | NEXT60 台账去重（S1–S14）+ W7 tarball 关闭入账 | `NEXT60_WIRING_CLOSURE_PLAN.md` 附录 A |
+| R49 | Linux 矩阵尝试：Node22 绿、Node20 异常（`fail 0` 但退出 1） | 本文件 §R49 与规格 §R49 |
+| **R50** | **根因修复 + Linux×Node20/22 双格 CI 绿** | `scripts/run-script-tests.mjs`、[CI 证据](LINUX_MATRIX_CI_EVIDENCE_2026-12-01.md)（run 69/70） |
+| R51 | CI 平台细节 + 覆盖率采集（Linux branches 83.44 缺口记录） | CI run 73/74 三 job 绿；同证据文件 §R51 |
+| R52 | 覆盖率缺口逐文件可行性评估（不改产品 API） | [LINUX_COVERAGE_GAP_ASSESSMENT](LINUX_COVERAGE_GAP_ASSESSMENT_2026-12-01.md) |
+
+### 清单重算（R53）
+
+- **已关闭**：W1、W2、W4–W12 主链；W3 判定+计划+接缝；COMM 探测模块；P9 双格 CI；W7 EXP 四段 + tarball。
+- **待决策**：W3 运行时消费（触发时机/预算）、COMM 地址口径（语义变更）。
+- **待外部/排除**：macOS 格（排除）、REMOTE-01（平台阻塞）、Linux branches 85（可选 platform 注入，3–4 轮）。
+- **已知缺口（如实）**：Linux branches 83.44 < 85；`history01` 并行抖动（已加固，未长期观测）；npm pack prepack 构建挂起（记录在 EXP 证据）。
+
+### CI 拓扑（当前）
+
+`.github/workflows/ci-linux.yml`：`gates (Node 20)`、`gates (Node 22)`、`coverage (Node 22, informational)` 三个作业。
