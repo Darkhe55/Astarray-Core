@@ -9429,3 +9429,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 复盘已写入 [P10 中途总对账](docs/reports/P10_FINAL_RECONCILIATION_2026-11-30.md) 附录：
 >   固定 sleep 不可靠、Windows 跳过真实 fork 用例、语义型改动需产品决策。
 > - 门禁：typecheck/lint 0；test:scripts 71/71；隐私/解耦提交时已由 CI 覆盖。
+
+> **NEXT60 R42：EXP 工作流折叠公开验收（四段）**
+>
+> - 新增 `tests/core/integration/exp01-workflow-fold-acceptance.test.ts`（4 条，先红后绿）：
+>   ① 候选缺前置条件 ⇒ 判定拒绝且登记拒绝；② 作者自验 ⇒ 拒绝；③ 合法登记 ⇒ 参数匹配允许复用、参数不符拒绝；
+>   ④ 停用版本 ⇒ `version-retired`、未登记版本 ⇒ `version-unknown`。
+> - 全部经 **public-sdk 导出**调用（产品可达性验收）；tarball 安装版待网络可用时补跑同一断言。
+> - 门禁：typecheck/lint 0；**1057 files / 6638 tests 全过**；test:scripts 71/71；隐私/解耦 ok。
