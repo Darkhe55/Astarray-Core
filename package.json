@@ -77,7 +77,8 @@
     "verify:event01-package": "node scripts/verify-event01-package.mjs --package-dir .tmp/comm-install/node_modules/astarray",
     "test:serial": "vitest run --no-file-parallelism",
     "verify:exec01-03-preconditions": "node scripts/verify-exec01-03-preconditions.mjs",
-    "verify:decoupling-imports": "node scripts/check-decoupling-imports.mjs"
+    "verify:decoupling-imports": "node scripts/check-decoupling-imports.mjs",
+    "verify:exp-package": "node scripts/verify-exp-package.mjs --package-dir ."
   },
   "dependencies": {
     "commander": "^15.0.0",

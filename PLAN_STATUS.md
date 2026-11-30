@@ -9458,3 +9458,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 将 R31–R44 证据并入 [P10 总对账](docs/reports/P10_FINAL_RECONCILIATION_2026-11-30.md)：
 >   EXP 四段验收、P9 脚手架、抖动加固、COMM 回滚归入"待决策"；重算三类清单与风险。
 > - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
+
+> **NEXT60 R46：EXP tarball 消费验证脚本**
+>
+> - 新增 `scripts/verify-exp-package.mjs --package-dir <已安装包>`：只经 **dist/public-sdk.js** 跑四段
+>   （候选校验 / 拒绝自验 / 复用门禁 / 版本生命周期），任何一段不符即非 0 退出。
+> - 新增 `npm run verify:exp-package`（对仓库自身 dist 冒烟；安装包用 `--package-dir` 指向 node_modules 内包）。
+> - 本地实测通过（4 段全 ok）；门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
