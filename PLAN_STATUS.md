@@ -9314,3 +9314,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   W3 判定层可用但接线需产品决策（默认关）；W11 行数 8540→6684 已达阈值，**R28 projects-facet 迁移失败已回滚**；
 >   W12 确认为**查询时聚合**，不需要热路径采集。
 > - 门禁：typecheck/lint 0；test:scripts 64/64；隐私/解耦规则 ok；全量由 CI 覆盖。
+
+> **NEXT60 R29：COMM 投递地址探测（2026-11-30）**
+>
+> - 新增 `delivery-address-probe.ts` + 3 条反例；**入口接线尝试因 9 个既有测试失败已回滚**（测试夹具用未登记收件人）。
+> - 教训：接线前先让测试夹具登记收件人；探测本身已可独立验证。
+> - 门禁：typecheck/lint 0；**1054 files / 6624 tests 全过**；test:scripts 64/64；隐私/解耦规则 ok。
