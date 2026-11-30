@@ -9549,3 +9549,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 卡状态快照重跑：**64 卡、六个状态桶与 R31 完全一致**（只追加更正段、未改卡头，故无变化）。
 > - 抖动登记：CI run 80 失败、run 81 同树全绿（并行套件抖动，未改断言）。
 > - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
+
+> **NEXT60 R59：P10 终版收尾报告**
+>
+> - 产出 [P10_CLOSING_REPORT_2026-12-01](docs/reports/P10_CLOSING_REPORT_2026-12-01.md)：
+>   S1–S14 台账对账、**6 个真实缺陷**、门禁/CI 终态、待决策/待外部/缺口、纪律自评、交接建议。
+> - S13（P9）终态改为 ✅ 双格 CI；S3/S9 明示为待决策（未填绿）。
+> - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
