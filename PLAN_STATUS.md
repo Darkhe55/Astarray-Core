@@ -9404,3 +9404,13 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - **修复**：新增 `waitForEnqueueMessage` 轮询助手（最长 2s），**断言未改**；全量复跑绿。
 > - 教训：固定 sleep 在并行套件里不可靠；本轮未在推送前跑全量（只跑了 typecheck/lint/test:scripts），
 >   导致红到 CI 才发现——后续每轮推送前必须跑一次全量。
+
+> **NEXT60 R40：COMM 地址判定的口径修正（CI run 49 红 → 修）**
+>
+> - **CI run 49（`254ecab9`）仍红**：Linux 真实 fork 集成用例（`feedback-process.test.ts` 3 条、
+>   `coord02-stamped-fork-link.test.ts` 1 条）因 R37 的**仅登记表**口径全部失败——
+>   这些用例靠 `setAgentStatus` 注册收件人，不写登记表。
+> - **修正**：入口判定改为 **状态表 OR 登记表**（并集；两者皆未知 ⇒ 仍拒绝）。
+>   生产上主 Agent 未必进登记表但会发状态，并集更贴合"已知地址"。
+> - 新增/保留反例：两表皆未知 ⇒ **不投递**（`feedback-entrypoint-refactor.test.ts` ⑨ 仍绿）。
+> - 教训：Windows 本地会跳过真实 fork 用例，**这类改动必须等 Linux CI 验证**，不能以本地绿为完成。

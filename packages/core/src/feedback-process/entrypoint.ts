@@ -382,12 +382,16 @@ export function runFeedbackProcessEntry(
               journal: workerInput.journal,
               deliverToAgent: workerInput.deliverToAgent,
               getRecipientStatus: workerInput.getRecipientStatus,
-              ...(addressProbe === undefined
-                ? {}
-                : {
-                    isRecipientAddressKnown: async (message: { recipientId: string }) =>
-                      addressProbe(message.recipientId),
-                  }),
+              /**
+               * COMM-01-02（R40 修正）：**状态表 OR 登记表**。
+               *
+               * R37 只用登记表 ⇒ Linux 集成用例（真实 fork，靠 `setAgentStatus` 注册收件人）全部失败。
+               * 生产上主 Agent 未必写入登记表、但会发状态；两者取并集更贴合"已知地址"语义。
+               */
+              isRecipientAddressKnown: async (message: { recipientId: string }) => {
+                if (statuses.has(message.recipientId)) return true;
+                return addressProbe === undefined ? false : await addressProbe(message.recipientId);
+              },
             },
             DEFAULT_MAX_DELIVERY_BACKOFF_SECONDS,
           );
