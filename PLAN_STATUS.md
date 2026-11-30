@@ -9248,3 +9248,8 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   守卫自身带反例自测（合成源码删方法必须报缺失），防止"恒绿空壳"。
 > - **下一步**：按方法边界扫描（而非注释标记）重做拆分，先在小切片验证再搬大方法。
 > - 门禁：typecheck/lint 0；**1048 files / 6599 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R20：OBS 停采状态判定（2026-11-30）**
+>
+> - 新增 `observability-collection-status.ts` + 6 条反例；**R19 的守卫提交仍在等推送/CI**（网络）。
+> - 门禁：typecheck/lint 0；**1049 files / 6605 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。

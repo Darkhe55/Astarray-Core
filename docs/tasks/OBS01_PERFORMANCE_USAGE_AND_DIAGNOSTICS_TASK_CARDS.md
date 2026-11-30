@@ -144,3 +144,11 @@
 > - 修正一处测试假设：首版期望"预算 1 字节仍保留 1 条"是**错的**（1 字节连一行都放不下），
 >   改为"预算 = 恰好一行字节数 ⇒ 保留最新一行"；实现未改。
 > - **仍未做（如实）**：预算耗尽后的**停采状态呈现**（CLI/GUI 展示）未接；默认开启决策仍按用户决定保持关闭。
+
+> **2026-11-30（NEXT60 R20）：停采状态判定层（呈现的第一步）**
+>
+> - 新增 `observability-collection-status.ts`：`resolveObsCollectionStatus` 产出可展示状态
+>   （collecting / disabled-by-decision / budget-exhausted / storage-unknown / interval-not-elapsed / invalid-input），
+>   含 `isCollecting`、预算余量与剩余秒数。
+> - 6 条反例（先红后绿）：关闭/预算用尽/占用未知仍可采/未到间隔/正常采集/坏时间拒绝。
+> - **仍未做（如实）**：CLI/GUI 消费该状态并展示（下一轮接 `obs perf` 输出）。
