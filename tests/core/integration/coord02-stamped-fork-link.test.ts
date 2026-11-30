@@ -117,6 +117,11 @@ describe.skipIf(!hasBuiltEntry)("COORD-02：盖章后经真实反馈进程投递
     const client = await supervisor.start();
     /** 子进程按 `setAgentStatus` 登记来源（否则拒绝未注册来源，防伪造）。 */
     client.setAgentStatus("agent-a1", "idle");
+    /**
+     * COMM-01-02（NEXT60 R40）：**收件人也必须是已知地址**（状态表或登记表）。
+     * 此前只登记发送方 ⇒ 新口径下投递被拒（Linux CI 实测）。
+     */
+    client.setAgentStatus("agent-b1", "idle");
     const delivered: FeedbackMessage[] = [];
     client.onMessage((message) => {
       delivered.push(message);
