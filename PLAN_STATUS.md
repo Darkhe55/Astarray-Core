@@ -9422,3 +9422,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   [COMM01_DELIVERY_ADDRESS_EVIDENCE_2026-11-30](docs/reports/COMM01_DELIVERY_ADDRESS_EVIDENCE_2026-11-30.md) §R40。
 > - 结论：这是**语义变更**而非接线问题，需要产品决策后才能改。
 > - 全量本地绿（1056 files / 6634 tests）；test:scripts 71/71；隐私/解耦 ok。
+
+> **NEXT60 R41：CI 恢复绿 + 事故复盘**
+>
+> - 回滚提交 `cac0e72b` 推送后 **CI run 52 success**，main 恢复绿。
+> - 复盘已写入 [P10 中途总对账](docs/reports/P10_FINAL_RECONCILIATION_2026-11-30.md) 附录：
+>   固定 sleep 不可靠、Windows 跳过真实 fork 用例、语义型改动需产品决策。
+> - 门禁：typecheck/lint 0；test:scripts 71/71；隐私/解耦提交时已由 CI 覆盖。
