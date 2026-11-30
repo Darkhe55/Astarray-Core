@@ -9211,3 +9211,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   注入后 assist/devolve 调度器均接三节点端口。
 > - 新反例 2 条（注入后真实派发调用 dispatch；不注入行为不变）。
 > - 门禁：typecheck/lint 0；**1043 files / 6585 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R15：LESSON 场景 A/B/C 端到端（2026-11-30）**
+>
+> - A/B/C 三条端到端反例通过（真实存档 → 装配 → 运行时派发 → 事件）；3 条用例。
+> - 剩余：UI 投递状态展示（UI 仓）、05-01 动态进度、05-06 请求体统计采集端、COMM-01-02 剩余。
+> - 门禁：typecheck/lint 0；**1044 files / 6588 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。

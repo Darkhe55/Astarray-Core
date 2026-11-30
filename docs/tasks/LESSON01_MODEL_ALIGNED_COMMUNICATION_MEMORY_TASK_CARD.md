@@ -193,3 +193,12 @@ Agent 可提交心得，但模型/身份/回执等权威字段由本地补齐或
 >   走真实派发后 dispatch 被调用（入参含 missionId）；② 不注入时任务照常推进。
 > - **仍未做（如实）**：场景 A/B/C 端到端（存档 → 真实派发 → 观察回填）、UI 投递状态展示；
 >   receive/review 的调用断言留给端到端用例（本轮只证"注入生效"）。
+
+> **2026-11-30（NEXT60 R15）：场景 A/B/C 端到端**
+>
+> - `tests/core/integration/lesson01-e2e-scenarios.test.ts`：
+>   - **A**：真实存档 → 端口工厂 → 运行时真实派发 ⇒ `onDelivery` 收到 `deliver` 且含 1 个投递键；
+>   - **B**：关闭自动总结 ⇒ 事件 `rejected(no-auto-summary)`，无投递键；
+>   - **C**：模型快照切换 ⇒ `excludedByModelMismatch` + `empty-selection`（不串给新模型）。
+> - 至此 05-02/03/04 之外的**投递链路**（存档/选择/计划/端口/运行时/端到端）已全部接通。
+> - **仍未做（如实）**：UI 投递状态展示（UI 仓）、05-01 动态进度写入、05-06 请求体统计采集端。
