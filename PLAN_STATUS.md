@@ -9238,3 +9238,13 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   置 `isLoaded=true` ⇒ 同一新实例的并发调用者读到**空表**（表现为交叉借阅偶发 "授权不存在"、
 >   GUI 副本回执恒为空）。改为**共享 load promise**；facet 的只读视图改为**每次新建实例**以免缓存陈旧。
 > - 新反例 2 条（并发首读/并发列表），先红后绿；既有多项目压力用例回归通过。
+
+> **NEXT60 R19：门面表面守卫（含一次失败迁移的如实记录）**
+>
+> - **失败（已回滚）**：尝试把 `readCrossProjectResource`/`importCrossProjectResource` 迁入 facet 时，
+>   边界标记（"安全关闭"注释）命中了错误位置，一次性删掉大段公开方法（escalation/applyUserDecision/
+>   collaboration 等）；typecheck 立刻拦下，**整体回滚到 HEAD**，未推送任何半成品。
+> - **改进**：新增 `tests/architecture/public-sdk-surface-guard.test.ts`：12 个关键公开方法必须存在；
+>   守卫自身带反例自测（合成源码删方法必须报缺失），防止"恒绿空壳"。
+> - **下一步**：按方法边界扫描（而非注释标记）重做拆分，先在小切片验证再搬大方法。
+> - 门禁：typecheck/lint 0；**1048 files / 6599 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
