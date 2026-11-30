@@ -9223,3 +9223,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 门面空实现替换为真实 `dispatchMissionTask` 派发；`mission-not-active` 延后、其他拒绝抛错；4 条反例。
 > - 已知限制：延后推进仍记入 `advancedStepIdentifiers`（需改写回契约才能彻底区分）。
 > - 门禁：typecheck/lint 0；**1045 files / 6592 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R17：OBS 保留策略 × 停采联动（2026-11-30）**
+>
+> - 新增 3 条端到端联动用例（窗口清理/停采不删历史/预算保留最新）。
+> - 如实边界：停采状态呈现（CLI/GUI）仍未接；OBS 默认开启按用户决定保持关闭。
+> - 门禁：typecheck/lint 0；**1046 files / 6595 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
