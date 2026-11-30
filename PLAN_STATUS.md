@@ -9529,3 +9529,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   隐私 ok / 解耦零违规。
 > - 数字与口径写入 [P10 对账 v5](docs/reports/P10_FINAL_RECONCILIATION_2026-11-30.md)（含"4 个 exec helper 文件需真实沙箱"的说明）。
 > - CI：同一命令在 Node20/Node22 双格执行（run 77 全绿）。
+
+> **NEXT60 R56：遗留与阻塞清单成文**
+>
+> - 产出 [REMAINING_AND_BLOCKED_2026-12-01](docs/reports/REMAINING_AND_BLOCKED_2026-12-01.md)：
+>   A 待决策（W3 消费、COMM 口径）、B 平台阻塞/排除（REMOTE-01、macOS、UI 仓）、
+>   C 已知缺口（Linux branches、history 抖动、npm pack 挂起）、D 两次接线失败记录、E 建议顺序。
+> - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
