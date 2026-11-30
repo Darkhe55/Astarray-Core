@@ -9379,3 +9379,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 入口默认投递 worker 挂上 `isRecipientAddressKnown`（登记表口径，fail-closed）；测试夹具同批改为"投递前登记收件人"。
 > - 新增反例：未登记收件人 ⇒ 不投递；入口 37 条既有用例全过。
 > - 门禁：typecheck/lint 0；**1055 files / 6631 tests 全过**；test:scripts 71/71；隐私/解耦规则 ok。
+
+> **NEXT60 R38：W3 装配层接缝（自动回访块）**
+>
+> - `createContextPromptProvider` 新增可选 `autoRecallBlocksProvider`（**缺省不调用** ⇒ 行为逐字不变）；
+>   新增纯函数 `mergeRecalledContextBlocks`（**显式块优先**，同节点去重）；
+> - 3 条反例（无自动块 / 补充未覆盖节点 / 同节点显式优先）；
+> - **如实边界**：运行时尚未消费该接缝（仍需产品决策触发时机），本轮只提供"可注入且默认不变"的接缝。
+> - 门禁：typecheck/lint 0；**1056 files / 6634 tests 全过**；test:scripts 71/71；隐私/解耦规则 ok。
+> - **R37 提交仍在等推送**（网络）。

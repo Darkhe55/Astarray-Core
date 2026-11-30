@@ -130,6 +130,36 @@ export interface AssembledContextPrompt {
   estimatedPromptTokenCount?: number;
 }
 
+/**
+ * ALIGN-04-05（R38）：合并显式与自动回访块——**显式优先**（同节点保留显式内容）。
+ *
+ * 单独的纯函数，便于反例直接验证（不必构造整套 provider 预算参数）。
+ */
+export function mergeRecalledContextBlocks(
+  explicitBlocks: ReadonlyArray<{
+    readonly contextNodeIdentifier: string;
+    readonly sourceRevision: number;
+    readonly text: string;
+  }>,
+  autoBlocks: ReadonlyArray<{
+    readonly contextNodeIdentifier: string;
+    readonly sourceRevision: number;
+    readonly text: string;
+  }>,
+): Array<{ readonly contextNodeIdentifier: string; readonly sourceRevision: number; readonly text: string }> {
+  const merged = [...explicitBlocks];
+  for (const candidate of autoBlocks) {
+    if (
+      !merged.some(
+        (existing) => existing.contextNodeIdentifier === candidate.contextNodeIdentifier,
+      )
+    ) {
+      merged.push(candidate);
+    }
+  }
+  return merged;
+}
+
 export function assembleContextPrompt(
   input: AssembleContextPromptInput,
 ): AssembledContextPrompt {
@@ -361,6 +391,23 @@ export interface ContextPromptProviderOptions {
    *
    * 只接受带节点标识与固定 revision 的块；没有来源的文本一律不注入。
    */
+  /**
+   * ALIGN-04-05（2026-11-30，NEXT60 R38）：**自动回访块提供者**（可选；缺省不调用）。
+   *
+   * 与显式 `recalledContextBlocksProvider` 分开：显式块**优先**（同节点去重时保留显式）。
+   * 是否真的召回由调用方按策略决定（默认关闭）；本装配层只负责"给了就注入、去重、计数"。
+   */
+  autoRecallBlocksProvider?: (input: {
+    readonly missionIdentifier: string | null;
+    readonly agentInstanceIdentifier: string;
+    readonly missionTaskIdentifier: string;
+  }) => Promise<
+    ReadonlyArray<{
+      readonly contextNodeIdentifier: string;
+      readonly sourceRevision: number;
+      readonly text: string;
+    }>
+  >;
   recalledContextBlocksProvider?: (input: {
     readonly missionIdentifier: string | null;
     readonly agentInstanceIdentifier: string;
@@ -633,7 +680,7 @@ export function createContextPromptProvider(
         );
       }
     }
-    const recalledContextBlocks =
+    const explicitRecallBlocks =
       options.recalledContextBlocksProvider === undefined
         ? []
         : await options.recalledContextBlocksProvider({
@@ -641,6 +688,19 @@ export function createContextPromptProvider(
             agentInstanceIdentifier: input.agentInstanceId,
             missionTaskIdentifier: input.task.id,
           });
+    /**
+     * ALIGN-04-05（R38）：自动回访块（缺省不调用）。**显式块优先**：同节点保留显式内容，
+     * 自动块只补充显式未覆盖的节点；去重后按显式在前、自动在后排列。
+     */
+    const autoRecallBlocks =
+      options.autoRecallBlocksProvider === undefined
+        ? []
+        : await options.autoRecallBlocksProvider({
+            missionIdentifier: input.missionId,
+            agentInstanceIdentifier: input.agentInstanceId,
+            missionTaskIdentifier: input.task.id,
+          });
+    const recalledContextBlocks = mergeRecalledContextBlocks(explicitRecallBlocks, autoRecallBlocks);
     const assembled = assembleContextPrompt({
       ...(resolvedPack === null ? {} : { contextPacks: [resolvedPack] }),
       ...(recalledContextBlocks.length === 0 ? {} : { recalledContextBlocks }),
