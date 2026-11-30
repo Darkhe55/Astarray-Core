@@ -74,7 +74,12 @@ jobs:
           echo "=== node version ==="
           node --version
           echo "=== rerun script tests verbose ==="
-          node --test scripts/lib/*.test.mjs 2>&1 | tail -80
+          set +e
+          node --test scripts/lib/*.test.mjs > /tmp/scripts.log 2>&1
+          tail -60 /tmp/scripts.log | while IFS= read -r line; do
+            echo "::error::"$line""
+          done
+          node --version | while IFS= read -r line; do echo "::error::node="$line""; done
 
       - name: Privacy check
         run: npm run verify:privacy
