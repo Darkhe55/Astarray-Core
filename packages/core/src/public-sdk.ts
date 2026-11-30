@@ -130,8 +130,6 @@ import {
   type CrossProjectReadResult,
   type CrossProjectResourceIoPort,
   type CrossProjectTargetHumanEditGuardPort,
-  /** 2026-11-08（第 74 轮）：公开的副本回执摘要（只读）—— 供 GUI `copyReceipts` 供数。 */
-  summarizeCopyReceipts,
 } from "./orchestration/cross-project-authorization-store.js";
 // 2026-10-13：跨项目通道必须拒绝受保护存储（backup-vault / 删除审计）。
 import { ProtectedStoragePolicy } from "./tools/protected-storage-policy.js";
@@ -267,6 +265,7 @@ import { PreservationFacet } from "./public-sdk-facets/preservation-facet.js";
 import { AccuracyFacet } from "./public-sdk-facets/accuracy-facet.js";
 import { VerificationFacet } from "./public-sdk-facets/verification-facet.js";
 import { SettingsFacet } from "./public-sdk-facets/settings-facet.js";
+import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
 import { ContextFacet } from "./public-sdk-facets/context-facet.js";
 import { MissionFacet } from "./public-sdk-facets/mission-facet.js";
@@ -3535,6 +3534,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private accuracyFacetInstance: AccuracyFacet | null = null;
   private verificationFacetInstance: VerificationFacet | null = null;
   private settingsFacetInstance: SettingsFacet | null = null;
+  private crossProjectFacetInstance: CrossProjectFacet | null = null;
 
   get permission(): PermissionFacet {
     return this.createPermissionFacet();
@@ -3578,6 +3578,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   get settings(): SettingsFacet {
     return this.createSettingsFacet();
+  }
+  /** PROJECT-01：跨项目授权/回执只读视图（R18 迁出为子门面）。 */
+  get crossProject(): CrossProjectFacet {
+    return this.createCrossProjectFacet();
   }
 
   /**
@@ -3964,6 +3968,19 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** P2 续：设置变更子门面的窄接口装配（首次构造后缓存）。 */
+  private createCrossProjectFacet(): CrossProjectFacet {
+    if (this.crossProjectFacetInstance === null) {
+      this.crossProjectFacetInstance = new CrossProjectFacet({
+        assertOpen: () => this.assertOpen(),
+        stateDirectory: this.stateDirectory,
+        authenticatedUserId: this.runtime.authenticatedUserId,
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.crossProjectFacetInstance;
+  }
+
   private createSettingsFacet(): SettingsFacet {
     if (this.settingsFacetInstance === null) {
       this.settingsFacetInstance = new SettingsFacet({
@@ -6211,38 +6228,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     argumentsHash: string;
     expiresAtIso?: string;
     taskIdentifier?: string;
-    /**
-     * PROJECT-01-04（2026-11-08，第 75 轮）：**接收方同级个体身份**。
-     *
-     * 该维度在**存储层一直存在**（记录字段 / 授权入参 / 列表过滤），但**公开门面从未暴露**
-     * ⇒ 卡内"多个同级个体**可追溯、不串数据**"这一验收要求在产品公开 API 上
-     * **根本表达不出来**。此处补上透传。
-     */
     receivingAgentInstanceId?: string;
   }): Promise<void> {
-    this.assertOpen();
-    const store = await this.getCrossProjectAuthorizationStore();
-    await store.grantAuthorization({
-      authorizationIdentifier: input.authorizationIdentifier,
-      sourceProjectIdentifier: input.sourceProjectIdentifier,
-      sourceProjectRevision: input.sourceProjectRevision,
-      targetProjectIdentifier: input.targetProjectIdentifier,
-      targetProjectRevision: input.targetProjectRevision ?? 1,
-      operationKind: input.operationKind,
-      resourceScope: {
-        pathPrefixes: input.resourcePathPrefixes,
-        realPaths: [],
-        isDynamicSharedDirectory: false,
-      },
-      argumentsHash: input.argumentsHash,
-      expiresAtIso: input.expiresAtIso ?? "2030-01-01T00:00:00.000Z",
-      grantedByUserId: this.runtime.authenticatedUserId ?? "unauthenticated",
-      taskIdentifier: input.taskIdentifier ?? "T-cross-project",
-      // 未给出时保持既有语义（存储层把 `undefined` 归一为 null）
-      ...(input.receivingAgentInstanceId === undefined
-        ? {}
-        : { receivingAgentInstanceId: input.receivingAgentInstanceId }),
-    });
+    return await this.createCrossProjectFacet().grantCrossProjectAuthorizationForAcceptance(input);
   }
 
   /**
@@ -6264,34 +6252,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       operationKind: "read" | "import-copy";
       state: string;
       taskIdentifier: string;
-      /** 接收方同级个体身份（`null` = 未绑定到具体个体）。 */
       receivingAgentInstanceId: string | null;
     }>
   > {
-    this.assertOpen();
-    const store = await this.getCrossProjectAuthorizationStore();
-    const records = filter === undefined
-      ? await store.listAuthorizations({})
-      : await store.listAuthorizations({
-          ...(filter.sourceProjectIdentifier === undefined
-            ? {}
-            : { sourceProjectIdentifier: filter.sourceProjectIdentifier }),
-          ...(filter.targetProjectIdentifier === undefined
-            ? {}
-            : { targetProjectIdentifier: filter.targetProjectIdentifier }),
-          ...(filter.receivingAgentInstanceId === undefined
-            ? {}
-            : { receivingAgentInstanceId: filter.receivingAgentInstanceId }),
-        });
-    return records.map((record) => ({
-      authorizationIdentifier: record.authorizationIdentifier,
-      sourceProjectIdentifier: record.sourceProjectIdentifier,
-      targetProjectIdentifier: record.targetProjectIdentifier,
-      operationKind: record.operationKind,
-      state: record.state,
-      taskIdentifier: record.taskIdentifier,
-      receivingAgentInstanceId: record.receivingAgentInstanceId ?? null,
-    }));
+    return await this.createCrossProjectFacet().listCrossProjectAuthorizations(filter);
   }
 
   /**
@@ -6320,21 +6284,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       isOriginal: boolean;
     }>
   > {
-    this.assertOpen();
-    const store = await this.getCrossProjectAuthorizationStore();
-    const summary = await summarizeCopyReceipts({ store });
-    return summary.receipts.map((receipt) => ({
-      receiptIdentifier: receipt.receiptIdentifier,
-      displayLabel: receipt.displayLabel,
-      sourceProjectIdentifier: receipt.sourceProjectIdentifier,
-      sourceRevision: receipt.sourceRevision,
-      targetProjectIdentifier: receipt.targetProjectIdentifier,
-      sourceResourcePath: receipt.sourceResourcePath,
-      targetResourcePath: receipt.targetResourcePath,
-      contentHash: receipt.contentHash,
-      isCopyOfExternalSource: receipt.isCopyOfExternalSource,
-      isOriginal: receipt.isOriginal,
-    }));
+    return await this.createCrossProjectFacet().listCrossProjectCopyReceipts();
   }
 
   /** 安全关闭：会话转 closed、订阅释放、运行资源回收。 */

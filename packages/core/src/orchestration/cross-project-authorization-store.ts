@@ -320,7 +320,13 @@ export class CrossProjectAuthorizationStore {
   private readonly authorizationsByIdentifier = new Map<string, CrossProjectAuthorizationRecord>();
   private readonly copyReceiptsByKey = new Map<string, CrossProjectCopyReceipt>();
   private pendingWritePromise: Promise<void> = Promise.resolve();
-  private isLoaded = false;
+  /**
+   * 2026-11-30（NEXT60 R18）：**共享加载 promise**。
+   *
+   * 此前用 `isLoaded` 布尔且**在读盘 await 之前**置 true ⇒ 同一新实例上的并发调用者
+   * 会立刻返回**空表**（交叉借阅偶发 "授权不存在"）。现在并发首读共享同一个 promise。
+   */
+  private loadPromise: Promise<void> | null = null;
 
   constructor(options: { baseDirectory: string }) {
     this.filePath = path.join(options.baseDirectory, "cross-project", STATE_FILE_NAME);
@@ -335,10 +341,15 @@ export class CrossProjectAuthorizationStore {
   }
 
   private async loadFromDisk(): Promise<void> {
-    if (this.isLoaded) {
+    if (this.loadPromise !== null) {
+      await this.loadPromise;
       return;
     }
-    this.isLoaded = true;
+    this.loadPromise = this.doLoadFromDisk();
+    await this.loadPromise;
+  }
+
+  private async doLoadFromDisk(): Promise<void> {
     let rawContent: string;
     try {
       rawContent = await fs.readFile(this.filePath, "utf8");

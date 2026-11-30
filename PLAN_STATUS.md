@@ -9229,3 +9229,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 新增 3 条端到端联动用例（窗口清理/停采不删历史/预算保留最新）。
 > - 如实边界：停采状态呈现（CLI/GUI）仍未接；OBS 默认开启按用户决定保持关闭。
 > - 门禁：typecheck/lint 0；**1046 files / 6595 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R18：W11 跨项目 facet + 并发首读缺陷（2026-11-30）**
+>
+> - 新增 `public-sdk-facets/cross-project-facet.ts`：授权登记/授权列表/副本回执三个公开方法迁出，
+>   门面同签名委托（行为逐字保留）；`public-sdk.ts` 当前 **6918 行**。
+> - **发现并修复真实并发缺陷**：`CrossProjectAuthorizationStore.loadFromDisk` 在读盘 await **之前**
+>   置 `isLoaded=true` ⇒ 同一新实例的并发调用者读到**空表**（表现为交叉借阅偶发 "授权不存在"、
+>   GUI 副本回执恒为空）。改为**共享 load promise**；facet 的只读视图改为**每次新建实例**以免缓存陈旧。
+> - 新反例 2 条（并发首读/并发列表），先红后绿；既有多项目压力用例回归通过。
