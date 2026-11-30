@@ -9473,3 +9473,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 证据：[EXP01_TARBALL_EVIDENCE_2026-11-30](docs/reports/EXP01_TARBALL_EVIDENCE_2026-11-30.md)（含两次环境坑：
 >   prepack 构建挂起、npm 缓存目录不可写）。
 > - 结论：W7 的 tarball 验收（本机平台）可关闭；Linux 平台仍由 P9 矩阵取证。
+
+> **NEXT60 R48：台账去重 + W7 tarball 关闭入账**
+>
+> - `NEXT60` 附录 A 重写为 14 行（S1–S14），去掉 3 条重复 S7 与过期的 S9「已接线」表述，刷新到 R47。
+> - P10 总对账追加 v3：W7 tarball 证据入账；待决策/待外部清单不变。
+> - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。

@@ -97,3 +97,11 @@
 
 - 已知抖动用例：`history01-run-history-e2e`（已加固但**未长期观测**）；
 - 网络对推送的影响仍在（本轮之前多轮积压过提交）。
+
+## v3 更新（R48）：W7 tarball 关闭、台账去重
+
+- **W7 EXP tarball 验收关闭**（本机平台）：真实 `npm pack` → 临时消费者安装 → 四段验证全 ok，
+  证据 [EXP01_TARBALL_EVIDENCE_2026-11-30](EXP01_TARBALL_EVIDENCE_2026-11-30.md)。
+- `NEXT60_WIRING_CLOSURE_PLAN.md` 附录 A 已**去重并刷新到 R47**（旧文档有 3 条重复 S7、S9 仍写"已接线"）；
+  现为 14 行（S1–S14），每行标注证据与当前状态。
+- 待决策/待外部清单不变：W3 运行时消费、COMM 地址口径、P9 外部矩阵、macOS。
