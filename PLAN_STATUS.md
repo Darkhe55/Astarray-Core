@@ -9343,3 +9343,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 修正 `LINUX_MATRIX_EVIDENCE_SPEC.md` 的过期期望（test:scripts 62 → **71**），并指向单一来源，避免再次漂移。
 > - 门禁：typecheck/lint 0；test:scripts **71/71**；隐私/解耦规则 ok；全量由 CI 覆盖。
 > - **R30/R31 两个提交仍在等推送**（网络）。
+
+> **NEXT60 R33：P10 一致性复核（2026-11-30）**
+>
+> - 产出 [P10_RECONCILIATION_2026-11-30](docs/reports/P10_RECONCILIATION_2026-11-30.md)：
+>   **8 张卡卡面过期**（RELOCATE/CLIENT/LESSON/OBS/EXEC/COMM/PROJECT/HISTORY），逐张给出证据与建议文案；
+>   2 张卡状态词不在规范桶（EXEC/COMM）；missing 的 20 个文件多为计划/索引/规格，不需要状态行。
+> - 只提建议、**未擅自改卡历史行**。
+> - 门禁：typecheck/lint 0；test:scripts 71/71；隐私/解耦规则 ok；全量由 CI 覆盖。
