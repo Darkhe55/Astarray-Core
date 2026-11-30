@@ -119,3 +119,11 @@ SECRETARY-01 / ONBOARD(习惯引导) **仍未开始**。
 > - 反例 3 条（先红后绿）：签发→列出→复检允许只读且写被拒；未人工确认 ⇒ 拒绝签发；
 >   撤销后复检 `denied(revoked)` 且历史保留。
 > - **仍未做（如实）**：CLI/TUI/GUI 展示入口（UI/CLI 层消费）、TUI 交互体验；整卡仍 `in_progress`。
+
+> **2026-11-30（NEXT60 R25）：FOLDER-01-03 状态更正 + 跨入口一致性证据**
+>
+> - 卡头"FOLDER-01-03（SDK/CLI/TUI/GUI 共用入口 + 人工）**未开始**"**已过期**：
+>   CLI 入口 2026-10-18 R15 已落地（`folder request|approve|revoke|check`），SDK 入口 2026-11-30 R24 补齐。
+> - 新增一致性反例 2 条（`tests/tui/unit/client01-folder-entry-consistency.test.ts`）：
+>   CLI approve 签发的授权 SDK 立即可见（**同一存储**）；SDK 撤销后 CLI check **拒绝且非 0 退出**（fail-closed）。
+> - **仍未做（如实）**：TUI/GUI 展示与交互（UI 仓）、人工验收；整卡保持 `in_progress`。

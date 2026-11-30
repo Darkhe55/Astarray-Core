@@ -9283,3 +9283,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 门面新增 4 个文件夹授权方法（委托 `FolderGrantStore`）；3 条反例（先红后绿）。
 > - 诚实边界：CLI/TUI/GUI 展示与交互仍未做；整卡保持 `in_progress`。
 > - 门禁：typecheck/lint 0；**1051 files / 6612 tests 全过**；test:scripts 64/64；隐私/解耦规则 ok。
+
+> **NEXT60 R25：FOLDER-01-03 状态更正与跨入口一致性（2026-11-30）**
+>
+> - 更正卡头过期表述（CLI R15 已落地、SDK R24 补齐）；新增 2 条一致性反例。
+> - 诚实边界：TUI/GUI 与人工验收仍未做。
+> - 门禁：typecheck/lint 0；**1052 files / 6614 tests 全过**；test:scripts 64/64；隐私/解耦规则 ok。
+> - **R24 提交仍在等推送/CI**（网络）。
