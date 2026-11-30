@@ -9335,3 +9335,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   64 个文件、done 2 / implemented-unverified 14 / in_progress 9 / superseded 2 / other 17 / missing 20
 >   （missing 多为计划/索引类文档，非任务卡）。
 > - 门禁：typecheck/lint 0；test:scripts 68/68；隐私/解耦规则 ok；全量由 CI 覆盖。
+
+> **NEXT60 R32：P9 Linux 矩阵命令单一来源（2026-11-30）**
+>
+> - 新增 `scripts/lib/linux-matrix-commands.mjs`（步骤与期望数字的单一来源，3 条反例）与
+>   `scripts/print-linux-matrix-commands.mjs`（另一台机器可直接复制的命令清单）。
+> - 修正 `LINUX_MATRIX_EVIDENCE_SPEC.md` 的过期期望（test:scripts 62 → **71**），并指向单一来源，避免再次漂移。
+> - 门禁：typecheck/lint 0；test:scripts **71/71**；隐私/解耦规则 ok；全量由 CI 覆盖。
+> - **R30/R31 两个提交仍在等推送**（网络）。

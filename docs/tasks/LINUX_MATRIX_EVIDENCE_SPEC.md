@@ -18,6 +18,7 @@
 
 ```bash
 git clone https://github.com/Darkhe55/Astarray-Core.git astarray-linux
+# 也可以直接运行：node scripts/print-linux-matrix-commands.mjs （打印与本规格同源的命令清单）
 cd astarray-linux
 git rev-parse HEAD                      # 记录 SHA，必须写进报告
 node -v && npm -v                       # 记录版本
@@ -30,7 +31,7 @@ npm run typecheck
 npm run lint
 npm test                                # 记录 "Test Files / Tests" 两行与 exit code
 npm run test:coverage                   # 记录 lines/functions/statements/branches（阈值 85）
-npm run test:scripts                    # 期望 pass 62 / fail 0
+npm run test:scripts                    # 期望 pass 71 / fail 0（以 scripts/lib/linux-matrix-commands.mjs 为单一来源）
 npm run verify:privacy
 npm run verify:decoupling-imports
 node scripts/verify-mutation-kills.mjs --check-anchors   # 期望 "313/313 条有效"
@@ -56,7 +57,7 @@ npx vitest run tests/core/integration/exec01-02-bubblewrap-backend.test.ts \
 | `build` / `typecheck` / `lint` | 0 / 0 / 0 |
 | `npm test` | 失败数 **0**（当前本机基线：1035+ 文件 / 6500+ 用例，会随版本变化） |
 | `test:coverage` | 四类均 **≥ 85**（阈值为 85） |
-| `test:scripts` | pass 62 / fail 0 |
+| `test:scripts` | pass 71 / fail 0（单一来源：`scripts/lib/linux-matrix-commands.mjs`） |
 | `verify:privacy` / `verify:decoupling-imports` | 均 ok |
 | `--check-anchors` | `313/313 条有效`（数量会随新增变异体变化，**有效数=总数**即可） |
 | bubblewrap 用例 | Linux 上真实执行（不跳过）；`bwrap --version` 可用 |
