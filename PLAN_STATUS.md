@@ -9502,3 +9502,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - Linux 实测：lines 90.63 / functions 91.39 / statements 91.03 / **branches 83.44（< 85）**；
 >   原因：Windows 专属分支在 Linux 被跳过。**不改阈值**，作业标 informational 并以 warning 注解发布数值。
 > - **CI run 73：Node20 / Node22 / coverage 三 job 全 success**。
+
+> **NEXT60 R52：Linux 覆盖率缺口可行性评估**
+>
+> - 产出 [LINUX_COVERAGE_GAP_ASSESSMENT_2026-12-01](docs/reports/LINUX_COVERAGE_GAP_ASSESSMENT_2026-12-01.md)：
+>   逐文件判定"可否跨平台单测"，结论是**不建议为覆盖率改产品 API**；若要做，最小侵入方案（可选 platform 注入）预计 3–4 轮。
+> - 本轮**不改产品代码**，缺口保持 informational 记录。
+> - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
