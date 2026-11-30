@@ -98,3 +98,19 @@ npx vitest run tests/core/integration/exec01-02-bubblewrap-backend.test.ts \
 
 > **R43 补充**：可用 `node scripts/scaffold-linux-evidence.mjs --date <YYYY-MM-DD> --sha <commit>` 生成空白证据报告
 > （§0–§4 齐全，缺节会自检失败）。
+
+## R49：Linux × Node 20/22 矩阵尝试（结果：Node22 绿，Node20 异常，已回滚）
+
+**做了**：`ci-linux.yml` 临时改为 `matrix.node-version: ["20","22"]`，并在失败时用 `::error::`
+把 `node --test` 日志关键行输出成注解（仓库无 Actions 日志读取权限）。
+
+**结果**：
+
+| 格 | 结果 | 说明 |
+|---|---|---|
+| Node 22 | **success** | 与既有单格一致（含 typecheck/lint/全量/脚本/隐私/解耦） |
+| Node 20（runner 实测 v20.20.2） | **failure**：`Script tests` 步骤退出码 1，但注解显示 `# fail 0` | 同一命令在本地 Node 20.19.0（Windows）**74/74 通过** ⇒ 疑似 runner/Node 20.20.2 的 `node --test` 退出码异常（非用例失败） |
+
+**处置**：矩阵已回滚为单 Node 22（避免长期红），异常**如实记录**，不把"本地绿"当作 Node20 证据。
+
+**结论（P9 现状）**：Linux × Node 22 由 CI 持续证明；Linux × Node 20 **仍未取证**（等外部机器或排查 20.20.2 退出码问题）。

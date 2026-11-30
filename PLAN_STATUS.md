@@ -9479,3 +9479,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - `NEXT60` 附录 A 重写为 14 行（S1–S14），去掉 3 条重复 S7 与过期的 S9「已接线」表述，刷新到 R47。
 > - P10 总对账追加 v3：W7 tarball 证据入账；待决策/待外部清单不变。
 > - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
+
+> **NEXT60 R49：P9 Linux×Node20/22 矩阵尝试（Node22 绿 / Node20 异常，已回滚）**
+>
+> - 临时加 `matrix.node-version: ["20","22"]`：Node 22 成功；Node 20（runner v20.20.2）`Script tests` 退出码 1
+>   但 `# fail 0`（同命令本地 Node 20.19.0 74/74 通过）⇒ 疑似 Node 20.20.2 的 `node --test` 退出码异常。
+> - 矩阵已回滚为单 Node 22（CI run 66 success），异常写入 [LINUX_MATRIX_EVIDENCE_SPEC](docs/tasks/LINUX_MATRIX_EVIDENCE_SPEC.md) §R49。
+> - **未填绿**：Linux × Node20 仍缺证据。
