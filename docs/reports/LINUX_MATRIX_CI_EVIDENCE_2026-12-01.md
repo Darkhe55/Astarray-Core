@@ -39,3 +39,24 @@
 - 覆盖率四项数值（CI 未启用 coverage 阈值步骤；如需，应在单独 job 运行）；
 - 发行版细节（`/etc/os-release` 未打印）；
 - macOS 矩阵（按范围排除，需单独记录缺失原因）。
+
+## R51 补充：覆盖率采集与 Linux 缺口（如实记录）
+
+CI 增加 `coverage (Node 22)` 作业（informational）：
+
+| 指标 | Linux 实测 | 阈值 | 判定 |
+|---|---|---|---|
+| lines | 90.63 | 85 | ✅ |
+| functions | 91.39 | 85 | ✅ |
+| statements | 91.03 | 85 | ✅ |
+| **branches** | **83.44** | 85 | ❌ **缺口 1.56pp** |
+
+**原因**：仓库含 Windows 专属分支（AppContainer helper、Windows 平台前置检查等），
+在 Linux 上这些用例按既有 skip 条件跳过 ⇒ 对应分支未覆盖。**Windows 本地覆盖率达标**。
+
+**处置**：该作业标注为 informational（只采集、不阻断），数值以 GitHub warning 注解发布；
+**不修改阈值**、不加 `skip` 掩盖。若要让 Linux 覆盖达标，需要为平台分支补可跨平台单测——记为后续工作。
+
+CI run 73：`gates (Node 20)`、`gates (Node 22)`、`coverage (Node 22)` **三项均 success**。
+
+另：CI 现在会打印 `/etc/os-release`、`uname -a`、`node -v`、`npm -v`（平台细节可追溯）。

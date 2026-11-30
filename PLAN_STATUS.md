@@ -9495,3 +9495,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 证据：[LINUX_MATRIX_CI_EVIDENCE_2026-12-01](docs/reports/LINUX_MATRIX_CI_EVIDENCE_2026-12-01.md)；
 >   R49 记录的"Node20 fail 0 但退出 1"异常即由此根因解释，**已解决**。
 > - 未覆盖：覆盖率数值、发行版细节、macOS（按范围排除）。
+
+> **NEXT60 R51：CI 平台细节 + 覆盖率采集（Linux branches 缺口如实记录）**
+>
+> - 加 `Platform details` 步骤（os-release/kernel/node/npm）与 `coverage (Node 22)` 作业。
+> - Linux 实测：lines 90.63 / functions 91.39 / statements 91.03 / **branches 83.44（< 85）**；
+>   原因：Windows 专属分支在 Linux 被跳过。**不改阈值**，作业标 informational 并以 warning 注解发布数值。
+> - **CI run 73：Node20 / Node22 / coverage 三 job 全 success**。
