@@ -95,3 +95,6 @@ npx vitest run tests/core/integration/exec01-02-bubblewrap-backend.test.ts \
 - `docs/reports/LINUX_PLATFORM_EVIDENCE_<date>.md`：新报告本体。
 
 **不得**因 Linux 补齐就把 `B6R10` 判为通过——跨平台矩阵要求 Windows + Linux + macOS 三格齐全。
+
+> **R43 补充**：可用 `node scripts/scaffold-linux-evidence.mjs --date <YYYY-MM-DD> --sha <commit>` 生成空白证据报告
+> （§0–§4 齐全，缺节会自检失败）。

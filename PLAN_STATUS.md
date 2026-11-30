@@ -9437,3 +9437,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   ④ 停用版本 ⇒ `version-retired`、未登记版本 ⇒ `version-unknown`。
 > - 全部经 **public-sdk 导出**调用（产品可达性验收）；tarball 安装版待网络可用时补跑同一断言。
 > - 门禁：typecheck/lint 0；**1057 files / 6638 tests 全过**；test:scripts 71/71；隐私/解耦 ok。
+
+> **NEXT60 R43：P9 取证脚手架**
+>
+> - 新增 `scripts/lib/linux-evidence-template.mjs`（模板 + 缺节自检，3 条反例）与
+>   `scripts/scaffold-linux-evidence.mjs`（生成空白证据报告，含 §0–§4）。
+> - 模板与命令清单同源（`linux-matrix-commands.mjs`），期望 `test:scripts` 数字不再各处漂移。
+> - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
