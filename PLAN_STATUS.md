@@ -9204,3 +9204,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 新增 `lesson-delivery-ports.ts`：存档驱动的 dispatch/receive/review 端口；5 条反例（先红后绿）。
 > - 如实边界：尚未接进运行时/编排器选项；宿主仍需手动注入。
 > - 门禁：typecheck/lint 0；**1042 files / 6583 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。
+
+> **NEXT60 R14：LESSON 端口运行时接线（2026-11-30）**
+>
+> - `MainControllerOptions`/`createApplicationRuntime` 新增 `lessonDeliveryPorts`（可选，缺省不变），
+>   注入后 assist/devolve 调度器均接三节点端口。
+> - 新反例 2 条（注入后真实派发调用 dispatch；不注入行为不变）。
+> - 门禁：typecheck/lint 0；**1043 files / 6585 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。

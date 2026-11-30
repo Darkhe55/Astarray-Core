@@ -138,6 +138,7 @@ import {
   type ProcessExecutionOwnership,
 } from "../execution/execution-contract.js";
 import { createPlatformSandboxExecutionBackend } from "../execution/platform-sandbox-backend.js";
+import type { LessonDeliveryPorts } from "../orchestration/lesson-delivery-ports.js";
 import { createInProjectReplyRoutingGuard } from "../orchestration/in-project-reply-routing-guard.js";
 import { CommDeliveredMessageStore } from "../orchestration/comm-delivered-message-store.js";
 import {
@@ -965,6 +966,8 @@ export interface ApplicationRuntimeOptions {
    * 只观察记录，不改变派发。
    */
   goalDispatchGateResolver?: (missionIdentifier: string) => GoalDispatchGate | null;
+  /** LESSON-01-03（2026-11-30）：三节点教训投递端口（可选；缺省不投递）。 */
+  lessonDeliveryPorts?: LessonDeliveryPorts;
   isGoalModeEnforcementEnabled?: boolean;
   /**
    * R74（2026-10-31）：**目标完成耦合开关**（缺省 false ⇒ 不参与）。
@@ -4475,6 +4478,9 @@ const controller = new MainController({
     taskGroupInsertionPort: async (input): Promise<boolean> =>
       (await controllerHolder.current?.injectTaskIntoRunningMission(input)) ?? false,
     /** 清单第 ⑥ 项：目标门禁（缺省不参与；只观察/可选强制）。 */
+    ...(options.lessonDeliveryPorts === undefined
+      ? {}
+      : { lessonDeliveryPorts: options.lessonDeliveryPorts }),
     ...(options.goalDispatchGateResolver === undefined
       ? {
           /**

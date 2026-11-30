@@ -66,6 +66,7 @@ import type { WorkspaceBoundary } from "../tools/workspace-boundary.js";
 import type { BackupDeletionAuthorizationController, BackupVault } from "../tools/backup-vault.js";
 import type { AgentWorkArchiveStore } from "./work-archive-store.js";
 import { AssistScheduler } from "./assist-scheduler.js";
+import type { LessonDeliveryPorts } from "./lesson-delivery-ports.js";
 import { DevolveScheduler } from "./devolve-scheduler.js";
 import type { MissionManager } from "./mission-manager.js";
 import type { MissionLeaseStore } from "../infra/mission-lease-store.js";
@@ -203,6 +204,11 @@ export interface MissionPreparedObservation {
 }
 
 export interface MainControllerOptions {
+  /**
+   * LESSON-01-03（2026-11-30）：**三节点教训投递端口**（可选；缺省不投递 ⇒ 行为不变）。
+   * 由宿主按存档装配后注入（`createLessonDeliveryPorts`）。
+   */
+  lessonDeliveryPorts?: LessonDeliveryPorts;
   /**
    * WIRING-04 整链验收缝（2026-11-25，用户裁决方案 ③）：
    * **任务创建后、首次 provider 请求前**的钩子。
@@ -5422,6 +5428,13 @@ export class MainController {
           }),
       concurrency: this.options.concurrency,
       failureThreshold: this.options.failureThreshold,
+      ...(this.options.lessonDeliveryPorts === undefined
+        ? {}
+        : {
+            lessonDispatchPort: this.options.lessonDeliveryPorts.dispatch,
+            lessonReceivePort: this.options.lessonDeliveryPorts.receive,
+            lessonReviewPort: this.options.lessonDeliveryPorts.review,
+          }),
       maxLoopIterations: this.options.maxLoopIterations,
       feedbackTransport: this.options.feedbackTransport,
       feedbackTransportFactory: async () => this.options.feedbackTransport,
@@ -5756,6 +5769,13 @@ export class MainController {
           }),
       concurrency: this.options.concurrency,
       failureThreshold: this.options.failureThreshold,
+      ...(this.options.lessonDeliveryPorts === undefined
+        ? {}
+        : {
+            lessonDispatchPort: this.options.lessonDeliveryPorts.dispatch,
+            lessonReceivePort: this.options.lessonDeliveryPorts.receive,
+            lessonReviewPort: this.options.lessonDeliveryPorts.review,
+          }),
       maxLoopIterations: this.options.maxLoopIterations,
       feedbackTransportFactory: async () => this.options.feedbackTransport,
       workArchiveStore: this.options.workArchiveStore ?? null,

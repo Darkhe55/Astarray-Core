@@ -183,3 +183,13 @@ Agent 可提交心得，但模型/身份/回执等权威字段由本地补齐或
 > - 反例 5 条（先红后绿）：投递键与事件、关闭不投递、读盘失败不阻塞但可见、审查结局映射、空存档不报成功。
 > - **仍未做（如实）**：把该工厂接进 `createApplicationRuntime`/编排器选项（宿主目前仍需手动注入）；
 >   场景 A/B/C 端到端、UI 投递状态展示。
+
+> **2026-11-30（NEXT60 R14）：运行时级端口接线**
+>
+> - `MainControllerOptions.lessonDeliveryPorts` + `createApplicationRuntime` 同名选项：缺省不装配
+>   （行为不变），注入后由 assist/devolve 两个调度器在构造时接到 `lessonDispatchPort/``lessonReceivePort/`
+>   `lessonReviewPort`。
+> - 反例：`tests/core/integration/lesson01-runtime-ports-wiring.test.ts` ① 经 `handleUserMessage`
+>   走真实派发后 dispatch 被调用（入参含 missionId）；② 不注入时任务照常推进。
+> - **仍未做（如实）**：场景 A/B/C 端到端（存档 → 真实派发 → 观察回填）、UI 投递状态展示；
+>   receive/review 的调用断言留给端到端用例（本轮只证"注入生效"）。
