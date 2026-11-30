@@ -9452,3 +9452,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 首版写成 90s 被 `subprocess-test-timeout-budget` 守卫拦下（内部 deadline 必须小于 testTimeout），
 >   已改为 80s 并注明原因——这是守卫按设计工作。
 > - 全量：**1057 files / 6638 tests 全过**；test:scripts 74/74。
+
+> **NEXT60 R45：P10 总对账 v2**
+>
+> - 将 R31–R44 证据并入 [P10 总对账](docs/reports/P10_FINAL_RECONCILIATION_2026-11-30.md)：
+>   EXP 四段验收、P9 脚手架、抖动加固、COMM 回滚归入"待决策"；重算三类清单与风险。
+> - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
