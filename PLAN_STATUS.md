@@ -9414,3 +9414,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   生产上主 Agent 未必进登记表但会发状态，并集更贴合"已知地址"。
 > - 新增/保留反例：两表皆未知 ⇒ **不投递**（`feedback-entrypoint-refactor.test.ts` ⑨ 仍绿）。
 > - 教训：Windows 本地会跳过真实 fork 用例，**这类改动必须等 Linux CI 验证**，不能以本地绿为完成。
+
+> **NEXT60 R40 收口：COMM 地址接线回滚（Linux CI 证据）**
+>
+> - R37（仅登记表）与 R40（状态表 OR 登记表）两次接线均导致 **Linux CI 红**（真实 fork 用例向未登记收件人投递）。
+> - **接线已回滚**（入口保持既有行为）；probe 模块 + 单测保留；证据见
+>   [COMM01_DELIVERY_ADDRESS_EVIDENCE_2026-11-30](docs/reports/COMM01_DELIVERY_ADDRESS_EVIDENCE_2026-11-30.md) §R40。
+> - 结论：这是**语义变更**而非接线问题，需要产品决策后才能改。
+> - 全量本地绿（1056 files / 6634 tests）；test:scripts 71/71；隐私/解耦 ok。

@@ -11,7 +11,6 @@ import type { AgentStatus, FeedbackMessage, TransportHealth } from "../core/type
 import { feedbackMessageSchema } from "../core/schemas.js";
 import { deliverThenRecordReceipt } from "./delivery-receipt.js";
 import { DeliveryWorker } from "./delivery-worker.js";
-import { createDeliveryAddressProbe } from "./delivery-address-probe.js";
 import { createInProjectReplyRoutingGuard } from "../orchestration/in-project-reply-routing-guard.js";
 import { CommDeliveredMessageStore } from "../orchestration/comm-delivered-message-store.js";
 import { TaskStore } from "../infra/task-store.js";
@@ -368,34 +367,15 @@ export function runFeedbackProcessEntry(
           readonly journal: MailboxJournal;
           readonly deliverToAgent: (journaledMessage: JournaledMessage) => Promise<void>;
           readonly getRecipientStatus: (recipientId: string) => AgentStatus;
-        }) => {
-          /**
-           * COMM-01-02（2026-11-30，NEXT60 R37）：**接上地址探测**（登记表口径）。
-           *
-           * 只有**已登记且未回收**的个体是已知地址；读不到登记表 ⇒ fail-closed（不投递）。
-           * 未挂钩子前的旧行为（未知地址当作"忙碌"无限重试）不再出现。
-           */
-          const addressProbe =
-            baseDirectory === null ? undefined : createDeliveryAddressProbe({ baseDirectory });
-          return new DeliveryWorker(
+        }) =>
+          new DeliveryWorker(
             {
               journal: workerInput.journal,
               deliverToAgent: workerInput.deliverToAgent,
               getRecipientStatus: workerInput.getRecipientStatus,
-              /**
-               * COMM-01-02（R40 修正）：**状态表 OR 登记表**。
-               *
-               * R37 只用登记表 ⇒ Linux 集成用例（真实 fork，靠 `setAgentStatus` 注册收件人）全部失败。
-               * 生产上主 Agent 未必写入登记表、但会发状态；两者取并集更贴合"已知地址"语义。
-               */
-              isRecipientAddressKnown: async (message: { recipientId: string }) => {
-                if (statuses.has(message.recipientId)) return true;
-                return addressProbe === undefined ? false : await addressProbe(message.recipientId);
-              },
             },
             DEFAULT_MAX_DELIVERY_BACKOFF_SECONDS,
-          );
-        });
+          ));
       deliveryWorker = createDeliveryWorker({
         journal: createdJournal,
         deliverToAgent,
