@@ -1,0 +1,59 @@
+# NEXT60 收敛总对账（2026-11-30，Halfway+ 版本，R1–R35）
+
+> 本文件是**中途总对账**（后续轮次继续补充），用于回答三个问题：
+> 哪些接线缺口真的关掉了？哪些还需要决策/外部证据？哪些是本周期**新发现**的真实缺陷？
+
+## 1. 已关闭（有代码 + 反例 + CI 证据）
+
+| 轮次 | 交付 | 证据 |
+|---|---|---|
+| R2 | SMART-01 指令窗口 CLI 视图（三分钟期限/超期标记） | `smart01-instruction-tui-state.test.ts` |
+| R4 | ALIGN-04 回访触发判定（6 类 skip） | `context-recall-trigger.test.ts` |
+| R7 | EXEC 启动链路 e2e（假 Provider → 真实控制器 → 回执 → done） | `harness-provider-scenarios.test.ts` ⑩ |
+| R9 | COORD-05 通道缺失 **fail-closed** + 呈交/写回回执落盘 | `coord05-escalation-workflow.test.ts` ⑧⑨、`coord05-escalation-sdk-entry.test.ts` ② |
+| R11–R15 | LESSON 投递链路：存档→装配→端口→运行时→A/B/C e2e | 5 个测试文件，提交 `161ee7c4`…`f70666b1` |
+| R16 | COORD-05 **advanceStep 生产接线**（mission 未运行 ⇒ 延后） | `coord05-decision-step-advance.test.ts` |
+| R17 | OBS 保留策略 × 停采联动 | `obs01-retention-stop-e2e.test.ts` |
+| R20–R21 | OBS 停采状态判定 + `obs perf` 呈现 | `obs01-collection-status.test.ts`、`obs01-collection-status-display.test.ts` |
+| R18/R22/R23 | P2 跨项目 facet 迁移（-21.7% 行数）+ 表面守卫 + 单向解耦规则 | facet 文件、`public-sdk-surface-guard.test.ts`、解耦规则 |
+| R24–R25 | FOLDER-01-03 SDK 入口 + CLI/SDK 一致性 | `client01-folder-grant-sdk-entry.test.ts`、`client01-folder-entry-consistency.test.ts` |
+| R26 | RELOCATE 控制面重定位公开入口 | `relocate01-sdk-entry.test.ts` |
+| R27 | EXEC **工具面 readOutput 参数互斥缺陷修复** | `exec01-execution-contract.test.ts` + 场景 ⑪ |
+| R29 | COMM 投递地址探测（fail-closed） | `comm01-delivery-address-probe.test.ts` |
+| R31/R33/R34 | P10 快照工具 + 一致性复核 + 6 张卡状态更正 | `report-task-card-status.mjs`、`P10_RECONCILIATION_2026-11-30.md` |
+| R32 | P9 Linux 矩阵命令单一来源（规格纠错 62→71） | `linux-matrix-commands.test.mjs` |
+| R35 | ALIGN-04 自动回访**注入计划**（纯模块，6 条反例） | `context-recall-auto-injection.test.ts` |
+
+## 2. 本周期新发现并修复的**真实缺陷**（4 个）
+
+| # | 缺陷 | 后果 | 修复 |
+|---|---|---|---|
+| 1 | COORD-05 未装配端口时仍返回 `submitted-to-user`/`resolved` | 静默成功 | R9 fail-closed + 回执落盘 |
+| 2 | 授权存储 `loadFromDisk` 在读盘前置 `isLoaded` | 并发首读空表 ⇒ 交叉借阅偶发"授权不存在"、GUI 回执恒空 | R18 共享 load promise |
+| 3 | 并发导入各建 store 实例 ⇒ 覆盖写丢副本回执 | 回执丢失 | R22 写路径单例 |
+| 4 | 工具面 `readOutput` 两套参数契约互斥 ⇒ **任何写法都失败** | 模型永远读不到执行输出 | R27 独立工具面 parser |
+
+## 3. 待决策 / 待外部（未关闭，且**未填绿**）
+
+| 项 | 状态 | 需要什么 |
+|---|---|---|
+| W3 运行时接线 | 判定 + 注入计划已就绪，**未接热路径** | 产品决策：触发时机 + 预算上界 |
+| COMM 地址探测接线 | 探测模块就绪；两次接线尝试因测试夹具与口径问题回滚 | 决策"已知地址"口径与主 Agent 是否登记 |
+| P9 Linux 矩阵（Node 20/22） | 命令清单单一来源就绪 | **另一台 Linux 机器实际取证** |
+| macOS 矩阵格 | 未开始 | 平台资源 |
+| REMOTE-01 | 平台阻塞（排除项） | — |
+| UI 侧项（TUI 面板/GUI 展示/人工验收） | 属 UI 仓 | 另一仓库 |
+
+## 4. 质量与风险
+
+- **门禁**：每轮 typecheck/lint 0、test:scripts 71/71、隐私/解耦零违规；全量 1055 files / 6630 tests（CI run 24–45 全 success）。
+- **不稳定用例（如实）**：`history01-run-history-e2e` ① 在两次全量并行运行中失败、单跑/复跑通过（R18、R26）；
+  **未改断言**。
+- **网络**：GitHub git 端点间歇不可达（多次 push 重试），已按"本地门禁 + 恢复后补推"处理，从未跳过 CI 验证。
+
+## 5. 建议的剩余工作（按价值排序）
+
+1. COMM 接线（需决策口径；改造入口测试夹具）——预计 2–3 轮；
+2. W3 接线（需决策触发时机/预算；缺省关闭可控）——预计 1–2 轮；
+3. P9 外部取证回传后的核对与报告；
+4. 收尾：本文件更新为 R60 终版 + 关闭清单。

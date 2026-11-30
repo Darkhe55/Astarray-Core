@@ -9366,3 +9366,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 反例 6 条：默认关 / 无可用胶囊 / 预算 0 拒绝 / 次数耗尽 / 正常子集 / 预算恰好用满的边界。
 > - `evaluateContextRecallTrigger` 与 `planAutoRecallInjection` 已从 public-sdk 导出。
 > - 门禁：typecheck/lint 0；**1055 files / 6630 tests 全过**；test:scripts 71/71；隐私/解耦规则 ok。
+
+> **NEXT60 R36：P10 中途总对账**
+>
+> - 产出 [P10_FINAL_RECONCILIATION_2026-11-30](docs/reports/P10_FINAL_RECONCILIATION_2026-11-30.md)：
+>   16 项已关闭交付（含证据）、**4 个真实缺陷**（含后果与修复）、6 项待决策/待外部、质量与风险记录。
+> - 后续轮次持续更新该文件，R60 出终版。
+> - 门禁：typecheck/lint 0；test:scripts 71/71；隐私/解耦规则 ok；全量由 CI 覆盖。
