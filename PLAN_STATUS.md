@@ -9444,3 +9444,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   `scripts/scaffold-linux-evidence.mjs`（生成空白证据报告，含 §0–§4）。
 > - 模板与命令清单同源（`linux-matrix-commands.mjs`），期望 `test:scripts` 数字不再各处漂移。
 > - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
+
+> **NEXT60 R44：测试抖动加固（history e2e 与并行静默）**
+>
+> - `history01-run-history-e2e` 等待窗口按负载放宽：任务终态 60s→**80s**（须小于 testTimeout 90s，架构守卫要求）、
+>   历史文件 5s→8s、内容 10s→15s；**断言未改**。
+> - 首版写成 90s 被 `subprocess-test-timeout-budget` 守卫拦下（内部 deadline 必须小于 testTimeout），
+>   已改为 80s 并注明原因——这是守卫按设计工作。
+> - 全量：**1057 files / 6638 tests 全过**；test:scripts 74/74。

@@ -150,7 +150,13 @@ describe("HISTORY-01-02 端到端：真实任务产生运行历史", () => {
     });
 
     let result = await application.queryTask({ sessionId: "session-1", taskIdentifier: "T-001" });
-    const deadline = Date.now() + 60_000;
+    /**
+     * NEXT60 R44：**负载容差**（断言未改）。
+     *
+     * 本用例在多轮全量并行中两次失败、单跑/复跑均通过 ⇒ 属于等待窗口不足，
+     * 把任务终态等待放宽到 80s（**必须小于** 测试总超时 90s，架构守卫要求真卡住报 timeout）。
+     */
+    const deadline = Date.now() + 80_000;
     while (
       !["done", "failed", "blocked", "cancelled"].includes(result.status) &&
       Date.now() < deadline
@@ -163,7 +169,8 @@ describe("HISTORY-01-02 端到端：真实任务产生运行历史", () => {
     // 关键断言：历史文件真的存在（落盘是异步的：轮询最多 5s，避免负载下假失败）
     const runHistoryDirectory = path.join(stateDirectory, "run-history");
     let historyFiles = await fs.readdir(runHistoryDirectory).catch(() => [] as string[]);
-    const historyDeadline = Date.now() + 5_000;
+    /** NEXT60 R44：落盘轮询窗口 5s → 8s（负载容差，断言未改）。 */
+    const historyDeadline = Date.now() + 8_000;
     while (historyFiles.length === 0 && Date.now() < historyDeadline) {
       await new Promise((resolve) => setTimeout(resolve, 50));
       historyFiles = await fs.readdir(runHistoryDirectory).catch(() => [] as string[]);
@@ -176,7 +183,7 @@ describe("HISTORY-01-02 端到端：真实任务产生运行历史", () => {
      * 这里改为轮询到内容包含该事件（或超时）再断言；断言本身不变。
      */
     let historyContent = "";
-    const contentDeadline = Date.now() + 10_000;
+    const contentDeadline = Date.now() + 15_000;
     while (Date.now() < contentDeadline) {
       historyContent = await fs
         .readFile(path.join(runHistoryDirectory, historyFiles[0] as string), "utf8")
