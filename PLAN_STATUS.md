@@ -9522,3 +9522,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - OBS-01 卡补 **CI Node20/22 双格**平台证据 + Linux 覆盖率缺口指向；
 > - LESSON-01 卡补投递链路在两格 CI 均通过。
 > - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
+
+> **NEXT60 R55：全量门禁复跑（数字固化）**
+>
+> - 本地：typecheck 0 / lint 0 / **1055 files + 6632 tests 全过**（2 files/6 tests skipped）/ test:scripts **74** /
+>   隐私 ok / 解耦零违规。
+> - 数字与口径写入 [P10 对账 v5](docs/reports/P10_FINAL_RECONCILIATION_2026-11-30.md)（含"4 个 exec helper 文件需真实沙箱"的说明）。
+> - CI：同一命令在 Node20/Node22 双格执行（run 77 全绿）。

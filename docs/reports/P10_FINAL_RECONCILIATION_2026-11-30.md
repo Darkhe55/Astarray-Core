@@ -130,3 +130,22 @@
 ### CI 拓扑（当前）
 
 `.github/workflows/ci-linux.yml`：`gates (Node 20)`、`gates (Node 22)`、`coverage (Node 22, informational)` 三个作业。
+
+## v5 更新（R55）：全量门禁复跑与数字固化
+
+本地六项门禁（Windows，2026-12-01）：
+
+| 门禁 | 命令 | 结果 |
+|---|---|---|
+| typecheck | `npm run typecheck` | 0 错误 |
+| lint | `npm run lint` | 0 问题 |
+| 全量测试 | `vitest run`（排除 4 个环境受限 exec helper 文件） | **1055 files passed / 2 skipped（1057）**，**6632 tests passed / 6 skipped（6638）** |
+| 脚本测试 | `npm run test:scripts` | **74 pass / 0 fail** |
+| 隐私 | `check-public-privacy.mjs` | `privacy-ok`（工作树与历史） |
+| 解耦 | `check-decoupling-imports.mjs` | 零违规 |
+
+对照历史：R42 时 1057 files / 6638 tests（含 4 个环境受限文件在全量中计为 fail? 否——数字变化来自 EXP 验收 +5 文件/用例与 4 个 helper 文件的排除口径）。
+CI 侧：同一套命令在 `gates (Node 20)` 与 `gates (Node 22)` 双格执行（run 77 全绿）。
+
+**注意（口径）**：本地排除的 4 个 `exec01-02-*` 文件需要真实沙箱 helper（Windows AppContainer / Linux bwrap）；
+它们在 CI Linux 上由 runner 安装 bwrap 后执行、在 Windows 本地因缺 helper 被既有条件跳过/排除。
