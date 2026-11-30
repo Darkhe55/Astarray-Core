@@ -9351,3 +9351,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   2 张卡状态词不在规范桶（EXEC/COMM）；missing 的 20 个文件多为计划/索引/规格，不需要状态行。
 > - 只提建议、**未擅自改卡历史行**。
 > - 门禁：typecheck/lint 0；test:scripts 71/71；隐私/解耦规则 ok；全量由 CI 覆盖。
+
+> **NEXT60 R34：P10 状态更正落地（6 张卡）**
+>
+> - 按 R33 认定，为 RELOCATE/CLIENT/LESSON/OBS/EXEC/COMM 六张卡追加**带日期的更正段**（不改历史行），
+>   每段都引用可核对文件与提交 SHA；PROJECT/HISTORY 已在 R8/R10 更正过，不重复。
+> - 更正只解决"卡面落后"，**不改变任何产品行为**；EXEC/COMM 的状态词规范化仍待维护者定夺。
+> - 门禁：typecheck/lint 0；test:scripts 71/71；隐私/解耦规则 ok；全量由 CI 覆盖。

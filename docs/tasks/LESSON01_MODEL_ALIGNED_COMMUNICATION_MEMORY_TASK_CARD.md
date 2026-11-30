@@ -202,3 +202,17 @@ Agent 可提交心得，但模型/身份/回执等权威字段由本地补齐或
 >   - **C**：模型快照切换 ⇒ `excludedByModelMismatch` + `empty-selection`（不串给新模型）。
 > - 至此 05-02/03/04 之外的**投递链路**（存档/选择/计划/端口/运行时/端到端）已全部接通。
 > - **仍未做（如实）**：UI 投递状态展示（UI 仓）、05-01 动态进度写入、05-06 请求体统计采集端。
+
+> **2026-11-30（NEXT60 R34 状态更正）**
+>
+> 卡内"03 未做：真实存档解析与投递内容装配、场景 A/B/C 端到端"**已由 R11–R15 完成**：
+> - R11 `lesson-record-store.ts`（存档层，`161ee7c4`）；
+> - R12 `lesson-delivery-assembly.ts`（装配，`ce185eac`）；
+> - R13 `lesson-delivery-ports.ts`（端口工厂，`4d3edd47`）；
+> - R14 运行时/调度器注入（`cbc59c7d`）；
+> - R15 场景 A/B/C 端到端（`f70666b1`）。
+>
+> 证据：`tests/core/unit/lesson-record-store.test.ts`、`lesson-delivery-assembly.test.ts`、
+> `lesson-delivery-ports.test.ts`、`tests/core/integration/lesson01-runtime-ports-wiring.test.ts`、
+> `lesson01-e2e-scenarios.test.ts`。
+> **仍未做**：UI 投递状态展示（UI 仓）、05-01 动态进度写入、05-06 请求体统计采集端。

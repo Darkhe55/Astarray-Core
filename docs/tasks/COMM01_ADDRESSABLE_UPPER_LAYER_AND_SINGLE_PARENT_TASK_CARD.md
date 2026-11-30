@@ -872,3 +872,12 @@ CLI 侧已接通两条命令（`packages/tui/src/cli/inbox-command.ts`）：
 >   这说明该测试族需要"先登记收件人"，属于**测试夹具改造**而非实现缺陷；本轮时间不足以完成改造，
 >   为不破坏门禁**整体回滚接线**，只保留可独立验证的探测模块。
 > - **仍未做（如实）**：把探测接入生产投递路径（需同批改造入口测试夹具）；跨项目授权通道等其余项不变。
+
+> **2026-11-30（NEXT60 R34 状态更正）**
+>
+> 投递地址完整性：**探测实现已交付，接线未落地（待决策）**。
+> - R29：`feedback-process/delivery-address-probe.ts`（登记表口径、fail-closed，提交 `ad009ecb`）；
+>   反例 `tests/core/unit/comm01-delivery-address-probe.test.ts`。
+> - R30：接线两次尝试分别导致 9 / 8 个入口测试失败并回滚；证据与决策请求见
+>   [COMM01_DELIVERY_ADDRESS_EVIDENCE_2026-11-30](../reports/COMM01_DELIVERY_ADDRESS_EVIDENCE_2026-11-30.md)。
+> **待决策**："已知地址"口径（登记表 vs 状态表）与主 Agent 是否登记。**未改产品行为**。

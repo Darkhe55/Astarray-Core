@@ -162,3 +162,12 @@
 > - 4 条反例（先红后绿）：关闭/预算耗尽/文本行/未提供开关不输出；
 > - `resolveObsCollectionStatus` 已在 public-sdk 导出。
 > - **仍未做（如实）**：GUI 侧展示（UI 仓）、`obs perf` 之外入口的消费。
+
+> **2026-11-30（NEXT60 R34 状态更正）**
+>
+> 卡内"仍未做：预算耗尽后的停采状态呈现（CLI/GUI）"部分已过期：
+> - R17：保留策略 × 停采联动实测（`tests/core/integration/obs01-retention-stop-e2e.test.ts`）；
+> - R20：判定层 `observability-collection-status.ts`（6 类状态，`tests/core/unit/obs01-collection-status.test.ts`）；
+> - R21：`obs perf` 输出 `collectionStatus` + 文本一行（`tests/tui/unit/obs01-collection-status-display.test.ts`）。
+>
+> **仍未做**：GUI 侧展示（UI 仓）；OBS 默认开启按用户决定保持关闭。

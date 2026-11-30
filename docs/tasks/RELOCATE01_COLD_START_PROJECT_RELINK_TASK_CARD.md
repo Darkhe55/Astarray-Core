@@ -106,3 +106,10 @@ GUI/TUI 人工检查确认卡是否简短、准确，是否区分只看历史/�
 > - 反例 3 条（先红后绿）：用户确认 ⇒ 落库新根且 revision+1、旧根保留；未确认 ⇒ 拒绝且旧登记不变；
 >   新根不可达 ⇒ `new-root-not-accessible`。
 > - **仍未做（如实）**：TUI/GUI 入口与人工体验、跨平台证据；整卡仍 `implemented-unverified`。
+
+> **2026-11-30（NEXT60 R34 状态更正）**
+>
+> 卡头"GUI 共用服务待接"已过期：**控制面重定位的公开入口已交付**（R26，提交 `32d47727`）。
+> 证据：门面 `relocateProjectRegistration`（委托既有服务，含备份/原子写/旧根保留）；
+> 反例 `tests/core/integration/relocate01-sdk-entry.test.ts`（确认生效 / 未确认拒绝 / 新根不可达拒绝）。
+> **仍未做**：TUI/GUI 入口、人工体验、跨平台证据 ⇒ 整卡维持 `implemented-unverified`。

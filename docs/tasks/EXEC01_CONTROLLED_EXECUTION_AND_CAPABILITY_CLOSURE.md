@@ -846,3 +846,12 @@ D5 裁决："模型可见执行输出采用 block，完整扫描得到 clean 后
 >   `execution-not-authorized` 证明**所有权边界有效**；同主体的有界输出读取与扫描策略由
 >   `exec01-04-sdk-execution-surface.test.ts` 单独覆盖。**仍未做**：在 worker 工具循环内自适应
 >   发起 `readOutput`（需要可回调的假服务端，下一轮再评估）。
+
+> **2026-11-30（NEXT60 R34 状态更正）**
+>
+> **修复的真实缺陷**：工具面 `readOutput` 此前**无论怎么传参都失败**——工具分支用控制面参数集校验，
+> 又读取工具面 `stream`/`fromCursorBytes`（两套契约互斥）。
+> - 修复：`execution-contract.parseProcessExecutionReadOutputToolRequest` + `builtins.ts` 改用它（R27，提交 `66685261`）；
+> - 证据：`tests/core/integration/exec01-execution-contract.test.ts`（参数契约 3 条）、
+>   `harness-provider-scenarios.test.ts` ⑪（启动 → 回执 → 自适应 readOutput → 真实输出回填 → done）。
+> **仍未做**：跨平台证据（Linux 矩阵由外部机器取证）。
