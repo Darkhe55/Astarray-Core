@@ -9327,3 +9327,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 产出 [COMM01_DELIVERY_ADDRESS_EVIDENCE_2026-11-30](docs/reports/COMM01_DELIVERY_ADDRESS_EVIDENCE_2026-11-30.md)：
 >   记录"已知地址"口径不明、主 Agent 是否登记等**需产品决策**的问题。
 > - 门禁：typecheck/lint 0；test:scripts 64/64；隐私/解耦规则 ok；全量由 CI 覆盖。
+
+> **NEXT60 R31：任务卡状态快照（P10 第一片）**
+>
+> - 新增 `scripts/lib/task-card-status.mjs`（纯解析 + 4 条反例）与 `scripts/report-task-card-status.mjs`（只读扫描生成快照）。
+> - 产出 [TASK_CARD_STATUS_SNAPSHOT_2026-11-30](docs/reports/TASK_CARD_STATUS_SNAPSHOT_2026-11-30.md)：
+>   64 个文件、done 2 / implemented-unverified 14 / in_progress 9 / superseded 2 / other 17 / missing 20
+>   （missing 多为计划/索引类文档，非任务卡）。
+> - 门禁：typecheck/lint 0；test:scripts 68/68；隐私/解耦规则 ok；全量由 CI 覆盖。
