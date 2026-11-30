@@ -193,3 +193,50 @@ describe("COORD-05 控制面编排", () => {
     expect(await store.list()).toHaveLength(0);
   });
 });
+
+describe("COORD-05 通道缺失时必须失败（不得静默成功）", () => {
+  /** 只装配"打开"所需端口，故意不提供呈交/写回通道。 */
+  function makeWorkflowWithoutChannels(): EscalationWorkflow {
+    return new EscalationWorkflow({
+      store,
+      resolveCreatorOf: async (agentInstanceId) => creators[agentInstanceId] ?? null,
+      isAgentKnown: async (agentInstanceId) => agentInstanceId in creators,
+    });
+  }
+
+  it("⑧ needs-user 但未装配呈交通道 ⇒ refused(user-channel-unavailable)，不报 submitted-to-user", async () => {
+    const workflow = makeWorkflowWithoutChannels();
+    const opened = await workflow.open(openInput());
+    expect(opened.kind).toBe("opened");
+    const outcome = await workflow.handle({
+      requestIdentifier: "escalation-1",
+      expectedVersion: 1,
+      handlerAgentInstanceId: "s1",
+      disposition: "needs-user",
+      reason: "需要用户拍板",
+      referencedDocumentIdentifiers: [],
+      handledAtIso: "2026-11-22T00:01:00.000Z",
+    });
+    expect(outcome).toMatchObject({ kind: "refused", code: "user-channel-unavailable" });
+    /** 处置仍被持久化（不丢记录），但**不谎称已呈交**。 */
+    const persisted = await store.get("escalation-1");
+    expect(persisted?.state).toBe("needs-user");
+  });
+
+  it("⑨ resolved 但未装配写回通道 ⇒ refused(write-back-unavailable)，不报 resolved", async () => {
+    const workflow = makeWorkflowWithoutChannels();
+    await workflow.open(openInput());
+    const outcome = await workflow.handle({
+      requestIdentifier: "escalation-1",
+      expectedVersion: 1,
+      handlerAgentInstanceId: "s1",
+      disposition: "resolved",
+      reason: "本层拍板",
+      referencedDocumentIdentifiers: [],
+      handledAtIso: "2026-11-22T00:01:00.000Z",
+    });
+    expect(outcome).toMatchObject({ kind: "refused", code: "write-back-unavailable" });
+    const persisted = await store.get("escalation-1");
+    expect(persisted?.state).toBe("resolved-by-agent");
+  });
+});

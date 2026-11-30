@@ -215,15 +215,36 @@ export class EscalationWorkflow {
       };
     }
     if (persisted.state === "needs-user") {
-      if (this.deps.onSubmitToUser !== undefined) {
-        await this.deps.onSubmitToUser(persisted);
+      /**
+       * COORD-05-04（2026-11-30）：**通道缺失必须失败**。
+       *
+       * 此前未装配 `onSubmitToUser` 时仍返回 `submitted-to-user` —— 记录进了 needs-user，
+       * 却没有任何"呈交给用户"的动作，属于**静默成功**。现在拒绝并如实说明（处置仍已持久化）。
+       */
+      if (this.deps.onSubmitToUser === undefined) {
+        return {
+          kind: "refused",
+          code: "user-channel-unavailable",
+          reason:
+            "请求已进入 needs-user，但未装配用户呈交通道：拒绝声称已呈交（处置记录已持久化）。",
+        };
       }
+      await this.deps.onSubmitToUser(persisted);
       return { kind: "submitted-to-user", record: persisted };
     }
     if (persisted.state === "resolved-by-agent") {
-      if (this.deps.onResolved !== undefined) {
-        await this.deps.onResolved(persisted);
+      /**
+       * COORD-05-05（2026-11-30）：**写回通道缺失必须失败**（同上，不再静默成功）。
+       */
+      if (this.deps.onResolved === undefined) {
+        return {
+          kind: "refused",
+          code: "write-back-unavailable",
+          reason:
+            "本层已结案，但未装配决定写回通道：拒绝声称已写回（处置记录已持久化）。",
+        };
       }
+      await this.deps.onResolved(persisted);
       return { kind: "resolved", record: persisted };
     }
     return { kind: "updated", record: persisted };

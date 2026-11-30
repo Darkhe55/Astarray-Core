@@ -9170,3 +9170,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   14 条自动可证条目逐条对应测试文件；3 条待人工验收项明确挂起（不填绿）。
 > - PROJECT-01 卡追加复核段：**接线缺口已消除**，卡头过期表述以新段为准；整卡仍为 `implemented-unverified`。
 > - 门禁：typecheck/lint 0；test:scripts 62/62；隐私/解耦规则 ok；全量由 CI 覆盖。
+
+> **NEXT60 R9：COORD-05 通道缺失静默成功修复（2026-11-30）**
+>
+> - `EscalationWorkflow` 在缺呈交/写回端口时改为 `refused`（`user-channel-unavailable` / `write-back-unavailable`），
+>   不再把"没有通道"报成"已处理"。
+> - 门面新增 `escalation-user-channel-store.ts`：呈交/写回元数据回执落盘；新增 3 条反例。
+> - 如实边界：真实用户界面通道与任务链/步骤恢复写回仍未接线。
+> - 门禁：typecheck/lint 0；**1039 files / 6566 tests 全过**；test:scripts 62/62；隐私/解耦规则 ok。

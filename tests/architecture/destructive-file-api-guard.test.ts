@@ -56,7 +56,16 @@ const ALLOWED_MODULES: Record<string, { tokens: AllowedTokens; reason: string }>
   "core/src/orchestration/continuation-controller.ts": {
     tokens: ["writeFile"],
     reason: "续接领取的元数据写入（状态目录，不含正文/凭据）",
-  },  "core/src/orchestration/continuation-receipt-store.ts": {
+  },  /**
+   * COORD-05-04/05（2026-11-30）：请示的用户呈交/决定写回回执。
+   * 理由：只写状态目录下的**元数据**（请求 ID/状态/版本/问题摘要/时间），不含凭据与文档正文；
+   * 同一请求重复写入覆盖同一文件（幂等），不产生重复条目。
+   */
+  "core/src/orchestration/escalation-user-channel-store.ts": {
+    tokens: ["writeFile"],
+    reason: "请示呈交/写回回执的元数据写入（状态目录，不含正文/凭据，按请求幂等覆盖）",
+  },
+  "core/src/orchestration/continuation-receipt-store.ts": {
     tokens: ["writeFile"],
     reason: "恢复意图回执的元数据写入（状态目录，不含正文/凭据）",
   },  "core/src/bridge/mcp-egress-authorization-store.ts": {

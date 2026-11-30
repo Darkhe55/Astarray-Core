@@ -117,3 +117,88 @@ describe("COORD-05：门面请示入口", () => {
     }
   });
 });
+
+describe("COORD-05：呈交通道落盘（2026-11-30）", () => {
+  it("② needs-user ⇒ submitted-to-user 且落盘呈交回执；写回结案 ⇒ 落盘写回回执", async () => {
+    const application = await AstarrayApplicationFacade.create({
+      stateDirectory,
+      mode: "assist",
+      runtime: "mock",
+      useFeedbackProcess: false,
+      statusPollIntervalMilliseconds: 10,
+    });
+    try {
+      application.createSession({ sessionId: "session-1", mode: "assist" });
+      const registry = new AgentCreationRegistry({ stateDirectory });
+      await registry.registerCreatedAgent({ agentInstanceId: "m1", createdByAgentInstanceId: null });
+      await registry.registerCreatedAgent({ agentInstanceId: "s1", createdByAgentInstanceId: "m1" });
+      await registry.registerCreatedAgent({ agentInstanceId: "w1", createdByAgentInstanceId: "s1" });
+
+      const opened = await application.openEscalation({
+        requestIdentifier: "escalation-submit-1",
+        senderAgentInstanceIdentifier: "w1",
+        projectIdentifier: "p1",
+        missionIdentifier: "m-1",
+        taskIdentifier: "T-1",
+        affectedStepIdentifiers: ["step-export"],
+        questionSummary: "需要用户决定导出方式",
+        documentReferences: [],
+      });
+      if (opened.kind !== "opened") throw new Error("打开失败");
+
+      const submitted = await application.handleEscalation({
+        requestIdentifier: "escalation-submit-1",
+        expectedVersion: opened.record.version,
+        handlerAgentInstanceId: "s1",
+        disposition: "needs-user",
+        reason: "超出本层权限",
+        referencedDocumentIdentifiers: [],
+      });
+      expect(submitted.kind).toBe("submitted-to-user");
+
+      const submissionFile = path.join(
+        stateDirectory,
+        "escalation",
+        "user-submissions",
+        "escalation-submit-1.json",
+      );
+      const submissionRaw = await fs.readFile(submissionFile, "utf8");
+      expect(JSON.parse(submissionRaw)).toMatchObject({
+        requestIdentifier: "escalation-submit-1",
+        state: "needs-user",
+      });
+
+      /** 另一条请求走结案 ⇒ 写回回执落盘（真实任务链写回仍属下一片）。 */
+      const openedSecond = await application.openEscalation({
+        requestIdentifier: "escalation-resolve-1",
+        senderAgentInstanceIdentifier: "w1",
+        projectIdentifier: "p1",
+        missionIdentifier: "m-1",
+        taskIdentifier: "T-1",
+        affectedStepIdentifiers: ["step-export"],
+        questionSummary: "本层能否直接拍板",
+        documentReferences: [],
+      });
+      if (openedSecond.kind !== "opened") throw new Error("第二次打开失败");
+      const resolved = await application.handleEscalation({
+        requestIdentifier: "escalation-resolve-1",
+        expectedVersion: openedSecond.record.version,
+        handlerAgentInstanceId: "s1",
+        disposition: "resolved",
+        reason: "本层有材料",
+        referencedDocumentIdentifiers: [],
+      });
+      expect(resolved.kind).toBe("resolved");
+      const writeBackRaw = await fs.readFile(
+        path.join(stateDirectory, "escalation", "decision-writebacks", "escalation-resolve-1.json"),
+        "utf8",
+      );
+      expect(JSON.parse(writeBackRaw)).toMatchObject({
+        requestIdentifier: "escalation-resolve-1",
+        state: "resolved-by-agent",
+      });
+    } finally {
+      await application.shutdown().catch(() => undefined);
+    }
+  }, 60_000);
+});

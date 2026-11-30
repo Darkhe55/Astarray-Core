@@ -289,3 +289,15 @@ controller 只登记活动 mission。变异承重：移除钩子调用 ⇒ ① �
 - 反例 4 条（读取失败保持、首次未激活锁定用户、投递失败锁定秘书且不切用户、锁定后重试成功）；
   既有"重启换通道"用例按 D1 更正为"不换通道"。
 - 门禁：896 files / 5729 tests 全绿。
+
+> **2026-11-30（NEXT60 R9）：通道缺失改为 fail-closed + 呈交/写回落盘**
+>
+> - **真实缺陷（已修）**：`EscalationWorkflow.handle` 在未装配 `onSubmitToUser` / `onResolved` 时
+>   **静默返回 `submitted-to-user` / `resolved`** —— 处置记录写入了，但"呈交/写回"什么也没发生。
+>   现在分别拒绝为 `user-channel-unavailable` / `write-back-unavailable`（处置仍持久化，不丢记录）。
+> - **门面接线**：新增 `escalation-user-channel-store.ts`，门面把呈交与写回落到状态目录下的
+>   **元数据回执**（请求 ID/状态/版本/问题摘要/时间；不含凭据与正文；按请求幂等覆盖）。
+> - 反例：`coord05-escalation-workflow.test.ts` ⑧⑨（无通道 ⇒ refused）+ `coord05-escalation-sdk-entry.test.ts` ②
+>   （门面呈交/写回确实落盘）。
+> - **仍未做（如实）**：真实用户界面通道、**任务链/步骤恢复的写回**（当前只有回执落盘）、05-01/05-06 剩余。
+>   COORD-05 整卡仍为 `implemented-unverified`。

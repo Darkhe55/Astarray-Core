@@ -26,6 +26,10 @@ import {
   type EscalationOpenOutcome,
 } from "./orchestration/escalation-workflow.js";
 import type { EscalationRecord } from "./orchestration/escalation-contract.js";
+import {
+  writeEscalationDecisionWriteBack,
+  writeEscalationUserSubmission,
+} from "./orchestration/escalation-user-channel-store.js";
 import { CollaborationOutboxTransport } from "./orchestration/collaboration-outbox-transport.js";
 import {
   sendCollaborationRequest,
@@ -6150,6 +6154,25 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         const record = await registry.getRecord(agentInstanceId);
         return record !== null && record.recycledAtIso === null;
       },
+      /**
+       * COORD-05-04（2026-11-30）：**用户呈交落盘**。
+       *
+       * 此前门面没有该端口 ⇒ 到达用户通道时"声称已呈交但什么也没发生"。
+       * 现在至少产生**持久化呈交回执**（可复查、幂等覆盖同一请求），并返回回执标识；
+       * 真实用户界面通道仍属宿主职责（GUI 侧消费该回执），不在此冒充。
+       */
+      onSubmitToUser: async (record) =>
+        await writeEscalationUserSubmission({
+          stateDirectory,
+          record,
+          submittedAtIso: new Date().toISOString(),
+        }),
+      onResolved: async (record) =>
+        await writeEscalationDecisionWriteBack({
+          stateDirectory,
+          record,
+          resolvedAtIso: new Date().toISOString(),
+        }),
     });
   }
 
