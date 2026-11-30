@@ -9543,3 +9543,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   11 项"可对外说可用"（均带证据）、6 项"必须说未就绪"（W3 消费、COMM 语义、UI、macOS、REMOTE-01、覆盖率）、
 >   对外表述建议与 3 件发布前人工确认事项。
 > - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
+
+> **NEXT60 R58：快照复核 + CI 抖动登记**
+>
+> - 卡状态快照重跑：**64 卡、六个状态桶与 R31 完全一致**（只追加更正段、未改卡头，故无变化）。
+> - 抖动登记：CI run 80 失败、run 81 同树全绿（并行套件抖动，未改断言）。
+> - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。

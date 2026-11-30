@@ -65,3 +65,13 @@
 2. A1（回访触发，影响 token 成本）；
 3. C1（覆盖率，纯质量）；
 4. B2/B3（平台与 UI，需资源）。
+
+## R58 更新（2026-12-01）：快照复核与抖动登记
+
+- 重跑 `scripts/report-task-card-status.mjs`：64 张卡，状态桶与 R31 **完全一致**
+  （done 2 / implemented-unverified 14 / in_progress 9 / superseded 2 / other 17 / missing 20）。
+  原因：本周期只**追加更正段**、未改卡头状态行（纪律如此）⇒ 快照无变化是预期结果，不是漏更新。
+- **新增抖动登记**：CI run 80（`50c2d193`）`gates (Node 22)` 全量测试失败，
+  空提交重触发后 run 81（`dc1fe6b7`）同树三 job 全绿 ⇒ 并行套件抖动（与 R39/R44 同类）。
+  未改断言，加入观察项。
+- 已知缺口清单更新：三处抖动（feedback-client 已修、history01 已加固、run80 新增观察）+ Linux branches 83.44。
