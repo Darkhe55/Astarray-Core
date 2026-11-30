@@ -216,3 +216,9 @@ Agent 可提交心得，但模型/身份/回执等权威字段由本地补齐或
 > `lesson-delivery-ports.test.ts`、`tests/core/integration/lesson01-runtime-ports-wiring.test.ts`、
 > `lesson01-e2e-scenarios.test.ts`。
 > **仍未做**：UI 投递状态展示（UI 仓）、05-01 动态进度写入、05-06 请求体统计采集端。
+
+> **2026-12-01（NEXT60 R54 平台证据）**
+>
+> LESSON 投递链路（`lesson-*` 五个测试文件）在 CI **Node 20 与 Node 22 两格均通过**；
+> 存档/装配/端口/运行时/场景 A-B-C 的端到端断言不再只有 Windows 证据。
+> 证据：[LINUX_MATRIX_CI_EVIDENCE](../reports/LINUX_MATRIX_CI_EVIDENCE_2026-12-01.md)。

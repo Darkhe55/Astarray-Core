@@ -9515,3 +9515,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 并入 R45–R52：tarball 真装证据、P9 双格 CI（run 69/70）、run-script-tests 根因修复、
 >   覆盖率缺口评估、CI 三作业拓扑；重算已关闭/待决策/待外部/已知缺口四类清单。
 > - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
+
+> **NEXT60 R54：任务卡证据回填（EXP/OBS/LESSON）**
+>
+> - EXP-01 卡补 R42 四段验收 + R46/R47 真实 tarball 证据；
+> - OBS-01 卡补 **CI Node20/22 双格**平台证据 + Linux 覆盖率缺口指向；
+> - LESSON-01 卡补投递链路在两格 CI 均通过。
+> - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。

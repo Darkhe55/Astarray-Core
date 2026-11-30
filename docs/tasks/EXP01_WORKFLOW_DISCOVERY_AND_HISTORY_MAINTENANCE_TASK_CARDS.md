@@ -125,5 +125,12 @@
 
 关闭后停止新实验派发，在途工作按既有取消/对账规则收敛，不声称已立即消除外部副作用；产物和历史保留。测试必须覆盖放权模式、配置迁移、缺字段、对话伪造用户、重启及联动调用均不能自动启用。
 
-
-
+> **2026-12-01（NEXT60 R54 证据回填）**
+>
+> 卡面未记录的两项已补齐：
+> - **公开四段验收（R42）**：`tests/core/integration/exp01-workflow-fold-acceptance.test.ts`（候选校验/拒绝自验/复用门禁/版本生命周期）；
+> - **真实 tarball 消费（R46/R47）**：`scripts/verify-exp-package.mjs` + `npm run verify:exp-package`；
+>   `npm pack --ignore-scripts` → 临时消费者安装（43 packages）→ 四段全 ok，
+>   证据见 [EXP01_TARBALL_EVIDENCE](../reports/EXP01_TARBALL_EVIDENCE_2026-11-30.md)。
+>
+> **仍未做**：真实执行（产品决策）、UI 交互（UI 仓）、Linux 平台的安装验证（P9 矩阵已覆盖仓库门禁，不含 tarball 安装）。

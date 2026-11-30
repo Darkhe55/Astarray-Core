@@ -171,3 +171,12 @@
 > - R21：`obs perf` 输出 `collectionStatus` + 文本一行（`tests/tui/unit/obs01-collection-status-display.test.ts`）。
 >
 > **仍未做**：GUI 侧展示（UI 仓）；OBS 默认开启按用户决定保持关闭。
+
+> **2026-12-01（NEXT60 R54 平台证据）**
+>
+> 平台矩阵：CI `ci-linux` 现为 **Node 20 + Node 22 双格**（run 69/70/73/74/75/76 全绿），
+> OBS 相关用例（`obs01-*`）在两格均执行通过 ⇒ 平台证据不再只依赖 Windows。
+>
+> **如实缺口**：Linux 分支覆盖率 83.44% < 85（Windows 专属分支在 Linux 跳过），
+> 评估见 [LINUX_COVERAGE_GAP_ASSESSMENT](../reports/LINUX_COVERAGE_GAP_ASSESSMENT_2026-12-01.md)；
+> 覆盖率作业当前 informational，阈值未改。
