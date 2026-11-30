@@ -9297,3 +9297,13 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - **已知不稳定用例（如实）**：`history01-run-history-e2e` ① 在两次全量并行运行中失败、单跑与复跑均通过
 >   （R18 一次、R26 一次）；已按"负载敏感"记录，**未改断言**，后续若再出现将定位其等待窗口。
 > - 门禁：typecheck/lint 0；**1053 files / 6617 tests 全过**（复跑）；test:scripts 64/64；隐私/解耦规则 ok。
+
+> **NEXT60 R27：EXEC-01 工具面 readOutput 恒失败缺陷修复**
+>
+> - **真实缺陷**：`builtins.ts` 的 readOutput 分支用**内部控制面**参数集（`stdoutCursorBytes` 等）校验**工具面**入参，
+>   随后又读取工具面的 `stream`/`fromCursorBytes` ⇒ 两套契约互斥，**工具面 readOutput 无论怎么传都失败**。
+> - **修复**：`execution-contract.ts` 新增 `parseProcessExecutionReadOutputToolRequest`（工具面参数集），
+>   `builtins.ts` 改用它；控制面查询 parser 保持不变。
+> - 假 Provider 新增**动态步骤**（按已回填观察生成下一步），支持"模型自适应读取"。
+> - 反例：场景 ⑪（启动 → 回执 → 自适应 readOutput → **真实输出**回填 → done）+ 参数契约 3 条。
+> - 门禁：typecheck/lint 0；**1053 files / 6621 tests 全过**；test:scripts 64/64；隐私/解耦规则 ok。

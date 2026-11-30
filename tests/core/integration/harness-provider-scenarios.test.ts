@@ -442,4 +442,79 @@ describe("EXEC-01-03 × HARNESS：脚本化 Provider 全链路（读→执行→
       }),
     ).rejects.toMatchObject({ errorCode: "execution-not-authorized" });
   });
+
+  it("⑪ 模型在工具循环内**自适应**发起 readOutput ⇒ 真实输出回填 ⇒ 完成门禁", async () => {
+    /**
+     * 此前缺的能力：假 Provider 只能按脚本线性返回，无法"看上一步观察再决定"，
+     * 因此无法验证模型在工具循环内自适应发起 `readOutput`。本轮加入**动态步骤**。
+     */
+    const executionArguments = JSON.stringify({
+      action: "start",
+      environmentIdentifier: "harness-env",
+      executableIdentifier: "node",
+      arguments: ["-e", "console.log('ADAPTIVE-READ-PASS')"],
+      workingDirectory: "docs",
+      idempotencyKey: "harness-exec-adaptive",
+    });
+    const server = await startServer([
+      {
+        kind: "tool-call",
+        toolName: "processExecution",
+        argumentsJson: executionArguments,
+        toolCallId: "tc-exec-adaptive",
+      },
+      (request) => {
+        const toolMessages = toolMessagesOf(request);
+        const observation = String(toolMessages[toolMessages.length - 1]?.content ?? "");
+        const executionId = (JSON.parse(observation) as { executionId: string }).executionId;
+        return {
+          kind: "tool-call",
+          toolName: "processExecution",
+          argumentsJson: JSON.stringify({
+            action: "readOutput",
+            executionId,
+            stream: "stdout",
+            fromCursorBytes: 0,
+          }),
+          toolCallId: "tc-read-adaptive",
+        };
+      },
+      { kind: "text", text: "已读取输出。\n" + completionMarkerLine() },
+    ]);
+    const application = await createApplication(server.endpoint, {
+      sandboxExecutionBackend: buildEchoSandboxBackend("ADAPTIVE-READ-PASS"),
+      executionEnvironmentRegistrations: [
+        {
+          environmentIdentifier: "harness-env",
+          toolchainVersion: "test-1",
+          executableIdentifiers: { node: "node" },
+          allowedInputProjectRelativePrefixes: ["docs/"],
+          allowedOutputProjectRelativePrefixes: ["out/"],
+          resourcePolicy: {
+            maximumCpuMilliseconds: 10_000,
+            maximumMemoryBytes: 128 * 1024 * 1024,
+            maximumProcessCount: 4,
+            maximumDiskBytes: 16 * 1024 * 1024,
+          },
+          isNetworkAllowed: false,
+        },
+      ],
+    });
+    await application.grantSessionAuthorization(
+      "processExecution",
+      executionArguments,
+      Math.floor(Date.now() / 1000) + 60,
+    );
+    await application.grantScopeAuthorizationForToolCall({
+      toolName: "processExecution",
+      argumentsJson: executionArguments,
+    });
+
+    const result = await runToTerminal(application, "运行测试并读取真实输出");
+    expect(result.status).toBe("done");
+    /** 第二次请求：执行回执；第三次请求：**readOutput 的真实输出**已回填。 */
+    const readObservation = toolMessagesOf(server.requests[2] as { rawBody: string });
+    const lastObservation = String(readObservation[readObservation.length - 1]?.content ?? "");
+    expect(lastObservation).toContain("ADAPTIVE-READ-PASS");
+  });
 });

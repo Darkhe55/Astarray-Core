@@ -44,6 +44,7 @@ import type {
   ProcessExecutionStatusResult,
 } from "../execution/process-execution-controller.js";
 import {
+  parseProcessExecutionReadOutputToolRequest,
   parseProcessExecutionQueryRequest,
   parseProcessExecutionStartRequest,
   type ProcessExecutionOwnership,
@@ -1053,31 +1054,17 @@ async function executeProcessExecution(
   }
 
   if (rawAction === "readOutput") {
-    const query = parseProcessExecutionQueryRequest("readOutput", args);
-    const stream = args["stream"];
-    if (stream !== "stdout" && stream !== "stderr") {
-      throw new Error("processExecution 的 readOutput 必须指定 stream=stdout|stderr");
-    }
-    const rawCursor = args["fromCursorBytes"];
-    if (
-      rawCursor !== undefined &&
-      (typeof rawCursor !== "number" || !Number.isInteger(rawCursor) || rawCursor < 0)
-    ) {
-      throw new Error("fromCursorBytes 必须是非负整数字节游标");
-    }
-    const rawMaximum = args["maximumBytes"];
-    if (
-      rawMaximum !== undefined &&
-      (typeof rawMaximum !== "number" || !Number.isInteger(rawMaximum) || rawMaximum <= 0)
-    ) {
-      throw new Error("maximumBytes 必须是正整数字节数");
-    }
+    /**
+     * EXEC-01（2026-11-30，NEXT60 R27）：**用工具面参数集校验**。
+     * 此前误用内部控制面参数集，与下面读取的 stream/fromCursorBytes 互斥 ⇒ 工具面恒失败。
+     */
+    const request = parseProcessExecutionReadOutputToolRequest(args);
     const output = await controller.readOutput({
       requestingAgentInstanceIdentifier,
-      executionId: query.executionId,
-      stream,
-      fromCursorBytes: rawCursor ?? 0,
-      ...(rawMaximum === undefined ? {} : { maximumBytes: rawMaximum }),
+      executionId: request.executionId,
+      stream: request.stream,
+      fromCursorBytes: request.fromCursorBytes,
+      ...(request.maximumBytes === undefined ? {} : { maximumBytes: request.maximumBytes }),
     });
     return {
       outputText: JSON.stringify(output satisfies ProcessExecutionOutputResult),

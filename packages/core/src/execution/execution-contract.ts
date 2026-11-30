@@ -312,6 +312,64 @@ const READ_OUTPUT_ALLOWED_PARAMETERS: ReadonlySet<string> = new Set([
   "stderrCursorBytes",
   "maximumBytes",
 ]);
+
+/**
+ * EXEC-01（2026-11-30，NEXT60 R27）：**工具面**的 readOutput 参数集。
+ *
+ * 真实缺陷：`builtins.ts` 用**内部控制面**的参数集校验工具入参，
+ * 却又读取工具面的 `stream`/`fromCursorBytes` ⇒ 两条契约互斥，工具面 readOutput 恒失败。
+ * 这里把工具面参数集显式化，供工具分支使用。
+ */
+const READ_OUTPUT_TOOL_ALLOWED_PARAMETERS: ReadonlySet<string> = new Set([
+  "action",
+  "executionId",
+  "stream",
+  "fromCursorBytes",
+  "maximumBytes",
+]);
+
+/** 校验工具面 readOutput 参数（stream 必填；游标/上限为非负/正整数）。 */
+export function parseProcessExecutionReadOutputToolRequest(
+  parsed: Record<string, unknown>,
+): {
+  readonly executionId: string;
+  readonly stream: "stdout" | "stderr";
+  readonly fromCursorBytes: number;
+  readonly maximumBytes?: number;
+} {
+  assertOnlyAllowedParameters(parsed, READ_OUTPUT_TOOL_ALLOWED_PARAMETERS, "readOutput");
+  const executionId = assertNonEmptyString(parsed["executionId"], "executionId");
+  const stream = parsed["stream"];
+  if (stream !== "stdout" && stream !== "stderr") {
+    throw new Error("processExecution 的 readOutput 必须指定 stream=stdout|stderr");
+  }
+  const rawCursor = parsed["fromCursorBytes"];
+  const fromCursorBytes =
+    rawCursor === undefined
+      ? 0
+      : (() => {
+          if (typeof rawCursor !== "number" || !Number.isInteger(rawCursor) || rawCursor < 0) {
+            throw new Error("fromCursorBytes 必须是非负整数字节游标");
+          }
+          return rawCursor;
+        })();
+  const rawMaximum = parsed["maximumBytes"];
+  const maximumBytes =
+    rawMaximum === undefined
+      ? undefined
+      : (() => {
+          if (typeof rawMaximum !== "number" || !Number.isInteger(rawMaximum) || rawMaximum <= 0) {
+            throw new Error("maximumBytes 必须是正整数字节数");
+          }
+          return rawMaximum;
+        })();
+  return {
+    executionId,
+    stream,
+    fromCursorBytes,
+    ...(maximumBytes === undefined ? {} : { maximumBytes }),
+  };
+}
 const CANCEL_ALLOWED_PARAMETERS: ReadonlySet<string> = new Set(["action", "executionId"]);
 
 function assertOnlyAllowedParameters(

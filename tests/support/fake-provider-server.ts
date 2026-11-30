@@ -36,6 +36,9 @@ export type FakeProviderStep =
   /** 永不应答（直到连接被关闭），用于超时/断流场景。 */
   | { readonly kind: "hang" };
 
+/** 动态步骤：按**当前请求**（含已回填的工具观察）决定下一次响应。 */
+export type FakeProviderStepFactory = (request: FakeProviderRequest) => FakeProviderStep;
+
 export interface FakeProviderRequest {
   readonly index: number;
   readonly headers: http.IncomingHttpHeaders;
@@ -154,7 +157,8 @@ function renderStep(step: FakeProviderStep): { status: number; contentType: stri
  * （便于“永远返回同一段文本/同一错误”的边界用例）。
  */
 export async function startFakeProviderServer(options: {
-  steps: readonly FakeProviderStep[];
+  /** 步骤（或按请求动态生成步骤的工厂）；请求数超过脚本长度时重复最后一步。 */
+  steps: ReadonlyArray<FakeProviderStep | FakeProviderStepFactory>;
   endpointPath?: string;
 }): Promise<FakeProviderServer> {
   if (options.steps.length === 0) {
@@ -182,7 +186,14 @@ export async function startFakeProviderServer(options: {
       }
       requests.push({ index, headers: request.headers, rawBody, json });
 
-      const step = steps[Math.min(index, steps.length - 1)] as FakeProviderStep;
+      const rawStep = steps[Math.min(index, steps.length - 1)] as
+        | FakeProviderStep
+        | FakeProviderStepFactory;
+      /** 动态步骤：用**已解析的请求**（含历史观察）决定本次响应。 */
+      const step =
+        typeof rawStep === "function"
+          ? rawStep(requests[requests.length - 1] as FakeProviderRequest)
+          : rawStep;
       if (step.kind === "hang") {
         /** 永不应答：由客户端超时或 close() 断开。 */
         return;

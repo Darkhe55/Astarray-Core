@@ -7,6 +7,8 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { parseProcessExecutionReadOutputToolRequest } from "../../../packages/core/src/execution/execution-contract.js";
+
 import { DomainError } from "../../../packages/core/src/core/errors.js";
 import {
   computeExecutionEnvironmentFingerprint,
@@ -537,5 +539,41 @@ describe("EXEC-01-01 DomainError 语义", () => {
     const error = new DomainError("execution-backend-unsupported", "unsupported");
     expect(error.isRecoverable).toBe(false);
     expect(error.errorCode).toBe("execution-backend-unsupported");
+  });
+});
+
+describe("EXEC-01：工具面 readOutput 参数（2026-11-30 R27）", () => {
+  it("① 接受工具面参数：stream + fromCursorBytes + maximumBytes", () => {
+    expect(
+      parseProcessExecutionReadOutputToolRequest({
+        action: "readOutput",
+        executionId: "exec-1",
+        stream: "stdout",
+        fromCursorBytes: 12,
+        maximumBytes: 64,
+      }),
+    ).toMatchObject({
+      executionId: "exec-1",
+      stream: "stdout",
+      fromCursorBytes: 12,
+      maximumBytes: 64,
+    });
+  });
+
+  it("② 缺 stream ⇒ 明确拒绝（不猜默认值）", () => {
+    expect(() =>
+      parseProcessExecutionReadOutputToolRequest({ action: "readOutput", executionId: "exec-1" }),
+    ).toThrow(/必须指定 stream/);
+  });
+
+  it("③ 内部控制面游标字段 ⇒ 拒绝（两套契约不得混用）", () => {
+    expect(() =>
+      parseProcessExecutionReadOutputToolRequest({
+        action: "readOutput",
+        executionId: "exec-1",
+        stream: "stdout",
+        stdoutCursorBytes: 0,
+      }),
+    ).toThrow(/不接受参数|未知参数/);
   });
 });
