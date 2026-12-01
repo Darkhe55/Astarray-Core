@@ -9597,3 +9597,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   `floor(上下文 × ratio)` 预算整块截取（不截半块）；模型上下文未知/比例非法 ⇒ fail-closed。
 > - 反例 8 条：无候选 / 全部已装配 / 无同标签 / 同标签召回 / 排序 / 预算截取 / 全超预算 / 未知上下文与非法比例。
 > - 门禁：typecheck/lint 0；**1061 files / 6666 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 4 轮收尾 + run 88 抖动修复**
+>
+> - run 88（`840d8511`）`gates (Node 22)` 失败：`history01-run-history-e2e` 断言"内容含 tool-call"。
+> - **根因**：终态一到就 `shutdown()`，历史写入仍在缓冲 ⇒ 未落盘的 tool-call 被截断（负载下才暴露）。
+> - **修复**：先轮询内容（15s→45s，仍 < testTimeout），**再 shutdown**，shutdown 后补读一次；**断言未改**。
+> - run 89（`65cf3553`，空提交重触发）已绿；本修复另行提交验证。
+> - 门禁：typecheck/lint 0；历史 e2e + 超时守卫 3 条通过。

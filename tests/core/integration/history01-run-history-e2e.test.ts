@@ -164,7 +164,13 @@ describe("HISTORY-01-02 端到端：真实任务产生运行历史", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       result = await application.queryTask({ sessionId: "session-1", taskIdentifier: "T-001" });
     }
-    await application.shutdown();
+    /**
+     * NEXT60（2026-12-01，run 88 抖动修复）：**不在这里 shutdown**。
+     *
+     * run 88（Linux Node 22）失败在"内容里没有 tool-call"：终态先到、历史写入尚在缓冲，
+     * 紧接着 shutdown 会截断未完成的写入。改为**先轮询内容、再 shutdown**，并在 shutdown 后补读一次。
+     * 断言不变。
+     */
 
     // 关键断言：历史文件真的存在（落盘是异步的：轮询最多 5s，避免负载下假失败）
     const runHistoryDirectory = path.join(stateDirectory, "run-history");
@@ -183,7 +189,7 @@ describe("HISTORY-01-02 端到端：真实任务产生运行历史", () => {
      * 这里改为轮询到内容包含该事件（或超时）再断言；断言本身不变。
      */
     let historyContent = "";
-    const contentDeadline = Date.now() + 15_000;
+    const contentDeadline = Date.now() + 45_000;
     while (Date.now() < contentDeadline) {
       historyContent = await fs
         .readFile(path.join(runHistoryDirectory, historyFiles[0] as string), "utf8")
@@ -193,6 +199,11 @@ describe("HISTORY-01-02 端到端：真实任务产生运行历史", () => {
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
+    await application.shutdown();
+    /** shutdown 可能触发最后一批落盘：补读一次再断言（断言不变）。 */
+    historyContent = await fs
+      .readFile(path.join(runHistoryDirectory, historyFiles[0] as string), "utf8")
+      .catch(() => historyContent);
     expect(historyContent).toContain("tool-call");
     expect(historyContent).toContain("factVerification");
   });
