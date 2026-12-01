@@ -9696,3 +9696,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 反例 8 条：未修改计数 0 / 回退算修改 / 非法 revision 忽略 / 确定性排序 / 低频繁优先 /
 >   未观测优先 / 理由与去重 / 空输入。
 > - 门禁：typecheck/lint 0；**1068 files / 6715 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 13 轮：装配分区清单（与渲染顺序对齐）**
+>
+> - 新增 `orchestration/context-assembly-sections.ts`：7 个分区标识 + 标题 + 渲染顺序；
+> - 反例：**读装配器源码比对标题顺序**（改渲染顺序不同步清单 ⇒ 当场红）、标识唯一、一一对应；
+> - 过程中自造一次假阳性：测试里用 `.exec(` 被架构守卫误判为起子进程 ⇒ 改用 `String.match`，现已通过。
+> - 门禁：typecheck/lint 0；**1069 files / 6711 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+> - 待推送：`20f0ba8e`（分析器）+ 本轮（网络阻塞）。
