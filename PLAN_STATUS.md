@@ -9569,3 +9569,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 扫 NEXT60 附录 A、P10 终版、遗留清单、发布口径、P9 规格：**无过期表述**（"已接线 R37"已移除、覆盖率仍明示 83.44）。
 > - `PLAN_STATUS` 早期窗口的"未接线"为历史事实，**不篡改**。
 > - 巡检记录：[DOC_CONSISTENCY_SWEEP_2026-12-01](docs/reports/DOC_CONSISTENCY_SWEEP_2026-12-01.md)。
+
+> **2026-12-01 用户决策（新目标第 1 轮）**
+>
+> - 决策落档：[USER_DECISIONS_2026-12-01](docs/reports/USER_DECISIONS_2026-12-01.md)（COMM 并集口径+上报链、W3 标签召回 20% 预算、装配分析器、会话切割待办）。
+> - 本轮交付：`unknown-recipient-routing.ts` **纯判定**（发件人→上级链→待用户处理，含防环/深度上限）+ **6 条反例**。
+> - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
