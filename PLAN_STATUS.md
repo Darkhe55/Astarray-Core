@@ -9754,3 +9754,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   W3 启用条件（`modelInputSpaceTokens`）、20% 预算调整点、标签器替换方式、分析器默认行为、
 >   COMM 自动生效与待办项存储读取方式、四条已知待办。
 > - 结论：三项用户决策均已落地并有验收台账（见 [COMM_W3_ACCEPTANCE](COMM_W3_ACCEPTANCE_2026-12-01.md)）；遗留项均为已记录待办。
+
+> **2026-12-01 用户决策 · 第 19 轮修复：未知地址通知的连续命中阈值（避免状态竞态误报）**
+>
+> - **现象**：全量并行下 `feedback-process` "投递并 ack" 反复超时——收件人状态与投递几乎同时到达，
+>   按"首次未知即上报"会先发一条误导通知，导致消息台账偏离预期。
+> - **修复（产品）**：`DeliveryWorker.unknownAddressNoticeThreshold`（缺省 **2**）——**连续两次**仍未知才上报；
+>   期间消息留在池中，状态到达即正常投递；投递成功/退避重置会清零计数。
+> - 入口 ⑨⑩ 与 coord02 仍通过（持续未知仍会收到原因通知）。门禁：typecheck/lint 0；
+>   **1072 files / 6729 tests 全过**；test:scripts 74/74；隐私/解耦 ok。

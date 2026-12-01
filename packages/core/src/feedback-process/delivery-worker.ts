@@ -58,6 +58,13 @@ export interface DeliveryWorkerDependencies {
    * 本类**不等待其业务结果**（上报失败不得阻断投递循环），异常由实现方自行记录。
    */
   onAddressUnknown?(message: JournaledMessage): Promise<void> | void;
+  /**
+   * 地址未知时**连续命中多少次**才触发上报（缺省 2）。
+   *
+   * 为什么不是 1：收件人可能只是"状态尚未到达"（与本次投递几乎同时 setAgentStatus），
+   * 首次即上报会产生误导性通知。连续两次仍未知才视为地址问题；期间消息一直留在池中不丢。
+   */
+  unknownAddressNoticeThreshold?: number;
 }
 
 /** 钩子拒绝时的可读理由（不含消息正文，避免把内容写进投递状态）。 */
@@ -66,6 +73,7 @@ const RECIPIENT_NOT_KNOWN_REASON =
 
 export class DeliveryWorker {
   private readonly busyAttemptCounters = new Map<string, number>();
+  private readonly unknownAddressAttemptCounters = new Map<string, number>();
 
   constructor(
     private readonly dependencies: DeliveryWorkerDependencies,
@@ -75,6 +83,7 @@ export class DeliveryWorker {
   /** 重置退避到首轮（新消息入池 / 接收者变空闲 / 重连成功时调用）。 */
   resetBackoff(recipientId: string): void {
     this.busyAttemptCounters.delete(recipientId);
+    this.unknownAddressAttemptCounters.delete(recipientId);
   }
 
   getBusyAttemptNumber(recipientId: string): number {
@@ -116,8 +125,16 @@ export class DeliveryWorker {
     if (isRecipientAddressKnown !== undefined) {
       const isKnown = await isRecipientAddressKnown(nextMessage);
       if (!isKnown) {
-        /** 地址未知：先触发上报口（实现方自行兜错），消息仍留在池中。 */
-        await this.dependencies.onAddressUnknown?.(nextMessage);
+        /**
+         * 地址未知：**连续命中阈值**后才上报（实现方自行兜错）；消息仍留在池中，
+         * 期间收件人状态到达即可恢复正常投递（不再产生误导通知）。
+         */
+        const threshold = Math.max(1, this.dependencies.unknownAddressNoticeThreshold ?? 2);
+        const attemptNumber = (this.unknownAddressAttemptCounters.get(recipientId) ?? 0) + 1;
+        this.unknownAddressAttemptCounters.set(recipientId, attemptNumber);
+        if (attemptNumber >= threshold) {
+          await this.dependencies.onAddressUnknown?.(nextMessage);
+        }
         return {
           outcome: "recipient-not-a-known-agent",
           waitSeconds: DEFAULT_BACKOFF_RESET_SECONDS,
@@ -126,6 +143,7 @@ export class DeliveryWorker {
         };
       }
     }
+    this.unknownAddressAttemptCounters.delete(recipientId);
     await this.dependencies.deliverToAgent(nextMessage);
     return {
       outcome: "delivered",
