@@ -11,6 +11,9 @@ export type DomainErrorCode =
   | "task-sequence-node-cancelled"
   /** 跨进程文件锁等待超时（不是静默失败）。 */
   | "lock-timeout"
+  /** COMM-01-02（2026-12-01）：待用户处理项存储不可读/损坏（fail-closed，不静默当空表）。 */
+  | "user-pending-store-unreadable"
+  | "user-pending-store-corrupted"
   | "invalid-task-chain"
   | "dag-cycle"
   | "dependency-not-found"
