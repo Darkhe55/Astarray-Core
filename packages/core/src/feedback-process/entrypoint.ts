@@ -15,6 +15,7 @@ import { createDeliveryAddressProbe } from "./delivery-address-probe.js";
 import { createUndeliverableRoutingHandler } from "./undeliverable-routing-wiring.js";
 import { UserPendingItemsStore } from "./user-pending-items-store.js";
 import { AgentCreationRegistry, AgentAddressGuard } from "../orchestration/agent-parent-binding-store.js";
+import { COLLABORATION_RECIPIENT_PREFIX } from "../orchestration/collaboration-feedback-mapping.js";
 import { createInProjectReplyRoutingGuard } from "../orchestration/in-project-reply-routing-guard.js";
 import { CommDeliveredMessageStore } from "../orchestration/comm-delivered-message-store.js";
 import { TaskStore } from "../infra/task-store.js";
@@ -391,15 +392,27 @@ export function runFeedbackProcessEntry(
             baseDirectory === null
               ? undefined
               : new UserPendingItemsStore({ stateDirectory: baseDirectory });
+          /**
+           * 协作信箱用 `agent:<id>` 前缀（见 collaboration-feedback-mapping），
+           * 而状态表/登记表用**裸 id** ⇒ 地址判定两形都认；上报目标仍用裸 id（规范地址）。
+           */
+          const normalizeAgentAddress = (recipientId: string): string =>
+            recipientId.startsWith(COLLABORATION_RECIPIENT_PREFIX)
+              ? recipientId.slice(COLLABORATION_RECIPIENT_PREFIX.length)
+              : recipientId;
+          const isKnownAddress = async (recipientId: string): Promise<boolean> => {
+            const normalized = normalizeAgentAddress(recipientId);
+            if (statuses.has(recipientId) || statuses.has(normalized)) return true;
+            if (addressProbe === undefined) return false;
+            if (await addressProbe(normalized)) return true;
+            return await addressProbe(recipientId);
+          };
           const undeliverableRouter = createUndeliverableRoutingHandler({
-            isAddressKnown: async (agentInstanceId) => {
-              if (statuses.has(agentInstanceId)) return true;
-              return addressProbe === undefined ? false : await addressProbe(agentInstanceId);
-            },
+            isAddressKnown: isKnownAddress,
             resolveCreator: async (agentInstanceId) =>
               addressGuard === undefined
                 ? null
-                : await addressGuard.resolveCreatorOf(agentInstanceId),
+                : await addressGuard.resolveCreatorOf(normalizeAgentAddress(agentInstanceId)),
             enqueueNotice: async (notice) => {
               const activeJournal = journal;
               if (activeJournal === null) throw new DomainError("journal-corrupted", "journal 未就绪，无法入队不可投递通知");
@@ -417,9 +430,7 @@ export function runFeedbackProcessEntry(
               journal: workerInput.journal,
               deliverToAgent: workerInput.deliverToAgent,
               getRecipientStatus: workerInput.getRecipientStatus,
-              isRecipientAddressKnown: async (message) =>
-                statuses.has(message.recipientId) ||
-                (addressProbe === undefined ? false : await addressProbe(message.recipientId)),
+              isRecipientAddressKnown: async (message) => await isKnownAddress(message.recipientId),
               onAddressUnknown: async (message) => {
                 await undeliverableRouter(message);
               },

@@ -381,3 +381,46 @@ describe("COMM-01-02（用户决策）：未知收件人的上报", () => {
     ).toBe(false);
   });
 });
+
+describe("COMM-01-02（用户决策）：协作前缀与地址判定", () => {
+  it("⑪ 收件人写作 agent:<id> 时按裸 id 判定已知地址（不被误判为未知）", async () => {
+    const parent = new FakeParent();
+    runFeedbackProcessEntry(parent, {
+      defaultBaseDirectory: temporaryDirectory,
+      processExit: () => {},
+      writeStderr: () => {},
+    });
+    hello(parent);
+    await parent.waitFor((message) => message.type === "ready", "ready");
+    /** 发送方与收件人都要在状态表里（发送方用于身份校验，收件人用于地址判定）。 */
+    parent.emit({ type: "setAgentStatus", recipientId: "agent-1", status: "idle" });
+    parent.emit({ type: "setAgentStatus", recipientId: "prefixed-agent", status: "idle" });
+
+    parent.emit({
+      type: "enqueue",
+      requestId: "req-prefixed-address",
+      message: {
+        ...validFeedbackMessage(),
+        messageId: "00000000-0000-4000-8000-000000000779",
+        recipientId: "agent:prefixed-agent",
+        idempotencyKey: "prefixed/1",
+      },
+    });
+    await parent.waitFor(
+      (message) => message.type === "enqueued" && message.requestId === "req-prefixed-address",
+      "enqueued",
+    );
+    await parent.waitFor(
+      (message) =>
+        message.type === "deliver" && message.message.recipientId === "agent:prefixed-agent",
+      "投递给带前缀的收件人",
+    );
+    expect(
+      parent.sentMessages.some(
+        (message) =>
+          message.type === "deliver" &&
+          message.message.idempotencyKey.startsWith("undeliverable-notice/"),
+      ),
+    ).toBe(false);
+  });
+});

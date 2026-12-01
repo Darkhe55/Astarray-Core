@@ -9636,3 +9636,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   ⑨ 强化为"原消息不被投递 + 必须有回给发件人的通知"（避免"消息被拒所以无投递"的假绿）。
 > - 入口 38 条用例全过；门禁：typecheck/lint 0；**1064 files / 6686 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
 > - 待推送：`be1517d8`/`d76cd41d`/本轮（网络阻塞）。
+
+> **2026-12-01 用户决策 · 第 8 轮修复：协作前缀 `agent:` 导致误判未知地址（run 92 红）**
+>
+> - **现象**：run 92 两个 Node 格的 `coord02-stamped-fork-link` 失败——期望 `instruction`，收到 `failure` 通知。
+> - **根因**：协作信箱收件人写作 `agent:<id>`，而状态表/登记表用裸 id ⇒ 并集判定把 `agent:agent-b1`
+>   当成未知 ⇒ 触发上报，通知抢先被投递。
+> - **修复**：入口地址判定**两形都认**（去 `agent:` 前缀后查状态表/登记表）；上报目标仍用裸 id。
+> - 反例：⑪ 收件人写 `agent:<id>` ⇒ 正常投递、**不产生**不可投递通知；coord02 恢复通过。
+> - 门禁：typecheck/lint 0；**1064 files / 6687 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
