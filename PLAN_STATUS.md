@@ -9747,3 +9747,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   ①COMM（并集/上报链/待办落盘）②W3（装配后触发、只本 Agent、去重、同标签、20% 预算）③分析器（统计→顺序→默认不变）
 >   各自的入口、默认行为、证据测试与已知边界，附可复跑命令。
 > - 门禁：typecheck/lint 0；全量 1072 files / 6729 tests；test:scripts 74/74；隐私/解耦 ok；verify:exp-package 4 段 ok。
+
+> **2026-12-01 用户决策 · 第 19 轮：启用与调参说明**
+>
+> - 产出 [W3_COMM_USAGE_2026-12-01](docs/reports/W3_COMM_USAGE_2026-12-01.md)：
+>   W3 启用条件（`modelInputSpaceTokens`）、20% 预算调整点、标签器替换方式、分析器默认行为、
+>   COMM 自动生效与待办项存储读取方式、四条已知待办。
+> - 结论：三项用户决策均已落地并有验收台账（见 [COMM_W3_ACCEPTANCE](COMM_W3_ACCEPTANCE_2026-12-01.md)）；遗留项均为已记录待办。
