@@ -9612,3 +9612,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   同段落幂等覆盖、**缺 Agent/段落标识拒绝写盘**、读坏文件 fail-closed（新增 3 个错误码）。
 > - 反例 7 条：读回 / Agent 隔离 / 幂等覆盖 / 跨实例落盘 / 并发 10 条不丢 / 缺标识拒绝 / 损坏报错。
 > - 门禁：typecheck/lint 0；**1062 files / 6673 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 6 轮：不可投递通知构造器**
+>
+> - 新增 `feedback-process/undeliverable-notice.ts`：把路由判定落成 ①失败**通知消息**（系统来源、稳定幂等键、
+>   `undeliverable-notice/` 前缀供接地跳过级联）或 ②**待用户处理项**；**不携带原消息正文**。
+> - 反例 6 条：通知发件人 / 上报上级含链 / 幂等键稳定 / 无正文泄漏 / 到顶转待办 / 普通消息不误判。
+> - 门禁：typecheck/lint 0；**1063 files / 6679 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
