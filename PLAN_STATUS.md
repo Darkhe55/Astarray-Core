@@ -9740,3 +9740,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   - 装配/召回异常**不阻断装配**。
 > - 附带修复：`feedback-process` 的"投递并 ack"在满载下 5s 偶发不够 ⇒ 放宽到 15s（**断言未改**）。
 > - 门禁：typecheck/lint 0；**1072 files / 6729 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 18 轮：三项决策落地验收文档**
+>
+> - 产出 [COMM_W3_ACCEPTANCE_2026-12-01](docs/reports/COMM_W3_ACCEPTANCE_2026-12-01.md)：
+>   ①COMM（并集/上报链/待办落盘）②W3（装配后触发、只本 Agent、去重、同标签、20% 预算）③分析器（统计→顺序→默认不变）
+>   各自的入口、默认行为、证据测试与已知边界，附可复跑命令。
+> - 门禁：typecheck/lint 0；全量 1072 files / 6729 tests；test:scripts 74/74；隐私/解耦 ok；verify:exp-package 4 段 ok。
