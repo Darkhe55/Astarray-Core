@@ -51,3 +51,21 @@
 - 标签化通过 `HistorySegmentLabeler` 接口注入；确定性实现 `createDeterministicHistorySegmentLabeler()` 为默认；
 - 召回预算 = `recallBudgetRatio`（缺省 0.2）× 当前模型上下文 token 数，向下取整；
 - 实验记录字段：召回命中/未命中、实际使用 token、上下文总长（后续接入实验表）。
+
+## 补充：W3 运行时消费的数据来源（2026-12-01，第 10 轮）
+
+**已确定可用的数据**：
+- 胶囊：`ContextClosureCapsuleStore.listCapsules(ownerAgentInstanceId)`（含 `contextNodeIdentifier`、
+  `createdAtIso`、`sourceTaskIdentifier`、`estimatedTokenCount` 可由内容长度估算）；
+- 标签：`HistorySegmentLabelStore.listForAgent(agent)`；
+- 模型上下文长度：由 Provider 注册信息提供（未知时 fail-closed）。
+
+**尚未确定（记为待办）**：
+- **"当前会话文本"来源**：运行时按任务/装配工作，没有"会话级文本"聚合点；
+  需要 UI 仓或运行记录提供 per-session 摘要，才能给当前段落打标签。
+  当前折中：以**当前任务的 prompt/任务描述**作为段落文本打标签（可用但偏窄，已记录）。
+
+**接线形态（下一轮）**：
+- 装配前：`takeNext(agent, task)` 取上一次触发的召回意图 → 注入 recalled blocks；
+- 装配后：`planAssemblyTimeRecall` 计算下一次意图 → `put(...)`；
+- 全部在策略开启时生效；未配置 ⇒ 行为不变。
