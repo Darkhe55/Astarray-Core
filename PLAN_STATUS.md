@@ -9605,3 +9605,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - **修复**：先轮询内容（15s→45s，仍 < testTimeout），**再 shutdown**，shutdown 后补读一次；**断言未改**。
 > - run 89（`65cf3553`，空提交重触发）已绿；本修复另行提交验证。
 > - 门禁：typecheck/lint 0；历史 e2e + 超时守卫 3 条通过。
+
+> **2026-12-01 用户决策 · 第 5 轮：段落标签持久化**
+>
+> - 新增 `orchestration/history-segment-label-store.ts`：JSONL + 串行队列、按 **Agent 隔离**、
+>   同段落幂等覆盖、**缺 Agent/段落标识拒绝写盘**、读坏文件 fail-closed（新增 3 个错误码）。
+> - 反例 7 条：读回 / Agent 隔离 / 幂等覆盖 / 跨实例落盘 / 并发 10 条不丢 / 缺标识拒绝 / 损坏报错。
+> - 门禁：typecheck/lint 0；**1062 files / 6673 tests 全过**；test:scripts 74/74；隐私/解耦 ok。

@@ -14,6 +14,10 @@ export type DomainErrorCode =
   /** COMM-01-02（2026-12-01）：待用户处理项存储不可读/损坏（fail-closed，不静默当空表）。 */
   | "user-pending-store-unreadable"
   | "user-pending-store-corrupted"
+  /** W3（2026-12-01）：段落标签存储不可读/损坏/输入非法。 */
+  | "history-label-store-unreadable"
+  | "history-label-store-corrupted"
+  | "history-label-invalid"
   | "invalid-task-chain"
   | "dag-cycle"
   | "dependency-not-found"
