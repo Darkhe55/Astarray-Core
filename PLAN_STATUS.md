@@ -9763,3 +9763,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   期间消息留在池中，状态到达即正常投递；投递成功/退避重置会清零计数。
 > - 入口 ⑨⑩ 与 coord02 仍通过（持续未知仍会收到原因通知）。门禁：typecheck/lint 0；
 >   **1072 files / 6729 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-02：待用户处理项补 public-sdk 只读/处置出口（UI 前置）**
+>
+> - 先写反例（导入 public-sdk 的 `UserPendingItemsStore` 先红），再从 `public-sdk` 导出
+>   `UserPendingItemsStore` + `type UserPendingItem`；3 条反例经 SDK 全通过（读写/幂等/坏存储 fail-closed）。
+> - 目的：UI 侧**不解析** `<state>/user-pending/items.jsonl`、不自建语义（见私有库卡 UI-COMM-W3-01 §3）。
+> - 顺带修复满载抖动：`feedback-entrypoint` 的 replay 用例三次等待 + 全量扫描，5s 预算偶发不够
+>   ⇒ 显式 20s 预算、等待窗口 2s→8s（**断言未改**）。
+> - 门禁：typecheck/lint 0；**1073 files / 6732 tests 全过**；test:scripts 74/74；隐私/解耦 ok。

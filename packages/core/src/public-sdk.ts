@@ -6655,6 +6655,18 @@ export {
 /** 2026-11-21（用户裁决 C）：带原因分类的拒绝错误（宿主/调用方可判永久或暂时）。 */
 export { FeedbackMessageRejectedError } from "./feedback-process/transport.js";
 
+/**
+ * COMM-01-02 / UI 消费前置（2026-12-02）：**待用户处理项**的公开只读/处置出口。
+ *
+ * 为什么导出：界面（TUI/GUI）需要呈现"有消息没送到、待用户决定"，但**不得直接解析**
+ * `<state>/user-pending/items.jsonl`（那会把 UI 与核心内部布局耦合）。
+ * 读写语义与核心一致：追加幂等、标记已处理保留历史、坏存储 fail-closed。
+ */
+export {
+  UserPendingItemsStore,
+  type UserPendingItem,
+} from "./feedback-process/user-pending-items-store.js";
+
 /** 2026-11-21：死信的人工处置入口（CLI `feedback-outbox` 与宿主共用）。 */
 export {
   FEEDBACK_DEAD_LETTER_SCHEMA_VERSION,

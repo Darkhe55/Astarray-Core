@@ -289,6 +289,10 @@ describe("runFeedbackProcessEntry（进程内 FakeParent）", () => {
     expect(healthResult.type).toBe("healthResult");
   });
 
+  /**
+   * 2026-12-02（全量并行实测）：本用例含三次等待 + 一次 replay 全量扫描，
+   * 满载下 5s 默认预算偶发不够 ⇒ 显式给 20s 预算、等待窗口放宽到 8s。**断言不变**。
+   */
   it("replay * 重放已投递未确认消息", async () => {
     fakeParent.emitMessage({
       type: "hello",
@@ -310,7 +314,7 @@ describe("runFeedbackProcessEntry（进程内 FakeParent）", () => {
     });
     await fakeParent.waitForSentMessage(
       (candidate) => candidate.type === "deliver",
-      2_000,
+      8_000,
       "首次投递",
     );
     fakeParent.emitMessage({
@@ -320,7 +324,7 @@ describe("runFeedbackProcessEntry（进程内 FakeParent）", () => {
     });
     const replayResult = await fakeParent.waitForSentMessage(
       (candidate) => candidate.type === "replayResult",
-      2_000,
+      8_000,
       "replayResult",
     );
     expect(replayResult.type).toBe("replayResult");
@@ -328,7 +332,7 @@ describe("runFeedbackProcessEntry（进程内 FakeParent）", () => {
       (candidate) => candidate.type === "deliver",
     ).length;
     expect(deliverCount).toBeGreaterThanOrEqual(2);
-  });
+  }, 20_000);
 
   it("shutdown 清除定时器并回复 shutdownComplete（不真实退出）", async () => {
     fakeParent.emitMessage({
