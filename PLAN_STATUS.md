@@ -9729,3 +9729,14 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 本地全量一度红（`feedback-process` 投递 ack）：根因是**本地 dist 过期**（早于 `agent:` 前缀修复）；
 >   重新 `npm run build` 后 11/11 通过。**CI 每次全新构建，不受影响**。
 > - 门禁：typecheck/lint 0；**1071 files / 6723 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 17 轮：W3 召回运行时闭环接线**
+>
+> - 新增 `orchestration/context-recall-runtime-coordinator.ts`：把"胶囊→即时打标签→同标签召回计划→下一次意图"串起来；
+>   无胶囊/上下文未知/已装配剔除 ⇒ 不写意图。
+> - 运行时接线：
+>   - **装配前**：`takeNext(agent, task)` 取意图 → 从本 Agent 胶囊生成块 → 与显式回访块合并注入；
+>   - **装配后**：`planNextRecallIntent`（预算 = `modelInputSpaceTokens × 20%`）→ 有意图才 `put`；
+>   - 装配/召回异常**不阻断装配**。
+> - 附带修复：`feedback-process` 的"投递并 ack"在满载下 5s 偶发不够 ⇒ 放宽到 15s（**断言未改**）。
+> - 门禁：typecheck/lint 0；**1072 files / 6729 tests 全过**；test:scripts 74/74；隐私/解耦 ok。

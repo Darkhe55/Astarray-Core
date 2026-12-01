@@ -124,15 +124,19 @@ describe.skipIf(!hasBuiltEntry)("独立反馈进程集成（真实 fork）", () 
     client.setAgentStatus((message.source as { agentInstanceId: string }).agentInstanceId, "idle");
     await client.enqueue(message);
     client.setAgentStatus("scheduler-1", "idle");
+    /**
+     * 2026-12-01（本地全量并行实测）：5s 在满载下偶发不够 ⇒ 放宽到 15s。
+     * **断言不变**（仍要求恰好收到 1 条、队列清空）。
+     */
     await waitUntil(
       () => deliveredMessages.length === 1,
-      5_000,
+      15_000,
       "handler 收到投递消息",
     );
     expect(deliveredMessages[0]?.messageId).toBe(message.messageId);
     await waitUntil(
       async () => (await client.queryHealth()).queuedMessageCount === 0,
-      5_000,
+      15_000,
       "ack 后队列清空",
     );
   });

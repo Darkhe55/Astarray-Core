@@ -3,6 +3,12 @@
  * 交互端口由界面层注入；本模块不依赖 TUI/GUI（依赖方向：core 不反向依赖界面）。
  */
 import { AssemblySectionChurnTracker } from "../orchestration/context-assembly-churn-tracker.js";
+import { HistorySegmentLabelStore } from "../orchestration/history-segment-label-store.js";
+import { InMemoryRecallIntentStore } from "../orchestration/in-memory-recall-intent-store.js";
+import { buildRecalledBlocksForNodes } from "../orchestration/context-recall-intent-blocks.js";
+import { planNextRecallIntent } from "../orchestration/context-recall-runtime-coordinator.js";
+import { mergeRecalledContextBlocks } from "../orchestration/context-prompt-assembler.js";
+import { createDeterministicHistorySegmentLabeler } from "../orchestration/history-segment-labeler.js";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -3252,6 +3258,10 @@ export async function createApplicationRuntime(
    * 首次装配 / 全稳定时 `orderForNextAssembly()` 返回 `undefined` ⇒ **提示词逐字不变**。
    */
   const contextAssemblyChurnTracker = new AssemblySectionChurnTracker();
+  /** W3（2026-12-01）：段落标签存储 + 一次性召回意图（进程内）。 */
+  const historySegmentLabelStore = new HistorySegmentLabelStore({ stateDirectory });
+  const recallIntentStore = new InMemoryRecallIntentStore();
+  const historySegmentLabeler = createDeterministicHistorySegmentLabeler();
   const baseContextPromptProvider =
     options.contextPromptProvider ??
     createContextPromptProvider({
@@ -3270,11 +3280,28 @@ export async function createApplicationRuntime(
           agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
           missionTaskIdentifier: providerInput.missionTaskIdentifier,
         });
-        return blocks.map((block) => ({
+        const explicitBlocks = blocks.map((block) => ({
           contextNodeIdentifier: block.contextNodeIdentifier,
           sourceRevision: block.sourceRevision,
           text: block.text,
         }));
+        /**
+         * W3（用户决策）：装配前取**上一次触发**的召回意图 —— 只注入该意图点名的节点，
+         * 内容来自本 Agent 的关闭胶囊；意图是一次性的（取走即清），跨 Agent 不生效。
+         */
+        const intent = recallIntentStore.takeNext({
+          agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
+          missionTaskIdentifier: providerInput.missionTaskIdentifier,
+        });
+        if (intent === null) return explicitBlocks;
+        const capsules = await contextClosureCapsuleStore.listCapsules(
+          providerInput.agentInstanceIdentifier,
+        );
+        const recalledBlocks = buildRecalledBlocksForNodes({
+          nodeIdentifiers: intent.nodeIdentifiers,
+          capsules,
+        });
+        return mergeRecalledContextBlocks(explicitBlocks, recalledBlocks);
       },
       /**
        * WIRING-04-04（返修卡方案 C）：当前任务包经 **mission↔序列精确映射** 解析。
@@ -4233,6 +4260,34 @@ const coordinationContextDeliveryPort = createCoordinationContextDeliveryPort({
 const contextPromptProvider = async (input: Parameters<ContextPromptProvider>[0]) => {
   const assembled = await baseContextPromptProvider(input);
   contextAssemblyChurnTracker.recordPrompt(assembled.promptText, new Date().toISOString());
+  /**
+   * W3（用户决策）：**装配完立刻触发**下一次召回的计划。
+   *
+   * - 只取本 Agent 的胶囊；
+   * - 剔除本次已装配的节点（`injectedRecalledContextNodeIdentifiers`）；
+   * - 预算 = 模型上下文 × 20%（上下文未知 ⇒ 不召回，fail-closed）；
+   * - 计划为空 ⇒ 不写意图（避免空意图覆盖）。
+   */
+  if (options.modelInputSpaceTokens !== null && options.modelInputSpaceTokens !== undefined) {
+    try {
+      const capsules = await contextClosureCapsuleStore.listCapsules(input.agentInstanceId);
+      const intent = await planNextRecallIntent({
+        agentInstanceIdentifier: input.agentInstanceId,
+        missionTaskIdentifier: input.task.id,
+        taskDescriptionText: input.task.description ?? input.task.id,
+        capsules,
+        segmentLabeler: historySegmentLabeler,
+        labelStore: historySegmentLabelStore,
+        alreadyInjectedNodeIdentifiers:
+          assembled.injectedRecalledContextNodeIdentifiers ?? [],
+        modelContextTokenCount: options.modelInputSpaceTokens,
+        nowIso: new Date().toISOString(),
+      });
+      if (intent !== null) recallIntentStore.put(intent);
+    } catch {
+      /** 召回计划失败不得阻断装配（诊断性质）。 */
+    }
+  }
   return assembled;
 };
 const controller = new MainController({
