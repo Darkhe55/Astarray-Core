@@ -9704,3 +9704,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 过程中自造一次假阳性：测试里用 `.exec(` 被架构守卫误判为起子进程 ⇒ 改用 `String.match`，现已通过。
 > - 门禁：typecheck/lint 0；**1069 files / 6711 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
 > - 待推送：`20f0ba8e`（分析器）+ 本轮（网络阻塞）。
+
+> **2026-12-01 用户决策 · 第 14 轮：分区重排落地（装配器可选 `sectionOrder`）**
+>
+> - 新增 `orchestration/context-assembly-section-order.ts`：`applyAssemblySectionOrder` 只做**整块重排**
+>   （标题 + 其附属小节整体移动），未列出的分区按原顺序追加，**不增不减**；缺省逐字不变。
+> - `createContextPromptProvider` 新增可选 `sectionOrder`；未给 ⇒ 严格走原路径（全量既有提示词测试不变）。
+> - 反例 6 条：缺省逐字不变 / 整块移动（含附属小节）/ 未列出分区追加 / 自然顺序幂等 / 缺失与重复 / 标题次数不变。
+> - 门禁：typecheck/lint 0；**1070 files / 6717 tests 全过**；test:scripts 74/74；隐私/解耦 ok。

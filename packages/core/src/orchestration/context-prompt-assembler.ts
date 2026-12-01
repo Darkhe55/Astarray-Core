@@ -35,6 +35,8 @@ import {
   type OptionalContextScorer,
 } from "./context-optional-scorer.js";
 import { estimateGlobalDecisionTokenCount } from "./global-decision-store.js";
+import { applyAssemblySectionOrder } from "./context-assembly-section-order.js";
+import type { AssemblySectionIdentifier } from "./context-assembly-sections.js";
 
 /** 系统规则文本（独立于可选全局记录，任何预算下都进入提示词）。 */
 export const APPLICATION_CONTEXT_SYSTEM_RULES = [
@@ -408,6 +410,13 @@ export interface ContextPromptProviderOptions {
       readonly text: string;
     }>
   >;
+  /**
+   * W3 / 用户决策（2026-12-01）：**分区顺序覆盖**（可选）。
+   *
+   * 缺省（undefined/空数组）⇒ 与既有渲染顺序**逐字一致**；给了顺序 ⇒ 只做整块重排，
+   * 不增不减分区内容（详见 `context-assembly-section-order`）。
+   */
+  sectionOrder?: ReadonlyArray<AssemblySectionIdentifier>;
   recalledContextBlocksProvider?: (input: {
     readonly missionIdentifier: string | null;
     readonly agentInstanceIdentifier: string;
@@ -701,7 +710,7 @@ export function createContextPromptProvider(
             missionTaskIdentifier: input.task.id,
           });
     const recalledContextBlocks = mergeRecalledContextBlocks(explicitRecallBlocks, autoRecallBlocks);
-    const assembled = assembleContextPrompt({
+    const assembledRaw = assembleContextPrompt({
       ...(resolvedPack === null ? {} : { contextPacks: [resolvedPack] }),
       ...(recalledContextBlocks.length === 0 ? {} : { recalledContextBlocks }),
       systemRulesText: APPLICATION_CONTEXT_SYSTEM_RULES,
@@ -726,6 +735,14 @@ export function createContextPromptProvider(
             },
       maximumPromptTokenCount: effectivePromptTokenLimit,
     });
+    /** W3（2026-12-01）：给出分区顺序时只做整块重排；缺省逐字不变。 */
+    const assembled =
+      options.sectionOrder === undefined || options.sectionOrder.length === 0
+        ? assembledRaw
+        : {
+            ...assembledRaw,
+            promptText: applyAssemblySectionOrder(assembledRaw.promptText, options.sectionOrder),
+          };
     emitRuntimeEvent(assembled);
     /**
      * R15（2026-10-29）：**消费装配标注** —— 写一条有界运行记录（只含结论，不含正文）。
