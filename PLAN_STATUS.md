@@ -9671,3 +9671,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 决策文档补 §"W3 运行时消费的数据来源"：胶囊/标签/上下文长度可用；**会话文本聚合点仍缺**（记为待办，
 >   当前折中为用当前任务描述打标签）。
 > - 门禁：typecheck/lint 0；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 11 轮：召回意图 ↔ 胶囊内容适配**
+>
+> - 新增 `orchestration/context-recall-intent-blocks.ts`：
+>   `buildRecalledBlocksForNodes`（按意图顺序注入、缺失跳过、同节点去重）、
+>   `renderCapsuleRecallText`（紧凑摘要，不展开历史）、`intentFromPlan`（非 recall ⇒ 不写意图）。
+> - 反例 7 条：顺序 / 缺失跳过 / revision / 文本紧凑 / 去重 / 非召回不写 / 预算传递。
+> - 门禁：typecheck/lint 0；**1067 files / 6707 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
