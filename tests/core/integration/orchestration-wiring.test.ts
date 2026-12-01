@@ -172,7 +172,15 @@ describe("B6R-09 编排接入", () => {
     expect(callbackCount).toBe(50);
     const indexEntries = await ingestor.readIndex("mission-1");
     expect(indexEntries).toHaveLength(50);
-    expect(indexEntries[0]?.summaryPreview).toContain("报告 0");
+    /**
+     * 2026-12-01（run 94 修复）：**不假设毫秒唯一**。
+     *
+     * 50 条报告可能落在同一毫秒；旧断言假定"报告 0 一定是第一条"，在 overlayfs 上
+     * `readdir` 顺序不稳定即假失败。改为断言排序语义本身：按时间**非降**，且全部都在。
+     */
+    const timestamps = indexEntries.map((entry) => entry.recordedAtIso);
+    expect(timestamps).toEqual([...timestamps].sort((left, right) => left.localeCompare(right)));
+    expect(indexEntries.some((entry) => entry.summaryPreview.includes("报告 0"))).toBe(true);
     // 伪造来源不增加索引
     await expect(
       ingestor.ingestReport(

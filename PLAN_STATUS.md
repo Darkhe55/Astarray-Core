@@ -9654,3 +9654,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 反例 7 条：无标签排除 / Agent 隔离 / 当前段标签 / 已装配剔除 / 上下文未知 fail-closed /
 >   方向优先且预算 20% / 候选计数可观测。
 > - 门禁：typecheck/lint 0；**1065 files / 6694 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 9 轮修复：报告索引"同毫秒顺序不确定"（run 94 红）**
+>
+> - **现象**：run 94 仅 `gates (Node 20)` 红：`orchestration-wiring` 期望报告索引首条为「报告 0」，实得「报告 1」。
+> - **根因**：`readIndex` 只按 `recordedAtIso` 排序；50 条报告同毫秒 ⇒ 相对顺序取决于 `fs.readdir`
+>   （ext4/overlayfs 不保证创建序）⇒ 同数据不同平台结果不同。
+> - **修复（产品）**：排序追加 `reportId` 稳定次键（集合相同 ⇒ 顺序必然相同）。
+> - **修复（测试）**：改断言排序语义本身（时间非降 + 全量存在 + 含报告 0），不再假设毫秒唯一。
+> - 门禁：typecheck/lint 0；**1065 files / 6694 tests 全过**；test:scripts 74/74；隐私/解耦 ok。

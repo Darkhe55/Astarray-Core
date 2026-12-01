@@ -194,8 +194,17 @@ export class MainAgentReportArchiveIngestor {
         contentHash: report.contentHash,
       });
     }
-    return indexEntries.sort((left, right) =>
-      left.recordedAtIso.localeCompare(right.recordedAtIso),
+    /**
+     * W3 / 稳定性（2026-12-01，run 94）：**同一毫秒内的多条报告**必须有确定顺序。
+     *
+     * 只按 `recordedAtIso` 排序时，同毫秒条目的相对顺序取决于 `fs.readdir` 的返回顺序
+     * （ext4/overlayfs 不保证创建序）⇒ 同一份数据在不同平台上给出不同"第一条"。
+     * 追加 `reportId` 作为**稳定次键**：集合相同 ⇒ 顺序必然相同。
+     */
+    return indexEntries.sort(
+      (left, right) =>
+        left.recordedAtIso.localeCompare(right.recordedAtIso) ||
+        left.reportId.localeCompare(right.reportId),
     );
   }
 
