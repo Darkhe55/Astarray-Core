@@ -9720,3 +9720,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   快照**有界**（默认 64）。
 > - 反例 6 条：无记录不给顺序 / 全稳定不给顺序 / 频繁变化排后 / 哈希相同不算修改 / 分区出现消失不崩 / 快照有界。
 > - 门禁：typecheck/lint 0；**1071 files / 6729 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 16 轮：分析器接入运行时**
+>
+> - 装配器新增 `sectionOrderProvider?: () => order | undefined`（**每次装配求值**；显式 `sectionOrder` 优先）。
+> - 运行时：创建 `AssemblySectionChurnTracker` → provider 每次装配后 `recordPrompt` → 下一次装配取顺序；
+>   首次/全稳定 ⇒ `undefined` ⇒ **提示词逐字不变**。
+> - 本地全量一度红（`feedback-process` 投递 ack）：根因是**本地 dist 过期**（早于 `agent:` 前缀修复）；
+>   重新 `npm run build` 后 11/11 通过。**CI 每次全新构建，不受影响**。
+> - 门禁：typecheck/lint 0；**1071 files / 6723 tests 全过**；test:scripts 74/74；隐私/解耦 ok。

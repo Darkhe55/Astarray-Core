@@ -2,6 +2,7 @@
  * 公共应用运行时装配（T07D-R1-01）：CLI/TUI/SDK 共用同一装配入口。
  * 交互端口由界面层注入；本模块不依赖 TUI/GUI（依赖方向：core 不反向依赖界面）。
  */
+import { AssemblySectionChurnTracker } from "../orchestration/context-assembly-churn-tracker.js";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -3244,9 +3245,17 @@ export async function createApplicationRuntime(
   const contextRuntimeEventStore = new ContextRuntimeEventStore({
     baseDirectory: stateDirectory,
   });
-  const contextPromptProvider =
+  /**
+   * W3（2026-12-01 用户决策）：**装配扰动跟踪**——每次装配后记录各分区 revision，
+   * 下一次装配据此把"修改频率低"的分区前置（提升前缀缓存命中）。
+   *
+   * 首次装配 / 全稳定时 `orderForNextAssembly()` 返回 `undefined` ⇒ **提示词逐字不变**。
+   */
+  const contextAssemblyChurnTracker = new AssemblySectionChurnTracker();
+  const baseContextPromptProvider =
     options.contextPromptProvider ??
     createContextPromptProvider({
+      sectionOrderProvider: () => contextAssemblyChurnTracker.orderForNextAssembly(),
       globalDecisionStore,
       graphStore: contextGraphStore,
       maximumGlobalContextTokenCount: options.globalContextBudgetTokens ?? 4096,
@@ -4217,6 +4226,15 @@ const coordinationContextDeliveryPort = createCoordinationContextDeliveryPort({
   admissionController: coordinationContextAdmission,
   partitionKey: coordinationPartitionKey,
 });
+/**
+ * W3（2026-12-01）：装配扰动跟踪包装——**装配后记录、下一次装配前取顺序**。
+ * 首次装配 / 全稳定时顺序为 `undefined` ⇒ 提示词逐字不变。
+ */
+const contextPromptProvider = async (input: Parameters<ContextPromptProvider>[0]) => {
+  const assembled = await baseContextPromptProvider(input);
+  contextAssemblyChurnTracker.recordPrompt(assembled.promptText, new Date().toISOString());
+  return assembled;
+};
 const controller = new MainController({
     /** R93（②）：独立验收门禁需要裁决存储，否则裁决只校验、不落盘（身份目录在下方已传）。 */
     completionVerdictStore,

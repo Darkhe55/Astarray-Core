@@ -417,6 +417,13 @@ export interface ContextPromptProviderOptions {
    * 不增不减分区内容（详见 `context-assembly-section-order`）。
    */
   sectionOrder?: ReadonlyArray<AssemblySectionIdentifier>;
+  /**
+   * W3（2026-12-01）：**每次装配求值**的分区顺序提供者（可选）。
+   *
+   * 用于"按扰动统计动态调整顺序"：返回 `undefined` ⇒ 保持原顺序（与 `sectionOrder` 缺省一致）。
+   * 显式 `sectionOrder` 优先级更高（静态覆盖用于测试/诊断）。
+   */
+  sectionOrderProvider?: () => ReadonlyArray<AssemblySectionIdentifier> | undefined;
   recalledContextBlocksProvider?: (input: {
     readonly missionIdentifier: string | null;
     readonly agentInstanceIdentifier: string;
@@ -736,12 +743,16 @@ export function createContextPromptProvider(
       maximumPromptTokenCount: effectivePromptTokenLimit,
     });
     /** W3（2026-12-01）：给出分区顺序时只做整块重排；缺省逐字不变。 */
+    const effectiveSectionOrder =
+      options.sectionOrder !== undefined && options.sectionOrder.length > 0
+        ? options.sectionOrder
+        : options.sectionOrderProvider?.();
     const assembled =
-      options.sectionOrder === undefined || options.sectionOrder.length === 0
+      effectiveSectionOrder === undefined || effectiveSectionOrder.length === 0
         ? assembledRaw
         : {
             ...assembledRaw,
-            promptText: applyAssemblySectionOrder(assembledRaw.promptText, options.sectionOrder),
+            promptText: applyAssemblySectionOrder(assembledRaw.promptText, effectiveSectionOrder),
           };
     emitRuntimeEvent(assembled);
     /**
