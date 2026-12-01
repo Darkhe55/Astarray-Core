@@ -9712,3 +9712,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - `createContextPromptProvider` 新增可选 `sectionOrder`；未给 ⇒ 严格走原路径（全量既有提示词测试不变）。
 > - 反例 6 条：缺省逐字不变 / 整块移动（含附属小节）/ 未列出分区追加 / 自然顺序幂等 / 缺失与重复 / 标题次数不变。
 > - 门禁：typecheck/lint 0；**1070 files / 6717 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 15 轮：装配扰动跟踪器（分析器的数据来源）**
+>
+> - 新增 `orchestration/context-assembly-churn-tracker.ts`：每次装配按标题切块 + 内容哈希 → 分区 revision；
+>   `orderForNextAssembly()` 在**无记录或全稳定**时返回 `undefined`（零行为变化），否则给出"低频繁优先"顺序；
+>   快照**有界**（默认 64）。
+> - 反例 6 条：无记录不给顺序 / 全稳定不给顺序 / 频繁变化排后 / 哈希相同不算修改 / 分区出现消失不崩 / 快照有界。
+> - 门禁：typecheck/lint 0；**1071 files / 6729 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
