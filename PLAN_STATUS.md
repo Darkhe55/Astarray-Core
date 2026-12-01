@@ -9582,3 +9582,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   同标识幂等、resolved 保留历史、**读坏文件 fail-closed**（新增 `user-pending-store-*` 错误码）。
 > - 反例 6 条：读回/幂等/标记已处理/跨实例落盘/并发 12 条不丢/损坏文件明确报错。
 > - 门禁：typecheck/lint 0；**1059 files / 6650 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 3 轮：历史段落标签化（确定性算法 + 可替换接口）**
+>
+> - 用户追加决策：标签先用**确定性算法**、**预留决策模型接口**；20% 预算按实验调优 → 已记入决策文档。
+> - 新增 `orchestration/history-segment-labeler.ts`：14 个稳定标签、关键词 + 路径前缀规则、
+>   `direction-decision` 识别、`HistorySegmentLabeler` 接口（`labelerKind: deterministic | model`）、`sharesAnyLabel`。
+> - 反例 8 条：文档不误标 feature / 修复+路径 / 决策词 / 同输入同输出 / 空文本不崩 / **模型实现满足同一契约** / 同标签判定 / 词表固定。
+> - 门禁：typecheck/lint 0；**1060 files / 6658 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
