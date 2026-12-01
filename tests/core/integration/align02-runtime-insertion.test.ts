@@ -156,16 +156,38 @@ describe("ALIGN-02 运行中插入", () => {
       }
       expect(before).not.toBeNull();
 
-      const outcome = await runtime.controller.requestRuntimeTaskInsertion({
-        missionIdentifier: missionId,
-        requestIdentifier: "deferred-request-1",
-        expectedGroupRevision: before?.revision ?? 0,
-        anchorTaskIdentifier: null,
-        title: "推迟的任务",
-        description: "组已关闭",
-        acceptanceCriteria: "完成",
-        dependsOn: [],
-      });
+      /**
+       * 2026-12-01（run 97，Node 20）：**revision 冲突重试**（测试侧修正，断言不变）。
+       *
+       * 终态回执的写入与插入请求并发：读到 revision N 之后仍可能被推进到 N+1。
+       * 产品语义要求"不得盲目重试覆盖"，正确做法是**重新读取 revision 再提交**；
+       * 这里按该语义做有界重试，而不是把冲突当成断言失败。
+       */
+      let outcome: Awaited<ReturnType<typeof runtime.controller.requestRuntimeTaskInsertion>> | null =
+        null;
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const current = await store.readSequence(ownerAgentInstanceId, sequenceId);
+        try {
+          outcome = await runtime.controller.requestRuntimeTaskInsertion({
+            missionIdentifier: missionId,
+            requestIdentifier: "deferred-request-1",
+            expectedGroupRevision: current?.revision ?? 0,
+            anchorTaskIdentifier: null,
+            title: "推迟的任务",
+            description: "组已关闭",
+            acceptanceCriteria: "完成",
+            dependsOn: [],
+          });
+          break;
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.includes("组 revision 已变化")) {
+            throw error;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
+      expect(outcome, "插入请求未在重试窗口内完成").not.toBeNull();
+      if (outcome === null) throw new Error("unreachable");
       expect(outcome.outcome, outcome.reason).toBe("deferred-to-sequence");
       const deferredTaskIdentifier = outcome.taskIdentifier;
       expect(typeof deferredTaskIdentifier).toBe("string");

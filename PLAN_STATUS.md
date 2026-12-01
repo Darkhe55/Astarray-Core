@@ -9679,3 +9679,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   `renderCapsuleRecallText`（紧凑摘要，不展开历史）、`intentFromPlan`（非 recall ⇒ 不写意图）。
 > - 反例 7 条：顺序 / 缺失跳过 / revision / 文本紧凑 / 去重 / 非召回不写 / 预算传递。
 > - 门禁：typecheck/lint 0；**1067 files / 6707 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 11 轮修复：align02 插入请求的 revision 竞态（run 97 红）**
+>
+> - **现象**：run 97 仅 `gates (Node 20)` 红：`DomainError: 组 revision 已变化（现有 4，请求 5）`。
+> - **性质**：终态回执写入与插入请求并发 ⇒ 读到 N 后仍可能被推进到 N+1（非本次功能引入）。
+> - **修复（测试语义层）**：按产品语义"**重新读取 revision 再提交**"做有界重试；**断言未改**
+>   （仍要求 `deferred-to-sequence` 且节点真的加入）。
+> - 门禁：typecheck/lint 0；**1067 files / 6707 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
