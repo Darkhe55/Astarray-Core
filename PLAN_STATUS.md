@@ -9619,3 +9619,11 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   `undeliverable-notice/` 前缀供接地跳过级联）或 ②**待用户处理项**；**不携带原消息正文**。
 > - 反例 6 条：通知发件人 / 上报上级含链 / 幂等键稳定 / 无正文泄漏 / 到顶转待办 / 普通消息不误判。
 > - 门禁：typecheck/lint 0；**1063 files / 6679 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 7 轮：不可投递路由接线胶水**
+>
+> - 新增 `feedback-process/undeliverable-routing-wiring.ts`：地址未知 → 路由判定 → 构造 → 入队通知/写待办；
+>   通知输入**直接跳过**（防环）；异常**捕获不抛**（返回 `routing-failed`，消息留在池中）。
+> - 反例 6 条：通知发件人 / 上报上级 / 到顶写待办 / 通知跳过 / 入队异常不炸循环 / 系统来源无发件人。
+> - 门禁：typecheck/lint 0；**1064 files / 6685 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+> - 推送仍受网络阻塞：`be1517d8` + 本轮提交待补推。
