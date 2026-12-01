@@ -9687,3 +9687,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - **修复（测试语义层）**：按产品语义"**重新读取 revision 再提交**"做有界重试；**断言未改**
 >   （仍要求 `deferred-to-sequence` 且节点真的加入）。
 > - 门禁：typecheck/lint 0；**1067 files / 6707 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 12 轮：上下文装配分析器（修改频率 → 顺序）**
+>
+> - 新增 `orchestration/context-assembly-order-analyzer.ts`：
+>   `computeSectionModificationFrequencies`（相邻快照 revision 变化计数，回退也算，非法 revision 忽略）、
+>   `planSectionOrder`（**修改频率低者优先**，同频按标识升序保证确定性；未观测分区按 0 次处理；集合不增不减；理由可解释）。
+> - 反例 8 条：未修改计数 0 / 回退算修改 / 非法 revision 忽略 / 确定性排序 / 低频繁优先 /
+>   未观测优先 / 理由与去重 / 空输入。
+> - 门禁：typecheck/lint 0；**1068 files / 6715 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
