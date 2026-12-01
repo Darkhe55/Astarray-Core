@@ -294,6 +294,8 @@ describe("COMM-01-02（NEXT60 R37）：入口地址探测已接线", () => {
     });
     hello(parent);
     await parent.waitFor((message) => message.type === "ready", "ready");
+    /** 发送方身份先登记：否则入口按 S2 直接拒绝，测不到"地址未知"这条路径。 */
+    parent.emit({ type: "setAgentStatus", recipientId: "agent-1", status: "idle" });
 
     parent.emit({
       type: "enqueue",
@@ -310,8 +312,72 @@ describe("COMM-01-02（NEXT60 R37）：入口地址探测已接线", () => {
       "enqueued",
     );
 
-    /** 未登记收件人不得投递：入口默认 worker 已挂了 `isRecipientAddressKnown`。 */
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(parent.sentMessages.some((message) => message.type === "deliver")).toBe(false);
+    /**
+     * 未登记收件人**本身**不得被投递；同时（用户决策）应出现一条回给发件人的失败通知。
+     * 两种投递都检查，避免"消息被拒所以没有投递"这种假绿。
+     */
+    await parent.waitFor(
+      (message) =>
+        message.type === "deliver" &&
+        message.message.recipientId === "agent-1" &&
+        message.message.idempotencyKey.startsWith("undeliverable-notice/"),
+      "回给发件人的不可投递通知",
+    );
+    expect(
+      parent.sentMessages.some(
+        (message) =>
+          message.type === "deliver" &&
+          message.message.recipientId === "never-registered-agent",
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("COMM-01-02（用户决策）：未知收件人的上报", () => {
+  it("⑩ 收件人未知 ⇒ 不投递原消息，但把具体原因回给发件人", async () => {
+    const parent = new FakeParent();
+    runFeedbackProcessEntry(parent, {
+      defaultBaseDirectory: temporaryDirectory,
+      processExit: () => {},
+      writeStderr: () => {},
+    });
+    hello(parent);
+    await parent.waitFor((message) => message.type === "ready", "ready");
+    /** 发送方身份必须先登记（否则入口按 S2 拒绝来源）。 */
+    parent.emit({ type: "setAgentStatus", recipientId: "agent-1", status: "idle" });
+
+    parent.emit({
+      type: "enqueue",
+      requestId: "req-unknown-recipient-report",
+      message: {
+        ...validFeedbackMessage(),
+        messageId: "00000000-0000-4000-8000-000000000778",
+        recipientId: "never-registered-agent",
+        idempotencyKey: "unknown-report/1",
+      },
+    });
+    await parent.waitFor(
+      (message) => message.type === "enqueued" && message.requestId === "req-unknown-recipient-report",
+      "enqueued",
+    );
+
+    /** 发件人 agent-1 在夹具里已登记 ⇒ 通知应送到它（收件人 = agent-1）。 */
+    const notice = await parent.waitFor(
+      (message) =>
+        message.type === "deliver" &&
+        message.message.recipientId === "agent-1" &&
+        message.message.idempotencyKey.startsWith("undeliverable-notice/"),
+      "投递给发件人的不可投递通知",
+    );
+    const payload = (notice as { message: { payload: { failureReason?: string } } }).message.payload;
+    expect(payload.failureReason).toContain("never-registered-agent");
+
+    /** 原消息不得投递给未知收件人。 */
+    expect(
+      parent.sentMessages.some(
+        (message) =>
+          message.type === "deliver" && message.message.recipientId === "never-registered-agent",
+      ),
+    ).toBe(false);
   });
 });

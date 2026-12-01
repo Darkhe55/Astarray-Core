@@ -51,6 +51,13 @@ export interface DeliveryWorkerDependencies {
    * **未注入时行为完全不变**（向后兼容）。
    */
   isRecipientAddressKnown?(message: JournaledMessage): Promise<boolean>;
+  /**
+   * COMM-01-02（2026-12-01 用户决策）：地址未知时的**上报出口**（可选）。
+   *
+   * 钩子判定未知后调用：调用方据此把具体原因回给发件人 / 逐级上报 / 转"待用户处理"。
+   * 本类**不等待其业务结果**（上报失败不得阻断投递循环），异常由实现方自行记录。
+   */
+  onAddressUnknown?(message: JournaledMessage): Promise<void> | void;
 }
 
 /** 钩子拒绝时的可读理由（不含消息正文，避免把内容写进投递状态）。 */
@@ -109,6 +116,8 @@ export class DeliveryWorker {
     if (isRecipientAddressKnown !== undefined) {
       const isKnown = await isRecipientAddressKnown(nextMessage);
       if (!isKnown) {
+        /** 地址未知：先触发上报口（实现方自行兜错），消息仍留在池中。 */
+        await this.dependencies.onAddressUnknown?.(nextMessage);
         return {
           outcome: "recipient-not-a-known-agent",
           waitSeconds: DEFAULT_BACKOFF_RESET_SECONDS,

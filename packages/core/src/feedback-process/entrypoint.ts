@@ -11,6 +11,10 @@ import type { AgentStatus, FeedbackMessage, TransportHealth } from "../core/type
 import { feedbackMessageSchema } from "../core/schemas.js";
 import { deliverThenRecordReceipt } from "./delivery-receipt.js";
 import { DeliveryWorker } from "./delivery-worker.js";
+import { createDeliveryAddressProbe } from "./delivery-address-probe.js";
+import { createUndeliverableRoutingHandler } from "./undeliverable-routing-wiring.js";
+import { UserPendingItemsStore } from "./user-pending-items-store.js";
+import { AgentCreationRegistry, AgentAddressGuard } from "../orchestration/agent-parent-binding-store.js";
 import { createInProjectReplyRoutingGuard } from "../orchestration/in-project-reply-routing-guard.js";
 import { CommDeliveredMessageStore } from "../orchestration/comm-delivered-message-store.js";
 import { TaskStore } from "../infra/task-store.js";
@@ -367,15 +371,62 @@ export function runFeedbackProcessEntry(
           readonly journal: MailboxJournal;
           readonly deliverToAgent: (journaledMessage: JournaledMessage) => Promise<void>;
           readonly getRecipientStatus: (recipientId: string) => AgentStatus;
-        }) =>
-          new DeliveryWorker(
+        }) => {
+          /**
+           * COMM-01-02（2026-12-01 用户决策）：**并集口径 + 上报接线**。
+           *
+           * - 已知地址 = 状态表 OR 登记表；
+           * - 未知 ⇒ 走路由胶水：原因回发件人 / 沿 createdBy 上报 / 转"待用户处理"；
+           * - 通知用 system 来源入队并安排投递（不级联上报，胶水内已防环）。
+           */
+          const addressProbe =
+            baseDirectory === null ? undefined : createDeliveryAddressProbe({ baseDirectory });
+          const addressGuard =
+            baseDirectory === null
+              ? undefined
+              : new AgentAddressGuard({
+                  registry: new AgentCreationRegistry({ stateDirectory: baseDirectory }),
+                });
+          const userPendingStore =
+            baseDirectory === null
+              ? undefined
+              : new UserPendingItemsStore({ stateDirectory: baseDirectory });
+          const undeliverableRouter = createUndeliverableRoutingHandler({
+            isAddressKnown: async (agentInstanceId) => {
+              if (statuses.has(agentInstanceId)) return true;
+              return addressProbe === undefined ? false : await addressProbe(agentInstanceId);
+            },
+            resolveCreator: async (agentInstanceId) =>
+              addressGuard === undefined
+                ? null
+                : await addressGuard.resolveCreatorOf(agentInstanceId),
+            enqueueNotice: async (notice) => {
+              const activeJournal = journal;
+              if (activeJournal === null) throw new DomainError("journal-corrupted", "journal 未就绪，无法入队不可投递通知");
+              await activeJournal.enqueue(notice);
+              scheduleDeliveryAttempt(notice.recipientId, 0);
+            },
+            appendUserPending: async (item) => {
+              await userPendingStore?.appendItem(item);
+            },
+            nowIso: () => new Date().toISOString(),
+            writeStderr,
+          });
+          return new DeliveryWorker(
             {
               journal: workerInput.journal,
               deliverToAgent: workerInput.deliverToAgent,
               getRecipientStatus: workerInput.getRecipientStatus,
+              isRecipientAddressKnown: async (message) =>
+                statuses.has(message.recipientId) ||
+                (addressProbe === undefined ? false : await addressProbe(message.recipientId)),
+              onAddressUnknown: async (message) => {
+                await undeliverableRouter(message);
+              },
             },
             DEFAULT_MAX_DELIVERY_BACKOFF_SECONDS,
-          ));
+          );
+        });
       deliveryWorker = createDeliveryWorker({
         journal: createdJournal,
         deliverToAgent,
