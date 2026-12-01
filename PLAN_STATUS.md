@@ -9645,3 +9645,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - **修复**：入口地址判定**两形都认**（去 `agent:` 前缀后查状态表/登记表）；上报目标仍用裸 id。
 > - 反例：⑪ 收件人写 `agent:<id>` ⇒ 正常投递、**不产生**不可投递通知；coord02 恢复通过。
 > - 门禁：typecheck/lint 0；**1064 files / 6687 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-01 用户决策 · 第 9 轮：装配完成时的回访触发（协调层）**
+>
+> - 新增 `orchestration/context-recall-assembly-trigger.ts`：
+>   `buildRecallCandidates`（胶囊 + 按 Agent 的标签 → 候选；**无标签不参与**）、
+>   `planAssemblyTimeRecall`（当前会话打标签 → 剔除已装配 → 同标签/方向/近期 → 20% 预算）。
+> - 反例 7 条：无标签排除 / Agent 隔离 / 当前段标签 / 已装配剔除 / 上下文未知 fail-closed /
+>   方向优先且预算 20% / 候选计数可观测。
+> - 门禁：typecheck/lint 0；**1065 files / 6694 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
