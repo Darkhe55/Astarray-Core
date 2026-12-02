@@ -34,7 +34,7 @@ const runningServers: http.Server[] = [];
 
 beforeEach(async () => {
   stateDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "astarray-local-readonly-"));
-  workspaceDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "local-readonly-ws-"));
+  workspaceDirectory = await fs.mkdtemp(path.join(process.cwd(), ".tmp", "local-readonly-ws-"));
   await fs.writeFile(
     path.join(workspaceDirectory, "notes.txt"),
     SEARCH_TOKEN + " 命中内容\n",
