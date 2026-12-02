@@ -80,6 +80,7 @@ export const RUN_HISTORY_EVENT_KINDS: ReadonlyArray<RunHistoryEventKind> = [
   "tool-call",
   "tool-failure",
   "model-note",
+  "reasoning-note",
   "checkpoint",
   "resume-boundary",
 ];
@@ -89,6 +90,7 @@ const EVENT_KIND_LABELS: Readonly<Record<RunHistoryEventKind, string>> = {
   "tool-call": "工具调用",
   "tool-failure": "工具失败",
   "model-note": "过程说明",
+  "reasoning-note": "思考",
   checkpoint: "检查点",
   "resume-boundary": "恢复分界",
 };

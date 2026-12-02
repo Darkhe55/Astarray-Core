@@ -229,4 +229,26 @@ describe("OpenAI 兼容运行时：tool_call 标识", () => {
     expect(toolCallEvent).toBeDefined();
     expect((toolCallEvent as { callId: string }).callId.length).toBeGreaterThan(0);
   });
+
+  it("⑤ reasoning_content 必须产出 reasoningDelta，且不混进 textDelta", async () => {
+    const sseText =
+      openAiChunk({
+        choices: [{ delta: { reasoning_content: "先分析问题" }, finish_reason: null }],
+      }) +
+      openAiChunk({
+        choices: [{ delta: { content: "最终回答" }, finish_reason: "stop" }],
+      }) +
+      "data: [DONE]\n\n";
+    const events = await drainEvents(buildFetch(sseText));
+    const reasoning = events
+      .filter((event) => event.kind === "reasoningDelta")
+      .map((event) => (event as { deltaText: string }).deltaText)
+      .join("");
+    const text = events
+      .filter((event) => event.kind === "textDelta")
+      .map((event) => (event as { deltaText: string }).deltaText)
+      .join("");
+    expect(reasoning).toBe("先分析问题");
+    expect(text).toBe("最终回答");
+  });
 });

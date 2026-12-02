@@ -22,6 +22,7 @@ export type RunHistoryEventKind =
   | "tool-call"
   | "tool-failure"
   | "model-note"
+  | "reasoning-note"
   | "checkpoint"
   | "resume-boundary";
 

@@ -276,6 +276,8 @@ export class WorkerAgent {
   /** R85：最近一次工具失败的 errorCode（用于结构化失败码，成功后清空）。 */
   private lastToolFailureCode: string | null = null;
   private readonly outputTextChunks: string[] = [];
+  /** 2026-12-02：Provider 返回的推理/思考增量（与最终回复分开）。 */
+  private readonly reasoningTextChunks: string[] = [];
   /** 本轮尚未被同工具成功调用覆盖的写操作失败。 */
   private readonly unresolvedMutatingToolFailures = new Set<string>();
   /**
@@ -827,6 +829,9 @@ export class WorkerAgent {
         case "textDelta":
           this.outputTextChunks.push(event.deltaText);
           break;
+        case "reasoningDelta":
+          this.reasoningTextChunks.push(event.deltaText);
+          break;
         case "toolCallRequested":
           this.lastToolCall = {
             toolName: event.toolName,
@@ -1019,6 +1024,25 @@ export class WorkerAgent {
      * 此前 worker 只记录工具调用，纯文本回复不会出现在任何历史里 ⇒ GUI 聊天区
      * 只有提示词、没有 Agent 回应（用户实测）。
      */
+    const finalReasoningText = this.reasoningTextChunks.join("");
+    if (
+      finalReasoningText.trim() !== "" &&
+      this.options.runHistoryStore !== undefined &&
+      this.options.runHistoryStore !== null
+    ) {
+      void this.options.runHistoryStore
+        .appendEvent({
+          missionIdentifier: this.options.missionId,
+          event: {
+            eventIdentifier:
+              "reasoning-note:" + this.options.missionId + ":" + this.options.task.id + ":" + String(Date.now()),
+            kind: "reasoning-note",
+            recordedAtIso: new Date().toISOString(),
+            payloadJson: JSON.stringify({ text: finalReasoningText }),
+          },
+        })
+        .catch(() => undefined);
+    }
     const finalOutputText = this.outputTextChunks.join("");
     if (
       finalOutputText.trim() !== "" &&

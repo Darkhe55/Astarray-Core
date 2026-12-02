@@ -281,6 +281,24 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
         if (delta?.content !== undefined && delta.content !== null) {
           yield { kind: "textDelta", deltaText: delta.content };
         }
+        /**
+         * 2026-12-02：部分 OpenAI 兼容 Provider 把思考放在 reasoning_content /
+         * reasoning 字段；不采信就会表现为“没有思考内容”。只把非空字符串当作增量，
+         * 未知结构忽略，绝不把数组/对象硬转成文本。
+         */
+        const reasoningDelta = (delta as {
+          reasoning_content?: unknown;
+          reasoning?: unknown;
+        } | undefined);
+        const reasoningText =
+          typeof reasoningDelta?.reasoning_content === "string"
+            ? reasoningDelta.reasoning_content
+            : typeof reasoningDelta?.reasoning === "string"
+              ? reasoningDelta.reasoning
+              : null;
+        if (reasoningText !== null && reasoningText !== "") {
+          yield { kind: "reasoningDelta", deltaText: reasoningText };
+        }
         for (const toolCallDelta of delta?.tool_calls ?? []) {
           const toolCallIndex = toolCallDelta.index ?? 0;
           /**

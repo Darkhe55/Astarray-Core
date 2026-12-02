@@ -15,6 +15,11 @@ export type AgentEvent =
       deltaText: string;
     }
   | {
+      /** 2026-12-02：Provider 的推理/思考增量（与最终回复分开记录）。 */
+      kind: "reasoningDelta";
+      deltaText: string;
+    }
+  | {
       kind: "toolCallRequested";
       callId: string;
       toolName: string;
