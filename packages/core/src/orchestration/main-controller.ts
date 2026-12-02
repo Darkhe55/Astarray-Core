@@ -5403,8 +5403,8 @@ export class MainController {
       agentId: input.agentInstanceId,
       systemPrompt: input.systemPrompt,
       userPrompt: input.userPrompt,
-      availableToolDescriptors: [],
-      maxLoopIterations: 1,
+      availableToolDescriptors: [...(input.tools?.toolDescriptors ?? [])],
+      maxLoopIterations: input.tools === undefined ? 1 : 3,
     };
     const budget = this.options.mainAgentTurnBudgetMilliseconds ?? MAIN_AGENT_TURN_BUDGET_MILLISECONDS;
     let answerText = "";
