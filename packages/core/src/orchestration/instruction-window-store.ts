@@ -389,6 +389,34 @@ export class InstructionWindowStore {
   }
 
   /**
+   * 2026-12-02：**重启对账**。
+   *
+   * 任务记录只活在进程内；进程退出后，上一条 `dispatched` 指令不可能再收到回执，
+   * 若不释放，槽位会被永久占满 ⇒ 之后所有新消息都只排队（GUI 表现为"消息被吞"）。
+   *
+   * 只在应用启动、尚未接收任何新任务时调用：把上个进程留下的非终态指令标为
+   * `failed` 并清空队列，随后由新的准入重新占位。排队但从未派发的指令不再补位
+   * （它们的任务记录已随进程消失，补位只会得到空记录）。
+   */
+  async reconcileAfterRestart(nowIso: string = new Date().toISOString()): Promise<{
+    releasedInstructionCount: number;
+  }> {
+    await this.loadFromDisk();
+    let releasedInstructionCount = 0;
+    for (const instruction of this.instructionsByIdentifier.values()) {
+      if (TERMINAL_STATES.has(instruction.state)) continue;
+      instruction.state = "failed";
+      instruction.updatedAtIso = nowIso;
+      releasedInstructionCount += 1;
+    }
+    this.queuedOrder = [];
+    if (releasedInstructionCount > 0) {
+      await this.persist();
+    }
+    return { releasedInstructionCount };
+  }
+
+  /**
    * 提交回执（**候选**）：本地核对 revision 与任务关联后才释放槽位并补位。
    */
   async submitReceipt(receipt: InstructionReceipt): Promise<SubmitReceiptResult> {

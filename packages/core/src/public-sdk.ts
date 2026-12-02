@@ -2327,7 +2327,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     for (const environmentRegistration of options.executionEnvironmentRegistrations ?? []) {
       runtime.executionEnvironmentRegistry.register(environmentRegistration);
     }
-    return new AstarrayApplicationFacade(runtime, {
+    const facade = new AstarrayApplicationFacade(runtime, {
       ...(options.gitIntegration === undefined
         ? {}
         : { gitIntegration: options.gitIntegration }),
@@ -2405,6 +2405,20 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       installationInquiryRegistry,
       permissionAskDefaultLifetimeSeconds: options.permissionAskDefaultLifetimeSeconds ?? null,
     });
+    /**
+     * 2026-12-02：新进程启动时对账指令窗口。
+     * 上个进程留下的 `dispatched` 指令不会再收到回执，必须在接收新任务前释放，
+     * 否则新消息会永久排队（任务记录已随进程消失，无法再派发）。
+     */
+    await facade.reconcileInstructionWindowAfterRestart();
+    return facade;
+  }
+
+  /** 2026-12-02：启动对账：释放上个进程遗留的指令窗口槽位。 */
+  private async reconcileInstructionWindowAfterRestart(): Promise<void> {
+    if (this.stateDirectory === null) return;
+    const store = await this.getInstructionWindowStore();
+    await store.reconcileAfterRestart();
   }
 
   /** G1（第 245 轮）：Git 集成配置（null ⇒ 未启用）。 */

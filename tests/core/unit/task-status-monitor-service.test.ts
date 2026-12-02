@@ -144,4 +144,23 @@ describe("MISSION-WRITE-01：任务状态监视器服务", () => {
     expect(intervals[1]?.cleared).toBe(true);
     expect(service.getActiveTaskIdentifiers()).toEqual([]);
   });
+  it("③ 结果捕获抛错时仍须释放槽位（防止窗口永久占满）", async () => {
+    const { service, ports, records } = buildService({
+      queryMissionStatus: async () => ({ summary: { status: "blocked" }, taskChain: null }),
+      mapMissionStatus: () => "blocked",
+      isTerminalStatus: (status) => status === "blocked",
+      captureAuthoritativeResult: vi.fn(async () => {
+        throw new Error("失败链不可捕获");
+      }),
+    });
+    const item = record();
+    records.set("task-1", item);
+    await service.pollOnce("task-1");
+    expect(ports.emitTaskFinished).toHaveBeenCalledWith({
+      taskIdentifier: "task-1",
+      status: "blocked",
+      revision: 0,
+    });
+    expect(ports.releaseInstructionSlot).toHaveBeenCalledWith(item, "blocked");
+  });
 });

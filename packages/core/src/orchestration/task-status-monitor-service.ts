@@ -99,7 +99,15 @@ export class TaskStatusMonitorService {
     record.status = status;
     if (this.ports.isTerminalStatus(status)) {
       this.stop(taskIdentifier);
-      await this.ports.captureAuthoritativeResult(record);
+      /**
+       * 2026-12-02：结果捕获失败（例如 blocked 任务的失败链）不得阻止槽位释放。
+       * 否则指令窗口永久被占满，后续提交全部排队 ⇒ GUI 表现为"发消息被吞"。
+       */
+      try {
+        await this.ports.captureAuthoritativeResult(record);
+      } catch {
+        // 捕获失败不改终态；释放槽位仍必须发生。
+      }
       if (this.ports.isClosed()) {
         return;
       }
@@ -113,7 +121,7 @@ export class TaskStatusMonitorService {
        *
        * 释放依据是"任务终态 + 已提交回执"，**不等待下级成果**。
        */
-      await this.ports.releaseInstructionSlot(record, status);
+      await this.ports.releaseInstructionSlot(record, status).catch(() => undefined);
       return;
     }
     this.ports.emitTaskStatus({
