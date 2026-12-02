@@ -56,4 +56,29 @@ describe("proposeEnvironment 工具", () => {
     expect(result.outputText).toContain("\"status\":\"pending\"");
     expect(result.outputText).not.toContain("approved");
   });
+
+  it("② runInstalledEnvironmentCommand 走注入端口", async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), "astarray-env-tool-"));
+    directories.push(base);
+    const context = {
+      workspaceBoundary: new WorkspaceBoundary(base),
+      requestingAgentInstanceId: "agent-child",
+      runInstalledEnvironmentCommand: async (input: {
+        proposalIdentifier: string;
+        command: string;
+      }) => ({
+        proposalIdentifier: input.proposalIdentifier,
+        command: input.command,
+        exitCode: 0,
+        stdout: "ran",
+        stderr: "",
+      }),
+    } as unknown as BuiltinToolExecutionContext;
+    const result = await executeBuiltinTool(
+      "runInstalledEnvironmentCommand",
+      JSON.stringify({ proposalIdentifier: "proposal-1", command: "agent command" }),
+      context,
+    );
+    expect(result.outputText).toContain("ran");
+  });
 });

@@ -6,6 +6,8 @@ import { AssemblySectionChurnTracker } from "../orchestration/context-assembly-c
 import { buildProjectOverview } from "../orchestration/project-overview.js";
 import { ArtifactManifestStore, evaluateDocumentArtifactManifestGuard } from "../orchestration/artifact-manifest-store.js";
 import { EnvironmentProposalStore } from "../orchestration/environment-proposal-store.js";
+import { InstalledEnvironmentCommandRunner } from "../orchestration/installed-environment-command-runner.js";
+import { ProcessExecutionInstallRunner } from "../orchestration/process-execution-install-runner.js";
 import { HistorySegmentLabelStore } from "../orchestration/history-segment-label-store.js";
 import { InMemoryRecallIntentStore } from "../orchestration/in-memory-recall-intent-store.js";
 import { buildRecalledBlocksForNodes } from "../orchestration/context-recall-intent-blocks.js";
@@ -3858,6 +3860,64 @@ export async function createApplicationRuntime(
       collaborationInboxReadPort,
       artifactManifestStore: new ArtifactManifestStore({ stateDirectory }),
       environmentProposalStore: new EnvironmentProposalStore({ stateDirectory }),
+      runInstalledEnvironmentCommand: async (commandInput) => {
+        const proposalStore = new EnvironmentProposalStore({ stateDirectory });
+        const record = await proposalStore.get(
+          commandInput.proposalIdentifier,
+          input.projectIdentifier ?? "workspace",
+        );
+        if (record === null || record.status !== "approved" || record.installationPlan === null) {
+          throw new Error("拒绝执行：环境未获批准。");
+        }
+        const environmentIdentifier =
+          "installed-" + commandInput.proposalIdentifier.replace(/[^A-Za-z0-9._-]/g, "_");
+        const executablePath =
+          process.platform === "win32"
+            ? path.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "cmd.exe")
+            : "/bin/sh";
+        if (!executionEnvironmentRegistry.has(environmentIdentifier)) {
+          executionEnvironmentRegistry.register({
+            environmentIdentifier,
+            toolchainVersion: "agent-installed-environment",
+            executableIdentifiers: { installer: executablePath },
+            allowedInputProjectRelativePrefixes: ["."],
+            allowedOutputProjectRelativePrefixes: ["."],
+            resourcePolicy: {
+              maximumCpuMilliseconds: 300_000,
+              maximumMemoryBytes: 512 * 1024 * 1024,
+              maximumProcessCount: 8,
+              maximumDiskBytes: 512 * 1024 * 1024,
+            },
+            isNetworkAllowed: false,
+          });
+        }
+        const runner = new ProcessExecutionInstallRunner({
+          controller: input.processExecutionController ?? processExecutionController,
+          ownership: input.processExecutionOwnership ?? {
+            projectIdentifier: input.projectIdentifier ?? "workspace",
+            agentInstanceIdentifier: input.agentInstanceId,
+            missionIdentifier: input.missionIdentifier ?? null,
+            taskIdentifier: input.taskIdentifier ?? null,
+            attemptNumber: 1,
+            authorizationRevision: 1,
+          },
+          environmentIdentifier,
+          executableIdentifier: "installer",
+        });
+        return await new InstalledEnvironmentCommandRunner({
+          store: proposalStore,
+          runner,
+          stateDirectory,
+        }).run({
+          proposalIdentifier: commandInput.proposalIdentifier,
+          projectIdentifier: input.projectIdentifier ?? "workspace",
+          projectRootPath: input.workspaceRootPath ?? taskWorkspaceBoundary.getWorkspaceRoot(),
+          command: commandInput.command,
+          ...(commandInput.timeoutMilliseconds === undefined
+            ? {}
+            : { timeoutMilliseconds: commandInput.timeoutMilliseconds }),
+        });
+      },
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),

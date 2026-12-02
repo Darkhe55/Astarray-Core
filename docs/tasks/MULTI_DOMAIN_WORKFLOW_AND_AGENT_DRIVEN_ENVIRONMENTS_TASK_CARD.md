@@ -213,7 +213,7 @@ Agent 负责：调研当前生态、选择方案、说明版本/风险、生成�
 - 领域专用封装由 Agent 在项目内生成脚本/配置，不进入 Core；
 - Core 不新增“ffmpeg 工具”“Photoshop 工具”等硬编码工具；
 - 任务结束后可清理环境；
-- 项目可锁定本次使用的命令/版本，便于复现。\n- 已实现 `InstalledEnvironmentCommandRunner`：只允许已批准安装目录内运行 Agent 命令，记录退出码/输出/审计；单测 2/2；\n- 尚未作为 Worker/主 Agent 工具暴露。
+- 项目可锁定本次使用的命令/版本，便于复现。\n- 已实现 `InstalledEnvironmentCommandRunner`：只允许已批准安装目录内运行 Agent 命令，记录退出码/输出/审计；单测 2/2；\n- 已作为 Worker 工具 `runInstalledEnvironmentCommand` 暴露：只允许 approved 环境，走安装目录 runner；工具单测 2/2。
 
 ### C7 安全、完整性与责任边界
 

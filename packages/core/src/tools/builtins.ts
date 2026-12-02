@@ -58,6 +58,11 @@ export interface BuiltinToolExecutionContext {
   /** A3（2026-12-03）：文档产物清单存储；未装配时登记工具明确失败。 */
   artifactManifestStore?: ArtifactManifestStore | null;
   environmentProposalStore?: EnvironmentProposalStore | null;
+  runInstalledEnvironmentCommand?: (input: {
+    readonly proposalIdentifier: string;
+    readonly command: string;
+    readonly timeoutMilliseconds?: number;
+  }) => Promise<unknown>;
   projectIdentifier?: string;
   missionIdentifier?: string;
   temporaryDirectoryPath: string;
@@ -1042,6 +1047,25 @@ export async function executeBuiltinTool(
     }
     case "registerArtifactManifest": {
       return await executeRegisterArtifactManifest(args, executionContext);
+    }
+    case "runInstalledEnvironmentCommand": {
+      const run = executionContext.runInstalledEnvironmentCommand;
+      if (run === undefined) {
+        throw new Error("runInstalledEnvironmentCommand 不可用：执行端口未装配");
+      }
+      const proposalIdentifier = args["proposalIdentifier"];
+      const command = args["command"];
+      if (typeof proposalIdentifier !== "string" || typeof command !== "string" || command.trim() === "") {
+        throw new Error("runInstalledEnvironmentCommand 参数非法");
+      }
+      const result = await run({
+        proposalIdentifier,
+        command,
+        ...(typeof args["timeoutMilliseconds"] === "number"
+          ? { timeoutMilliseconds: args["timeoutMilliseconds"] }
+          : {}),
+      });
+      return { outputText: JSON.stringify(result), isSideEffectFree: false };
     }
     case "proposeEnvironment": {
       return await executeProposeEnvironment(args, executionContext);

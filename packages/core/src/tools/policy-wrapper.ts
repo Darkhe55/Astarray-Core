@@ -129,6 +129,11 @@ export interface PolicyWrapperOptions {
   /** A3：文档清单登记工具需要的存储与归属。 */
   artifactManifestStore?: ArtifactManifestStore | null;
   environmentProposalStore?: EnvironmentProposalStore | null;
+  runInstalledEnvironmentCommand?: (input: {
+    readonly proposalIdentifier: string;
+    readonly command: string;
+    readonly timeoutMilliseconds?: number;
+  }) => Promise<unknown>;
   projectIdentifier?: string;
   missionIdentifier?: string;
   /** GUI-03-06：工具成功产生结构化产物时的接收器（身份由装配层捕获）。 */
@@ -511,6 +516,9 @@ export class PolicyWrapper implements ToolPort {
             this.options.processExecutionOwnership ?? null,
           artifactManifestStore: this.options.artifactManifestStore ?? null,
           environmentProposalStore: this.options.environmentProposalStore ?? null,
+          ...(this.options.runInstalledEnvironmentCommand === undefined
+            ? {}
+            : { runInstalledEnvironmentCommand: this.options.runInstalledEnvironmentCommand }),
           ...(this.options.projectIdentifier === undefined
             ? {}
             : { projectIdentifier: this.options.projectIdentifier }),
