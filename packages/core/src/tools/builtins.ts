@@ -50,8 +50,14 @@ import {
   type ProcessExecutionOwnership,
 } from "../execution/execution-contract.js";
 
+import type { ArtifactManifestStore } from "../orchestration/artifact-manifest-store.js";
+
 export interface BuiltinToolExecutionContext {
   workspaceBoundary: WorkspaceBoundary;
+  /** A3（2026-12-03）：文档产物清单存储；未装配时登记工具明确失败。 */
+  artifactManifestStore?: ArtifactManifestStore | null;
+  projectIdentifier?: string;
+  missionIdentifier?: string;
   temporaryDirectoryPath: string;
   requestingAgentInstanceId: string;
   backupServicePort: ToolBackupServicePort | null;
@@ -247,6 +253,40 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
         filePath: { type: "string" },
         content: { type: "string" },
       },
+    },
+  },
+  {
+    name: "registerArtifactManifest",
+    summary: "登记文档产物清单（摘要/关键点/章节），不复制文件正文",
+    category: "restricted",
+    mutationKind: "none",
+    backupPolicy: "not-required",
+    authorizationPolicy: "standard",
+    supportedTaskTypes: ["data", "doc", "code"],
+    isIdempotent: false,
+    inputSchema: {
+      type: "object",
+      properties: {
+        artifactPath: { type: "string" },
+        title: { type: "string" },
+        summary: { type: "string" },
+        keyPoints: { type: "array", items: { type: "string" } },
+        sections: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              anchor: { type: "string" },
+              summary: { type: "string" },
+            },
+            required: ["title", "anchor"],
+          },
+        },
+        mimeType: { type: "string" },
+        artifactIdentifier: { type: "string" },
+      },
+      required: ["artifactPath", "title", "summary", "keyPoints"],
     },
   },
   {
@@ -959,6 +999,9 @@ export async function executeBuiltinTool(
     case "factVerification": {
       return await executeFactVerification(args, executionContext);
     }
+    case "registerArtifactManifest": {
+      return await executeRegisterArtifactManifest(args, executionContext);
+    }
     case "processExecution": {
       return await executeProcessExecution(args, executionContext);
     }
@@ -976,6 +1019,61 @@ export async function executeBuiltinTool(
  * - `start` 必须由 harness 注入归属（模型不能自报 project/mission/attempt）；
  * - 输出是结构化摘要，不含真实可执行入口、宿主路径或未扫描的原始输出。
  */
+async function executeRegisterArtifactManifest(
+  args: Record<string, unknown>,
+  executionContext: BuiltinToolExecutionContext,
+): Promise<{ outputText: string; isSideEffectFree: boolean }> {
+  const store = executionContext.artifactManifestStore ?? null;
+  if (store === null) {
+    throw new Error("registerArtifactManifest 不可用：文档清单存储未装配");
+  }
+  const artifactPath = args["artifactPath"];
+  const title = args["title"];
+  const summary = args["summary"];
+  const keyPoints = args["keyPoints"];
+  if (typeof artifactPath !== "string" || artifactPath.trim() === "") {
+    throw new Error("registerArtifactManifest 参数 artifactPath 缺失或非法");
+  }
+  if (typeof title !== "string" || title.trim() === "") {
+    throw new Error("registerArtifactManifest 参数 title 缺失或非法");
+  }
+  if (typeof summary !== "string" || summary.trim() === "") {
+    throw new Error("registerArtifactManifest 参数 summary 缺失或非法");
+  }
+  if (!Array.isArray(keyPoints) || keyPoints.some((point) => typeof point !== "string")) {
+    throw new Error("registerArtifactManifest 参数 keyPoints 非法");
+  }
+  const sections = Array.isArray(args["sections"])
+    ? args["sections"].filter(
+        (section): section is { title: string; anchor: string; summary?: string } =>
+          typeof section === "object" &&
+          section !== null &&
+          typeof (section as Record<string, unknown>)["title"] === "string" &&
+          typeof (section as Record<string, unknown>)["anchor"] === "string",
+      )
+    : [];
+  const manifest = await store.register({
+    projectIdentifier: executionContext.projectIdentifier ?? "workspace",
+    projectRootPath: executionContext.workspaceBoundary.getWorkspaceRoot(),
+    artifactPath,
+    title,
+    summary,
+    keyPoints: keyPoints as string[],
+    sections: sections.map((section) => ({
+      title: section.title,
+      anchor: section.anchor,
+      summary: typeof section.summary === "string" ? section.summary : "",
+    })),
+    ...(typeof args["mimeType"] === "string" ? { mimeType: args["mimeType"] } : {}),
+    ...(typeof args["artifactIdentifier"] === "string"
+      ? { artifactIdentifier: args["artifactIdentifier"] }
+      : {}),
+    createdByAgentInstanceIdentifier: executionContext.requestingAgentInstanceId,
+    sourceMissionIdentifier: executionContext.missionIdentifier ?? null,
+  });
+  return { outputText: JSON.stringify(manifest), isSideEffectFree: false };
+}
+
 async function executeProcessExecution(
   args: Record<string, unknown>,
   executionContext: BuiltinToolExecutionContext,

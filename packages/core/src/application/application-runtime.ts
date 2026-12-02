@@ -3855,6 +3855,13 @@ export async function createApplicationRuntime(
        */
       taskSequenceStatusController: sequenceStatusController,
       collaborationInboxReadPort,
+      artifactManifestStore: new ArtifactManifestStore({ stateDirectory }),
+      ...(input.projectIdentifier === undefined
+        ? {}
+        : { projectIdentifier: input.projectIdentifier }),
+      ...(input.missionIdentifier === undefined
+        ? {}
+        : { missionIdentifier: input.missionIdentifier }),
       /** REPAIR（T07E-04）：把任务链预算透传给策略包装层（未传则不生效）。 */
       ...(input.taskChainCumulativeBudget === undefined
         ? {}

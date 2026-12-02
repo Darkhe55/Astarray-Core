@@ -138,7 +138,7 @@ presentArtifact
 - 主 Agent 只读 manifest；
 - 单测：越界路径拒绝、摘要超长拒绝、hash 不一致拒绝、重复 artifactId 拒绝。\n- 已实现 `artifact-manifest-store.ts`：真实文件 hash/大小校验、项目根边界、摘要长度、关键点、章节 anchor、重复 ID；\n- 单测 3/3；manifest 不含文件正文。
 
-### A3 下级文档产出协议
+### A3 下级文档产出协议——工具已实现 2026-12-03
 
 - 三级 Agent 的文档任务必须输出：
   - 文档文件；
@@ -146,7 +146,7 @@ presentArtifact
   - 一段“给主 Agent 的摘要”，不超过预算；
 - 不允许把全文塞进 `model-note`；
 - 如果模型只返回全文而没有 manifest，核心必须拒绝并提示重做；
-- 集成测试：子任务生成 markdown + manifest，主上下文只出现摘要。
+- 已实现 Worker 工具 `registerArtifactManifest`：真实文件 hash/大小校验后登记；返回 manifest，不返回正文；\n- 工具单测 2/2；未登记时拒绝“已完成”的强制协议留待 A5。\n- 集成测试：子任务生成 markdown + manifest，主上下文只出现摘要。
 
 ### A4 主 Agent 总览/呈现工具——工具已实现 2026-12-03
 

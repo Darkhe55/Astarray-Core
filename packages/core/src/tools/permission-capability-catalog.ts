@@ -117,6 +117,8 @@ const DEFAULT_TOOL_CAPABILITY_MAPPINGS: Record<string, string[]> = {
   /** WIRING-04-05：按需回访已关闭节点是**只读**操作，复用项目读取权限。 */
   recallClosedContext: ["project.read"],
   listDirectory: ["project.read"],
+  /** A3（2026-12-03）：登记文档清单只读取文件做 hash，不产生项目正文写入。 */
+  registerArtifactManifest: ["project.read"],
   writeFileTemporary: ["project.create"],
   // 仅新建（不覆盖）：Assist 下 project.create 默认 ask，需显式授权
   createProjectFile: ["project.create"],
