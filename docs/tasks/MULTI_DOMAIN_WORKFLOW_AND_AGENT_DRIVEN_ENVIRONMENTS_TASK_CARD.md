@@ -205,7 +205,7 @@ Agent 负责：调研当前生态、选择方案、说明版本/风险、生成�
   - 时间；
 - 软件**不判断版本是否合适**；
 - 探测失败时任务不能声称成功；
-- 探测通过也只代表“该命令可用”，不代表质量/兼容性保证。\n- 已实现 `CapabilityProbeStore` 与 facade `probeInstalledEnvironment`：执行 Agent 提供的探测命令，记录退出码/输出，`appVersionAssessment=not-performed`；单测 1/1；\n- GUI 探测入口待接。
+- 探测通过也只代表“该命令可用”，不代表质量/兼容性保证。\n- 已实现 `CapabilityProbeStore` 与 facade `probeInstalledEnvironment`：执行 Agent 提供的探测命令，记录退出码/输出，`appVersionAssessment=not-performed`；单测 1/1；\n- GUI 已增加探测命令/包声明输入与“执行探测”，显示退出码并提示软件未做版本评价。
 
 ### C6 动态使用与适配
 
