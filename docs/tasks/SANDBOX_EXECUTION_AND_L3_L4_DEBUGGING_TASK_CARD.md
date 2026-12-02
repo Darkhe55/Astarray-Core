@@ -74,7 +74,7 @@
   - 关闭/缺失 helper 时显示不可用原因；
   - `processExecution start` 不再返回 backend unsupported。
 
-### B3 三级/四级执行工具授权——未完成
+### B3 三级/四级执行工具授权——契约已实现，Worker 现场待验证
 
 - 为执行型任务建立明确的授权组合：
   ```text

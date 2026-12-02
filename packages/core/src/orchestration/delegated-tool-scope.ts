@@ -46,3 +46,26 @@ export function parseDelegationManageRequest(
     return null;
   }
 }
+/**
+ * B3（2026-12-03）：执行/调试任务的显式工具组合。
+ *
+ * 仍然必须由上级在 allowedToolNames 中显式给出；这里只是给出
+ * “可执行验收所需的最小集合”，不构成默认授权。
+ */
+export const EXECUTION_TASK_TOOL_NAMES = [
+  "readFile",
+  "listDirectory",
+  "searchProjectText",
+  "createProjectFile",
+  "writeFileTemporary",
+  "processExecution",
+] as const;
+
+export function resolveExecutionTaskToolNames(input: {
+  readonly hierarchyLevel: number;
+  readonly grantedToolNames: ReadonlyArray<string>;
+}): ReadonlyArray<string> {
+  if (input.hierarchyLevel < 3) return [];
+  const granted = new Set(input.grantedToolNames);
+  return EXECUTION_TASK_TOOL_NAMES.filter((toolName) => granted.has(toolName));
+}

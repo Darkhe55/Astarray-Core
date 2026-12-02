@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  EXECUTION_TASK_TOOL_NAMES,
   filterToolDescriptorsByAllowedNames,
   parseDelegationManageRequest,
   resolveDelegatedToolScope,
+  resolveExecutionTaskToolNames,
 } from "../../../packages/core/src/orchestration/delegated-tool-scope.js";
 
 describe("委托工具范围", () => {
@@ -50,5 +52,16 @@ describe("委托工具范围", () => {
     expect(parseDelegationManageRequest(JSON.stringify({ action: "pause", missionIdentifiers: ["m-1"] }))).toBeNull();
     expect(parseDelegationManageRequest(JSON.stringify({ action: "cancel", missionIdentifiers: [] }))).toBeNull();
     expect(parseDelegationManageRequest("not-json")).toBeNull();
+  });
+
+  it("⑤ 执行任务预设只保留显式授予的执行工具", () => {
+    const granted = ["readFile", "processExecution", "writeFileTemporary", "gitReadonlyView"];
+    expect(resolveExecutionTaskToolNames({ hierarchyLevel: 3, grantedToolNames: granted })).toEqual([
+      "readFile",
+      "writeFileTemporary",
+      "processExecution",
+    ]);
+    expect(resolveExecutionTaskToolNames({ hierarchyLevel: 2, grantedToolNames: granted })).toEqual([]);
+    expect(EXECUTION_TASK_TOOL_NAMES).toContain("processExecution");
   });
 });
