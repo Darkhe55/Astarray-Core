@@ -45,6 +45,23 @@ describe("主 Agent 显式命令通道", () => {
       const createdId = createdIdMatch![0]!;
       expect(created.replyText).toContain("验收次级");
 
+      await facade.registerAgentProfile({
+        agentInstanceIdentifier: "agent-main-b",
+        projectIdentifier: "project-b",
+        displayName: "B 项目主 Agent",
+        hierarchyLevel: 1,
+        parentAgentInstanceIdentifier: null,
+      });
+      const crossProject = await facade.submitConversationTurn({
+        sessionId: "session-command",
+        prompt: "跨项目发送给 agent-main-b（项目 project-b）：你好",
+        projectIdentifier: "project-a",
+        targetAgentHierarchyLevel: 1,
+        targetAgentInstanceIdentifier: "agent-main",
+      });
+      if (crossProject.kind !== "reply") throw new Error("expected reply");
+      expect(crossProject.replyText).toContain("已跨项目发送消息");
+
       const listed = await facade.submitConversationTurn({
         sessionId: "session-command",
         prompt: "列出项目内有哪些 Agent",

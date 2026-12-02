@@ -5572,6 +5572,44 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return { messageIdentifier };
   }
 
+  /** 2026-12-03（S3）：跨项目主—主通信，显式命令通道使用。 */
+  async sendCrossProjectMessage(input: {
+    readonly sessionId: string;
+    readonly fromAgentInstanceIdentifier: string;
+    readonly fromProjectIdentifier?: string;
+    readonly targetProjectIdentifier: string;
+    readonly toAgentInstanceIdentifier: string;
+    readonly text: string;
+  }): Promise<{ readonly messageIdentifier: string }> {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    const target = await this.getAgentProfile(input.toAgentInstanceIdentifier);
+    if (target === null) {
+      throw new PublicApplicationError("cross-project-target-missing", "跨项目目标 Agent 不存在");
+    }
+    if (target.hierarchyLevel !== 1) {
+      throw new PublicApplicationError("cross-project-level-denied", "跨项目只允许主 Agent 对主 Agent");
+    }
+    if (
+      input.fromProjectIdentifier !== undefined &&
+      target.projectIdentifier === input.fromProjectIdentifier
+    ) {
+      throw new PublicApplicationError(
+        "cross-project-same-project",
+        "目标 Agent 属于同一项目，不能用跨项目通道",
+      );
+    }
+    return await this.sendAgentMessage({
+      sessionId: input.sessionId,
+      fromAgentInstanceIdentifier: input.fromAgentInstanceIdentifier,
+      toAgentInstanceIdentifier: input.toAgentInstanceIdentifier,
+      text:
+        "[跨项目" +
+        (input.fromProjectIdentifier === undefined ? "" : ":" + input.fromProjectIdentifier) +
+        "] " +
+        input.text,
+    });
+  }
   async readAgentInbox(input: {
     readonly sessionId: string;
     readonly agentInstanceIdentifier: string;
@@ -5917,6 +5955,28 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       return { kind: "reply" as const, ...record, replyText };
     };
 
+    if (/跨项目/.test(text) && targetAgentMatch !== null) {
+      const targetProjectMatch = text.match(/project-[A-Za-z0-9-]+/i);
+      const targetProjectIdentifier =
+        targetProjectMatch?.[0] ?? input.projectIdentifier ?? "";
+      const afterColon = text.split(/[：:]/).slice(1).join("：").trim();
+      if (targetProjectIdentifier === "" || afterColon === "") {
+        return await reply("跨项目发送需要目标项目和正文。");
+      }
+      const sent = await this.sendCrossProjectMessage({
+        sessionId: input.sessionId,
+        fromAgentInstanceIdentifier: fromAgent,
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { fromProjectIdentifier: input.projectIdentifier }),
+        targetProjectIdentifier,
+        toAgentInstanceIdentifier: targetAgentMatch[0],
+        text: afterColon,
+      });
+      return await reply("已跨项目发送消息 " + sent.messageIdentifier + " 给 " + targetAgentMatch[0] + "。", [
+        { toolName: "requestCrossProjectCommunication", result: "success", outputSummary: sent.messageIdentifier },
+      ]);
+    }
     if (/发送|发给/.test(text) && targetAgentMatch !== null) {
       const afterColon = text.split(/[：:]/).slice(1).join("：").trim();
       const messageText = afterColon === "" ? text : afterColon;
