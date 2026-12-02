@@ -27,3 +27,22 @@ export function filterToolDescriptorsByAllowedNames<T extends { readonly name: s
   const allowed = new Set(allowedToolNames);
   return descriptors.filter((descriptor) => allowed.has(descriptor.name));
 }
+/** 解析 agent.manage 入参；只接受 action=cancel 与非空 mission 列表。 */
+export function parseDelegationManageRequest(
+  argumentsJson: string,
+): { readonly missionIdentifiers: ReadonlyArray<string> } | null {
+  try {
+    const parsed = JSON.parse(argumentsJson) as {
+      action?: unknown;
+      missionIdentifiers?: unknown;
+    };
+    if (parsed.action !== "cancel" || !Array.isArray(parsed.missionIdentifiers)) return null;
+    const missionIdentifiers = parsed.missionIdentifiers.filter(
+      (identifier): identifier is string =>
+        typeof identifier === "string" && identifier.trim() !== "",
+    );
+    return missionIdentifiers.length === 0 ? null : { missionIdentifiers };
+  } catch {
+    return null;
+  }
+}

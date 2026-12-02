@@ -6,7 +6,10 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentIdentityProfile } from "./agent-identity-profile.js";
-import { filterToolDescriptorsByAllowedNames } from "./delegated-tool-scope.js";
+import {
+  filterToolDescriptorsByAllowedNames,
+  parseDelegationManageRequest,
+} from "./delegated-tool-scope.js";
 import type { CoordinationContextDeliveryPort } from "./coordination-context-delivery.js";
 // G4（第 282 轮）：公开用法生产者 + 完整用法构造 + 注入器类型。
 import { buildToolPublicDocumentation } from "../tools/tool-public-documentation-registry.js";
@@ -1793,16 +1796,8 @@ export class MissionOrchestrator {
               }
               if (toolName === "agent.manage") {
                 try {
-                  const parsedManage = JSON.parse(argumentsJson) as {
-                    action?: unknown;
-                    missionIdentifiers?: unknown;
-                  };
-                  const missionIdentifiers = (
-                    Array.isArray(parsedManage.missionIdentifiers)
-                      ? parsedManage.missionIdentifiers
-                      : []
-                  ).filter((id): id is string => typeof id === "string" && id.trim() !== "");
-                  if (parsedManage.action !== "cancel" || missionIdentifiers.length === 0) {
+                  const parsedManage = parseDelegationManageRequest(argumentsJson);
+                  if (parsedManage === null) {
                     return {
                       kind: "error" as const,
                       callId,
@@ -1811,7 +1806,10 @@ export class MissionOrchestrator {
                       isIdempotencyConfirmed: true,
                     };
                   }
-                  const result = await delegationPort.manage?.({ missionIdentifiers, action: "cancel" });
+                  const result = await delegationPort.manage?.({
+                    missionIdentifiers: parsedManage.missionIdentifiers,
+                    action: "cancel",
+                  });
                   return {
                     kind: "success" as const,
                     callId,

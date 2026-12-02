@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   filterToolDescriptorsByAllowedNames,
+  parseDelegationManageRequest,
   resolveDelegatedToolScope,
 } from "../../../packages/core/src/orchestration/delegated-tool-scope.js";
 
@@ -38,5 +39,16 @@ describe("委托工具范围", () => {
     ]);
     expect(filterToolDescriptorsByAllowedNames(descriptors, [])).toEqual([]);
     expect(filterToolDescriptorsByAllowedNames(descriptors, null)).toHaveLength(3);
+  });
+
+  it("④ agent.manage 只接受 cancel 与非空 mission 列表", () => {
+    expect(
+      parseDelegationManageRequest(
+        JSON.stringify({ action: "cancel", missionIdentifiers: ["m-1", "m-2"] }),
+      ),
+    ).toEqual({ missionIdentifiers: ["m-1", "m-2"] });
+    expect(parseDelegationManageRequest(JSON.stringify({ action: "pause", missionIdentifiers: ["m-1"] }))).toBeNull();
+    expect(parseDelegationManageRequest(JSON.stringify({ action: "cancel", missionIdentifiers: [] }))).toBeNull();
+    expect(parseDelegationManageRequest("not-json")).toBeNull();
   });
 });
