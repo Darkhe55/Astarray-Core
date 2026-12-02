@@ -29,6 +29,11 @@ export interface MainAgentToolPorts {
     readonly toAgentInstanceIdentifier: string;
     readonly text: string;
   }) => Promise<{ readonly messageIdentifier: string }>;
+  readonly sendCrossProjectMessage?: (input: {
+    readonly toAgentInstanceIdentifier: string;
+    readonly targetProjectIdentifier: string;
+    readonly text: string;
+  }) => Promise<{ readonly messageIdentifier: string }>;
   readonly readInbox?: () => Promise<
     ReadonlyArray<{
       readonly messageIdentifier: string;
@@ -98,6 +103,19 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
       type: "object",
       properties: {},
     }),
+    delegateToolDescriptor(
+      "requestCrossProjectCommunication",
+      "向另一个项目的主 Agent 发起跨项目通信请求。",
+      {
+        type: "object",
+        properties: {
+          targetProjectIdentifier: { type: "string" },
+          toAgentInstanceIdentifier: { type: "string" },
+          text: { type: "string" },
+        },
+        required: ["targetProjectIdentifier", "toAgentInstanceIdentifier", "text"],
+      },
+    ),
   ];
 }
 
@@ -155,6 +173,29 @@ export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
             return failure(callId, "message-invalid", "收件人和消息正文不能为空。");
           }
           const sent = await ports.sendMessage({ toAgentInstanceIdentifier, text });
+          return success(callId, JSON.stringify(sent));
+        }
+        if (toolName === "requestCrossProjectCommunication") {
+          if (ports.sendCrossProjectMessage === undefined) {
+            return failure(callId, "cross-project-unavailable", "跨项目通信端口未装配。");
+          }
+          const targetProjectIdentifier =
+            typeof parsed["targetProjectIdentifier"] === "string"
+              ? parsed["targetProjectIdentifier"].trim()
+              : "";
+          const toAgentInstanceIdentifier =
+            typeof parsed["toAgentInstanceIdentifier"] === "string"
+              ? parsed["toAgentInstanceIdentifier"].trim()
+              : "";
+          const text = typeof parsed["text"] === "string" ? parsed["text"].trim() : "";
+          if (targetProjectIdentifier === "" || toAgentInstanceIdentifier === "" || text === "") {
+            return failure(callId, "cross-project-message-invalid", "目标项目、收件人和正文不能为空。");
+          }
+          const sent = await ports.sendCrossProjectMessage({
+            targetProjectIdentifier,
+            toAgentInstanceIdentifier,
+            text,
+          });
           return success(callId, JSON.stringify(sent));
         }
         if (toolName === "readAgentInbox") {

@@ -4902,6 +4902,64 @@ const controller = new MainController({
         });
         return { messageIdentifier };
       },
+      sendCrossProjectMessage: async (input) => {
+        const targetProfile = await agentProfileRegistry.get(input.toAgentInstanceIdentifier);
+        if (targetProfile === null) {
+          throw new Error("跨项目目标 Agent 不存在：" + input.toAgentInstanceIdentifier);
+        }
+        if (
+          input.fromProjectIdentifier !== undefined &&
+          targetProfile.projectIdentifier === input.fromProjectIdentifier
+        ) {
+          throw new Error("目标 Agent 属于同一项目；跨项目工具只用于跨项目通信。");
+        }
+        if (targetProfile.hierarchyLevel !== 1) {
+          throw new Error("跨项目通信只允许主 Agent 对主 Agent。");
+        }
+        const store = new CollaborationInboxStore({ baseDirectory: stateDirectory });
+        const current = await store.read(input.toAgentInstanceIdentifier);
+        if (current.kind === "invalid") {
+          throw new Error("收件箱损坏，拒绝写入：" + current.reason);
+        }
+        const messageIdentifier = "cross-project-" + randomUUID().slice(0, 8);
+        const nowIso = new Date().toISOString();
+        await store.save(input.toAgentInstanceIdentifier, {
+          expectedRevision: current.kind === "valid" ? current.snapshot.revision : 0,
+          updatedAtIso: nowIso,
+          messages: [
+            ...(current.kind === "valid" ? current.snapshot.messages : []),
+            {
+              messageIdentifier,
+              correlationIdentifier: messageIdentifier,
+              recipientAgentInstanceId: input.toAgentInstanceIdentifier,
+              senderAgentInstanceId: input.fromAgentInstanceIdentifier,
+              originalSourceAgentInstanceId: input.fromAgentInstanceIdentifier,
+              isRelayedRequest: true,
+              taskIdentifier: "cross-project-" + messageIdentifier,
+              missionIdentifier: null,
+              replyToMessageIdentifier: null,
+              artifactReferenceStatus: "not-provided",
+              summary:
+                "[跨项目" +
+                (input.fromProjectIdentifier === undefined
+                  ? ""
+                  : ":" + input.fromProjectIdentifier) +
+                "] " +
+                input.text,
+              receivedAtIso: nowIso,
+              authorizationEpoch: 0,
+              state: "received",
+              deliveryAttemptCount: 0,
+              lastFailureAtIso: null,
+              deliveredAtIso: null,
+              processedAtIso: null,
+              completedAtIso: null,
+              duplicateDeliveryCount: 0,
+            },
+          ],
+        });
+        return { messageIdentifier };
+      },
       readInbox: async (input) => {
         const store = new CollaborationInboxStore({ baseDirectory: stateDirectory });
         const current = await store.read(input.agentInstanceIdentifier);

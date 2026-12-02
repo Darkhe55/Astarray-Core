@@ -13,6 +13,7 @@ describe("主 Agent 控制面工具", () => {
       "removeSecondaryAgent",
       "sendAgentMessage",
       "readAgentInbox",
+      "requestCrossProjectCommunication",
     ]);
   });
 
