@@ -5635,6 +5635,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly replyText: string;
     readonly projectIdentifier?: string;
     readonly conversationIdentifier?: string;
+    readonly toolEvents?: ReadonlyArray<{
+      readonly toolName: string;
+      readonly result: "success" | "error";
+      readonly outputSummary: string;
+    }>;
   }): Promise<{ readonly missionIdentifier: string; readonly taskIdentifier: string }> {
     this.assertOpen();
     this.requireSession(input.sessionId);
@@ -5663,7 +5668,24 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         : { conversationIdentifier: input.conversationIdentifier }),
       taskPlanningOutcome: "legacy-single-node",
     });
-    await new RunHistoryStore({ baseDirectory: this.stateDirectory }).appendEvent({
+    const historyStore = new RunHistoryStore({ baseDirectory: this.stateDirectory });
+    for (const toolEvent of input.toolEvents ?? []) {
+      await historyStore.appendEvent({
+        missionIdentifier,
+        event: {
+          eventIdentifier:
+            "main-tool:" + missionIdentifier + ":" + toolEvent.toolName + ":" + nowIso,
+          kind: toolEvent.result === "success" ? "tool-call" : "tool-failure",
+          recordedAtIso: nowIso,
+          payloadJson: JSON.stringify(
+            toolEvent.result === "success"
+              ? { toolName: toolEvent.toolName, outputText: toolEvent.outputSummary }
+              : { toolName: toolEvent.toolName, failureReason: toolEvent.outputSummary },
+          ),
+        },
+      });
+    }
+    await historyStore.appendEvent({
       missionIdentifier,
       event: {
         eventIdentifier: "main-reply:" + missionIdentifier + ":" + nowIso,
@@ -5685,7 +5707,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly conversationIdentifier?: string;
     readonly agentInstanceId?: string;
     readonly conversationContext?: string;
-  }): Promise<{ readonly answerText: string }> {
+  }): Promise<{
+    readonly answerText: string;
+    readonly toolEvents: ReadonlyArray<{
+      readonly toolName: string;
+      readonly result: "success" | "error";
+      readonly outputSummary: string;
+    }>;
+  }> {
     this.assertOpen();
     this.requireSession(input.sessionId);
     return await this.runtime.controller.runMainAgentDecision(input.prompt, {
@@ -5803,7 +5832,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   > {
     this.assertOpen();
     this.requireSession(input.sessionId);
-    const answer = await this.runtime.controller.runAgentPlanningTurn({
+    const planning = await this.runtime.controller.runAgentPlanningTurn({
       agentInstanceId: input.agentInstanceId,
       systemPrompt:
         "你是次级 Agent。把上级任务细化成可执行子任务，不要自己执行。" +
@@ -5811,6 +5840,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         "工具名必须来自你已知的工具目录；不要编造。",
       userPrompt: input.description,
     });
+    const answer = planning.answerText;
     try {
       const start = answer.indexOf("{");
       const end = answer.lastIndexOf("}");
@@ -5864,7 +5894,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     const text = input.prompt;
     const fromAgent = input.targetAgentInstanceIdentifier ?? "main-agent";
     const targetAgentMatch = text.match(/agent-[A-Za-z0-9-]+/i);
-    const reply = async (replyText: string) => {
+    const reply = async (
+      replyText: string,
+      toolEvents?: ReadonlyArray<{
+        readonly toolName: string;
+        readonly result: "success" | "error";
+        readonly outputSummary: string;
+      }>,
+    ) => {
       const record = await this.submitMainAgentReply({
         sessionId: input.sessionId,
         prompt: text,
@@ -5875,6 +5912,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(input.conversationIdentifier === undefined
           ? {}
           : { conversationIdentifier: input.conversationIdentifier }),
+        ...(toolEvents === undefined ? {} : { toolEvents }),
       });
       return { kind: "reply" as const, ...record, replyText };
     };
@@ -5924,14 +5962,20 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     }
     if (/列出|哪些|查看/.test(text) && /agent|次级/i.test(text)) {
       const profiles = await this.listAgentProfiles(input.projectIdentifier);
-      return await reply(
+      const listText =
         profiles.length === 0
           ? "项目内没有活跃 Agent。"
           : "项目内 Agent：\n" +
             profiles
               .map((profile) => "- " + profile.displayName + "（L" + String(profile.hierarchyLevel) + "，" + profile.agentInstanceIdentifier + "）")
-              .join("\n"),
-      );
+              .join("\n");
+      return await reply(listText, [
+        {
+          toolName: "listProjectAgents",
+          result: "success",
+          outputSummary: listText,
+        },
+      ]);
     }
     return null;
   }
@@ -6061,6 +6105,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         sessionId: input.sessionId,
         prompt: input.prompt,
         replyText: raw,
+        ...(decision.toolEvents.length === 0 ? {} : { toolEvents: decision.toolEvents }),
         ...(input.projectIdentifier === undefined
           ? {}
           : { projectIdentifier: input.projectIdentifier }),
@@ -6153,6 +6198,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       sessionId: input.sessionId,
       prompt: input.prompt,
       replyText: summaryText,
+      ...(decision.toolEvents.length === 0 ? {} : { toolEvents: decision.toolEvents }),
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),

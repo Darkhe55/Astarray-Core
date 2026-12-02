@@ -5429,7 +5429,14 @@ export class MainController {
       readonly toolPort: ToolPort;
       readonly toolChoice?: "auto" | "required" | { readonly type: "function"; readonly function: { readonly name: string } };
     };
-  }): Promise<string> {
+  }): Promise<{
+    readonly answerText: string;
+    readonly toolEvents: ReadonlyArray<{
+      readonly toolName: string;
+      readonly result: "success" | "error";
+      readonly outputSummary: string;
+    }>;
+  }> {
     const runtime = this.options.mainRuntimeFactory(input.agentInstanceId);
     const runInput = {
       missionId: null,
@@ -5443,6 +5450,12 @@ export class MainController {
     const budget = this.options.mainAgentTurnBudgetMilliseconds ?? MAIN_AGENT_TURN_BUDGET_MILLISECONDS;
     let answerText = "";
     const toolResultSummaries: string[] = [];
+    const toolEvents: Array<{
+      toolName: string;
+      result: "success" | "error";
+      outputSummary: string;
+    }> = [];
+    const toolNamesByCallId = new Map<string, string>();
     const events =
       input.tools === undefined
         ? runtime.run(runInput, AbortSignal.timeout(budget))
@@ -5455,6 +5468,8 @@ export class MainController {
     for await (const event of events) {
       if (event.kind === "textDelta") {
         answerText += event.deltaText;
+      } else if (event.kind === "toolCallRequested") {
+        toolNamesByCallId.set(event.callId, event.toolName);
       } else if (
         event.kind === "toolCallFinished" &&
         event.result === "success" &&
@@ -5462,15 +5477,22 @@ export class MainController {
       ) {
         toolResultSummaries.push(event.outputSummary);
       }
+      if (event.kind === "toolCallFinished") {
+        toolEvents.push({
+          toolName: toolNamesByCallId.get(event.callId) ?? "unknown-tool",
+          result: event.result,
+          outputSummary: event.outputSummary,
+        });
+      }
     }
     if (answerText.trim() === "" && toolResultSummaries.length > 0) {
       /**
        * 2026-12-03：LongCat 工具调用后可能只返回 reasoning、content 为空。
        * 工具已经真实执行，退化为“工具结果摘要”，不伪造模型解释。
        */
-      return toolResultSummaries.join("\n");
+      return { answerText: toolResultSummaries.join("\n"), toolEvents };
     }
-    return answerText;
+    return { answerText, toolEvents };
   }
   async runMainAgentDecision(
     message: string,
@@ -5480,7 +5502,14 @@ export class MainController {
       readonly agentInstanceId?: string;
       readonly conversationContext?: string;
     } = {},
-  ): Promise<{ readonly answerText: string }> {
+  ): Promise<{
+    readonly answerText: string;
+    readonly toolEvents: ReadonlyArray<{
+      readonly toolName: string;
+      readonly result: "success" | "error";
+      readonly outputSummary: string;
+    }>;
+  }> {
     /**
      * 2026-12-03：主 Agent 决策回合只暴露控制面工具（列/创建/移除次级），
      * 不暴露项目写/执行工具，避免长任务上反复读文件导致界面卡住。
@@ -5554,7 +5583,7 @@ export class MainController {
                     }),
                 }),
           });
-    const answerText = await this.runAgentPlanningTurn({
+    const planning = await this.runAgentPlanningTurn({
       agentInstanceId: identityInput.agentInstanceId ?? this.options.mainAgentInstanceId ?? "main-agent",
       systemPrompt:
         "你是项目主 Agent，负责与用户会话。先判断用户请求：" +
@@ -5597,7 +5626,7 @@ export class MainController {
             },
           }),
     });
-    return { answerText };
+    return { answerText: planning.answerText, toolEvents: planning.toolEvents };
   }
 
   /**
