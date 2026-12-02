@@ -427,7 +427,7 @@ function buildChatRequestBody(
         },
       }),
     ),
-    tool_choice: "auto",
+    tool_choice: agentRunInput.toolChoice ?? "auto",
   };
 }
 

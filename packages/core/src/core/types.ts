@@ -631,6 +631,8 @@ export interface AgentRunInput {
   systemPrompt: string;
   userPrompt: string;
   availableToolDescriptors: ToolDescriptor[];
+  /** 2026-12-03：主 Agent 明确管理命令时强制工具选择；缺省 auto。 */
+  toolChoice?: "auto" | "required" | { readonly type: "function"; readonly function: { readonly name: string } };
   maxLoopIterations: number;
   /**
    * 前序迭代的工具结果消息（ToolLoop 回填）。

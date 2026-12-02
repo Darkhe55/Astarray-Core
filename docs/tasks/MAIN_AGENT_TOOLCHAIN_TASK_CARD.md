@@ -43,7 +43,7 @@
 
 ## 切片
 
-### S1 主 Agent 工具注册表（工具已注册，模型调用待修）
+### S1 主 Agent 工具注册表（已完成 2026-12-03）
 
 - 新增主 Agent 专用工具描述符与执行端口：
   - `listProjectAgents`
@@ -51,7 +51,7 @@
   - `removeSecondaryAgent`
 - 创建/移除走核心 `AgentProfileRegistry` + `AgentCreationRegistry`，不允许 UI 伪造；
 - 主 Agent 工具面只包含：只读查看 + Agent 管理 + 通信 + 历史查询；
-- 已实现：`listProjectAgents` / `createSecondaryAgent` / `removeSecondaryAgent` 工具与端口，单测 3/3；\n- 已修：主 Agent 请求此前只把工具描述符传给 tool loop，却没有写进 `availableToolDescriptors`；现已写入。\n- 已抓原始 SSE：LongCat 确实返回合法 `tool_calls`；工具执行成功。\n- 已同步旧 GUI Agent 到核心档案；安装版 `listProjectAgents` 已返回真实 Agent 列表。\n- 工具执行后 content 为空时，退化为真实工具结果摘要。\n- GUI 已合并核心档案，核心工具创建的次级 Agent 能显示在项目清单。\n- 实测“创建次级 Agent”时模型未发起 tool_call，最终 content 为空；需要加强管理意图的工具调用可靠性。\n- 验收：主 Agent 创建/移除次级后，核心档案与 GUI 清单一致；写工具不可见。
+- 已实现：`listProjectAgents` / `createSecondaryAgent` / `removeSecondaryAgent` 工具与端口，单测 3/3；\n- 已修：主 Agent 请求此前只把工具描述符传给 tool loop，却没有写进 `availableToolDescriptors`；现已写入。\n- 已抓原始 SSE：LongCat 确实返回合法 `tool_calls`；工具执行成功。\n- 已同步旧 GUI Agent 到核心档案；安装版 `listProjectAgents` 已返回真实 Agent 列表。\n- 工具执行后 content 为空时，退化为真实工具结果摘要。\n- GUI 已合并核心档案，核心工具创建的次级 Agent 能显示在项目清单。\n- 已通过强化“管理命令必须直接调用工具”提示 + 明确管理命令的 toolChoice，实测创建/移除成功：\n  - 创建 `测试次级`，核心档案为 2 级，上级龙猫；\n  - 移除后档案写入 `removedAtIso`，不再出现在活跃清单。\n- 验收：主 Agent 创建/移除次级后，核心档案与 GUI 清单一致；写工具不可见。
 
 ### S2 Agent 通信工具
 
