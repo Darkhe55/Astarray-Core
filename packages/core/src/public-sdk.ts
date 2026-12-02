@@ -5450,6 +5450,57 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return await this.createMissionFacet().queryMissionRawStatus(missionIdentifier);
   }
   /**
+   * 2026-12-02（S2/S3）：主 Agent 的纯回答落成一条已完成 mission。
+   *
+   * 不启动 Worker、不调用任何工具；只写 summary + 一条 model-note，
+   * 让 GUI 的会话视图能持久显示主 Agent 的直接回答。
+   */
+  async submitMainAgentReply(input: {
+    readonly sessionId: string;
+    readonly prompt: string;
+    readonly replyText: string;
+    readonly projectIdentifier?: string;
+    readonly conversationIdentifier?: string;
+  }): Promise<{ readonly missionIdentifier: string; readonly taskIdentifier: string }> {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
+    }
+    const { randomUUID } = await import("node:crypto");
+    const { writeAtomicJson } = await import("./infra/atomic-json.js");
+    const missionIdentifier = "mission-main-" + randomUUID().slice(0, 8);
+    const nowIso = new Date().toISOString();
+    const missionDirectory = path.join(this.stateDirectory, "missions", missionIdentifier);
+    await fs.mkdir(missionDirectory, { recursive: true });
+    await writeAtomicJson(path.join(missionDirectory, "summary.json"), {
+      schemaVersion: 1,
+      missionId: missionIdentifier,
+      mode: "assist",
+      prompt: input.prompt,
+      createdAtIso: nowIso,
+      status: "done",
+      statusUpdatedAtIso: nowIso,
+      ...(input.projectIdentifier === undefined
+        ? {}
+        : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === undefined
+        ? {}
+        : { conversationIdentifier: input.conversationIdentifier }),
+      taskPlanningOutcome: "legacy-single-node",
+    });
+    await new RunHistoryStore({ baseDirectory: this.stateDirectory }).appendEvent({
+      missionIdentifier,
+      event: {
+        eventIdentifier: "main-reply:" + missionIdentifier + ":" + nowIso,
+        kind: "model-note",
+        recordedAtIso: nowIso,
+        payloadJson: JSON.stringify({ text: input.replyText }),
+      },
+    });
+    return { missionIdentifier, taskIdentifier: "main-reply-" + missionIdentifier };
+  }
+  /**
    * 2026-12-02（S2）：主 Agent 只读会话回合。
    * 返回原始回答；是否 delegate 由调用方按约定 JSON 校验，不在此伪造任务。
    */

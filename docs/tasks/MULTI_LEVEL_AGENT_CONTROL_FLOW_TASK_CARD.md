@@ -42,12 +42,12 @@
 - 主回合预算、取消、流式输出复用现有 `main-agent-turn` 机制；
 - 已实现：`facade.runMainAgentDecision` → `main-controller.runMainAgentDecision`，复用只读工具投影与预算；\n- 验收：写文件请求不得由主 Agent 直接执行；问答请求不创建 mission（后端已测；GUI 接线待做）。
 
-### S3 主 Agent 任务组投递（待做）
+### S3 主 Agent 任务组投递（已接入 GUI 2026-12-02，次级路由待做）
 
 - `delegate` 结果落成版本化任务组；
 - 按次级能力/负载选择目标次级；无合适次级时创建新次级；
 - 主 Agent 只看到任务组状态摘要，不直接读下级完整过程；
-- 验收：一个用户请求可生成多个并行任务组，且每组有明确承接次级。
+- 已实现：主 Agent reply 落成已完成 mission；delegate 按 groups 逐个提交子任务并汇总 mission ID；\n- 未实现：按次级能力/负载选择承接次级（当前子任务走默认调度）。
 
 ### S4 次级 Agent 规划回合（待做）
 
