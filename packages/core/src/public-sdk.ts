@@ -5702,11 +5702,19 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
       if (child.missionIdentifier) childMissionIdentifiers.push(child.missionIdentifier);
     }
+    const groupTitles = groups
+      .map((group) =>
+        typeof group.title === "string" && group.title.trim() !== ""
+          ? group.title.trim()
+          : "任务组",
+      )
+      .filter((title) => title !== "任务组");
     const summaryText =
-      "已分派 " + String(childMissionIdentifiers.length) + " 个任务组。\n" +
-      (childMissionIdentifiers.length > 0
-        ? childMissionIdentifiers.map((id) => "- " + id).join("\n")
-        : "（没有有效任务组，未创建子任务）");
+      "已安排 " + String(childMissionIdentifiers.length) + " 个任务组，正在并行处理。\n" +
+      (groupTitles.length > 0
+        ? groupTitles.map((title) => "- " + title).join("\n") + "\n"
+        : "") +
+      "完成后我会汇报结果和需要你决定的问题。";
     const summary = await this.submitMainAgentReply({
       sessionId: input.sessionId,
       prompt: input.prompt,
