@@ -120,10 +120,10 @@ mission 到 done/failed/blocked/cancelled
 | 切片 | 内容 | 状态 |
 |---|---|---|
 | S1 | 指令窗口按项目计数 + 每项目队列/补位 | **已实现 2026-12-02**：`instruction-window-store` 项目维度；测试 `instruction-window-per-project` |
-| S2 | dispatch journal（prompt/mission/进度） | **部分实现**：指令记录持久化 prompt/session/mission；进度在恢复时从 run-history 读取，独立 journal 文件待做 |
+| S2 | dispatch journal（prompt/mission/进度） | **已实现 2026-12-02**：prompt/session/mission/owner/heartbeat 统一持久化在 `instruction-window.json`（避免双写不一致）；进度在恢复时从 run-history 读取 |
 | S3 | 启动按项目恢复：原 mission 续接或带上下文重派 | **已实现 2026-12-02**：`recoverInterruptedInstructions`；测试 `instruction-window-recovery` + 临时状态端到端（重启 1 条） |
 | S4 | 失活/心跳/stuck 可见与用户裁决 | **已实现 2026-12-02**：owner/heartbeat 持久化、监视器 5 秒续期；菜单显示 180 秒无进展；逐条提供「继续 / 取消」，后端 `resolveInstruction` 负责续接或带上下文重派 |
-| S5 | GUI 展示项目队列位置、恢复报告、上限设置 | **部分实现 2026-12-02**：菜单已接真实窗口快照并逐条展示项目/状态/超过 180 秒；启动恢复报告展示待做 |
+| S5 | GUI 展示项目队列位置、恢复报告、上限设置 | **已实现 2026-12-02**：菜单逐条展示项目/状态/超过 180 秒并提供继续/取消；设置页展示启动恢复报告与每项目上限 |
 
 ## 7. 纪律
 
@@ -139,3 +139,9 @@ mission 到 done/failed/blocked/cancelled
   `[启动恢复] 续接 0 条；带上下文重启 1 条；已终态关闭 0 条；失败 0 条。`
 - 启动恢复上限按项目：`startup-recovery-phase1.test.ts` 新增“项目 A 用满不影响项目 B”。
 - 已知边界：S2 的独立 journal 文件未落盘（当前指令记录已含 prompt/mission/session，进度由 run-history 临时读取）；S4/S5 未做。
+## 9. 完成证据（2026-12-02）
+
+- S4：`resolveInstruction`（continue 续接或带上下文重派；cancel 取消 mission 并释放槽位），测试 `instruction-window-recovery` 覆盖取消释放槽位。
+- S5：`/agents/instruction-window` 返回逐条 `instructions`（项目、状态、是否超过 180 秒）；Agent 状态弹窗提供「继续 / 取消」；设置页展示启动恢复报告。
+- S2：不另建 journal 文件，直接以指令窗口记录为唯一事实源，避免两处写入不一致。
+- 已知边界：stuck 由“180 秒无心跳”计算得出，不是独立持久化状态；队列位置以窗口内顺序展示，未显示全局名次。
