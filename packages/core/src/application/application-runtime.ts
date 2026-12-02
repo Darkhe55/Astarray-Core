@@ -4830,6 +4830,39 @@ const controller = new MainController({
           })),
       };
     },
+    mainAgentTooling: {
+      listAgents: async (input) => {
+        const profiles = await agentProfileRegistry.list(input.projectIdentifier);
+        return profiles.map((profile) => ({
+          agentInstanceIdentifier: profile.agentInstanceIdentifier,
+          displayName: profile.displayName,
+          hierarchyLevel: profile.hierarchyLevel,
+        }));
+      },
+      createSecondaryAgent: async (input) => {
+        const record = await agentProfileRegistry.register({
+          agentInstanceIdentifier: input.agentInstanceIdentifier,
+          projectIdentifier: input.projectIdentifier ?? null,
+          displayName: input.displayName,
+          hierarchyLevel: 2,
+          parentAgentInstanceIdentifier: input.parentAgentInstanceIdentifier,
+          modelIdentifier: input.modelIdentifier ?? null,
+        });
+        await agentCreationRegistry.registerCreatedAgent({
+          agentInstanceId: record.agentInstanceIdentifier,
+          createdByAgentInstanceId: input.parentAgentInstanceIdentifier,
+        });
+        return {
+          agentInstanceIdentifier: record.agentInstanceIdentifier,
+          displayName: record.displayName,
+          hierarchyLevel: record.hierarchyLevel,
+        };
+      },
+      removeAgent: async (agentInstanceIdentifier) => {
+        await agentProfileRegistry.remove(agentInstanceIdentifier);
+        await agentCreationRegistry.markRecycled(agentInstanceIdentifier);
+      },
+    },
     sessionElevationStore,
     sessionElevationController,
     sessionElevationResolver,

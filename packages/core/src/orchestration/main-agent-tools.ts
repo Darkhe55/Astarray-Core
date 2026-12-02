@@ -1,0 +1,138 @@
+/**
+ * 2026-12-03（S1）：主 Agent 专用工具面。
+ *
+ * 只提供控制面：列 Agent、创建次级、移除次级。不提供项目写/执行工具。
+ * 具体持久化通过端口注入，避免工具层直接持有 UI/存储实现。
+ */
+import { randomUUID } from "node:crypto";
+
+import type { ToolCallResult, ToolDescriptor, ToolPort } from "../core/types.js";
+
+export interface MainAgentToolPorts {
+  readonly listAgents: () => Promise<
+    ReadonlyArray<{
+      readonly agentInstanceIdentifier: string;
+      readonly displayName: string;
+      readonly hierarchyLevel: number;
+    }>
+  >;
+  readonly createSecondaryAgent: (input: {
+    readonly displayName: string;
+    readonly modelIdentifier?: string;
+  }) => Promise<{
+    readonly agentInstanceIdentifier: string;
+    readonly displayName: string;
+    readonly hierarchyLevel: number;
+  }>;
+  readonly removeAgent: (agentInstanceIdentifier: string) => Promise<void>;
+}
+
+const delegateToolDescriptor = (
+  name: string,
+  summary: string,
+  inputSchema: unknown,
+): ToolDescriptor => ({
+  name,
+  summary,
+  category: "restricted",
+  mutationKind: "none",
+  backupPolicy: "not-required",
+  authorizationPolicy: "standard",
+  supportedTaskTypes: ["agent-control"],
+  isIdempotent: false,
+  inputSchema,
+});
+
+export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
+  return [
+    delegateToolDescriptor("listProjectAgents", "列出当前项目内的 Agent（只读）。", {
+      type: "object",
+      properties: {},
+    }),
+    delegateToolDescriptor(
+      "createSecondaryAgent",
+      "创建一个次级 Agent（2 级），归属于当前主 Agent。",
+      {
+        type: "object",
+        properties: {
+          displayName: { type: "string" },
+          modelIdentifier: { type: "string" },
+        },
+        required: ["displayName"],
+      },
+    ),
+    delegateToolDescriptor(
+      "removeSecondaryAgent",
+      "把指定次级 Agent 移出工作流（保留历史档案）。",
+      {
+        type: "object",
+        properties: { agentInstanceIdentifier: { type: "string" } },
+        required: ["agentInstanceIdentifier"],
+      },
+    ),
+  ];
+}
+
+function success(callId: string, outputText: string): ToolCallResult {
+  return { kind: "success", callId, outputText, isSideEffectFree: false };
+}
+
+function failure(callId: string, errorCode: string, errorMessage: string): ToolCallResult {
+  return {
+    kind: "error",
+    callId,
+    errorCode,
+    errorMessage,
+    isIdempotencyConfirmed: false,
+  };
+}
+
+export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
+  return {
+    execute: async (toolName, argumentsJson, callId) => {
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(argumentsJson) as Record<string, unknown>;
+      } catch {
+        return failure(callId, "main-tool-arguments-invalid", "工具参数不是合法 JSON。");
+      }
+      try {
+        if (toolName === "listProjectAgents") {
+          return success(callId, JSON.stringify(await ports.listAgents()));
+        }
+        if (toolName === "createSecondaryAgent") {
+          const displayName =
+            typeof parsed["displayName"] === "string" ? parsed["displayName"].trim() : "";
+          if (displayName === "") {
+            return failure(callId, "display-name-required", "displayName 不能为空。");
+          }
+          const created = await ports.createSecondaryAgent({
+            displayName,
+            ...(typeof parsed["modelIdentifier"] === "string"
+              ? { modelIdentifier: parsed["modelIdentifier"] }
+              : {}),
+          });
+          return success(callId, JSON.stringify(created));
+        }
+        if (toolName === "removeSecondaryAgent") {
+          const identifier =
+            typeof parsed["agentInstanceIdentifier"] === "string"
+              ? parsed["agentInstanceIdentifier"].trim()
+              : "";
+          if (identifier === "") {
+            return failure(callId, "agent-identifier-required", "agentInstanceIdentifier 不能为空。");
+          }
+          await ports.removeAgent(identifier);
+          return success(callId, JSON.stringify({ removed: identifier }));
+        }
+        return failure(callId, "main-tool-unknown", "未知的主 Agent 工具：" + toolName);
+      } catch (error) {
+        return failure(callId, "main-tool-failed", error instanceof Error ? error.message : String(error));
+      }
+    },
+  };
+}
+
+export function createSecondaryAgentIdentifier(): string {
+  return "agent-" + randomUUID().slice(0, 8);
+}

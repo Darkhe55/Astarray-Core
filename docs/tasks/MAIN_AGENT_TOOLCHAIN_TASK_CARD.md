@@ -43,7 +43,7 @@
 
 ## 切片
 
-### S1 主 Agent 工具注册表
+### S1 主 Agent 工具注册表（工具已注册，模型调用待修）
 
 - 新增主 Agent 专用工具描述符与执行端口：
   - `listProjectAgents`
@@ -51,7 +51,7 @@
   - `removeSecondaryAgent`
 - 创建/移除走核心 `AgentProfileRegistry` + `AgentCreationRegistry`，不允许 UI 伪造；
 - 主 Agent 工具面只包含：只读查看 + Agent 管理 + 通信 + 历史查询；
-- 验收：主 Agent 创建/移除次级后，核心档案与 GUI 清单一致；写工具不可见。
+- 已实现：`listProjectAgents` / `createSecondaryAgent` / `removeSecondaryAgent` 工具与端口，单测 3/3；\n- 实测问题：模型把 `listProjectAgents` 当文本输出，没有形成工具调用，需继续排查 Provider 工具调用解析。\n- 验收：主 Agent 创建/移除次级后，核心档案与 GUI 清单一致；写工具不可见。
 
 ### S2 Agent 通信工具
 

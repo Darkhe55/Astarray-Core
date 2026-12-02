@@ -20,6 +20,8 @@ export interface AgentProfileRecord {
   readonly parentAgentInstanceIdentifier: string | null;
   readonly modelIdentifier: string | null;
   readonly registeredAtIso: string;
+  /** 2026-12-03：移出工作流时间；历史保留，不再作为活跃 Agent。 */
+  readonly removedAtIso?: string | null;
 }
 
 export interface AgentProfileRegistryOptions {
@@ -60,9 +62,26 @@ export class AgentProfileRegistry {
 
   async list(projectIdentifier?: string): Promise<ReadonlyArray<AgentProfileRecord>> {
     const profiles = await this.readAll();
+    const active = profiles.filter((profile) => profile.removedAtIso == null);
     return projectIdentifier === undefined
-      ? profiles
-      : profiles.filter((profile) => profile.projectIdentifier === projectIdentifier);
+      ? active
+      : active.filter((profile) => profile.projectIdentifier === projectIdentifier);
+  }
+
+  async remove(agentInstanceIdentifier: string): Promise<void> {
+    const profiles = [...(await this.readAll())];
+    const index = profiles.findIndex(
+      (profile) => profile.agentInstanceIdentifier === agentInstanceIdentifier,
+    );
+    if (index < 0) return;
+    profiles[index] = {
+      ...profiles[index]!,
+      removedAtIso: new Date().toISOString(),
+    };
+    await writeAtomicJson(this.filePath, {
+      schemaVersion: AGENT_PROFILE_REGISTRY_SCHEMA_VERSION,
+      profiles,
+    });
   }
 
   async register(input: Omit<AgentProfileRecord, "registeredAtIso">): Promise<AgentProfileRecord> {
