@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | [主 Agent 总览与文档呈现](MAIN_AGENT_OVERVIEW_AND_DOCUMENT_PRESENTATION_TASK_CARD.md) | 项目总览、产物 manifest、摘要注入、presentArtifact、GUI 卡片 | 已完成的主 Agent 工具链、运行历史 |
 | [三级/四级沙箱执行与调试](SANDBOX_EXECUTION_AND_L3_L4_DEBUGGING_TASK_CARD.md) | 沙箱 helper 打包、后端装配、命令执行、权限、调试循环 | EXEC01、桌面构建 |
-| [多领域工作流与按需工具包](MULTI_DOMAIN_WORKFLOW_AND_ON_DEMAND_TOOLPACKS_TASK_CARD.md) | 工具包清单/安装器/授权/回滚、领域包、UI 管理 | 沙箱执行、总览/产物协议 |
+| [多领域工作流与 Agent 自主环境决策](MULTI_DOMAIN_WORKFLOW_AND_AGENT_DRIVEN_ENVIRONMENTS_TASK_CARD.md) | 工具包清单/安装器/授权/回滚、领域包、UI 管理 | 沙箱执行、总览/产物协议 |
 
 ## 执行顺序
 
@@ -48,10 +48,10 @@
 6. 权限询问与审计；
 7. 安装版矩阵。
 
-### 阶段 3：按需工具包框架（第 46–62 轮）
+### 阶段 3：Agent 自主环境决策框架（第 46–62 轮）
 
-1. ToolPack 清单；
-2. 安装器/校验/回滚；
+1. 能力抽象与 Agent 提案；
+2. 通用安装器/批准/回滚；
 3. 运行时环境；
 4. 能力发现与安装请求工具；
 5. UI 管理器；
@@ -121,9 +121,9 @@
 
 | 卡片 | 状态 |
 | --- | --- |
-| 主 Agent 总览与文档呈现 | 进行中（A1 已完成） |
+| 主 Agent 总览与文档呈现 | 进行中（A1–A2 已完成） |
 | 沙箱执行与调试 | 未开始 |
-| 多领域与按需工具包 | 未开始 |
+| 多领域与 Agent 自主环境决策 | 未开始 |
 
 ## 备注
 

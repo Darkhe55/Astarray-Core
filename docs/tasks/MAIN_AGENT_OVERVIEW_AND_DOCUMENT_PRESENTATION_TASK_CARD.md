@@ -130,13 +130,13 @@ presentArtifact
 - 大项目响应体积有硬上限；
 - 失败显式告警。
 
-### A2 产物清单存储与校验
+### A2 产物清单存储与校验——已完成 2026-12-03
 
 - 新增 `ArtifactManifestStore`（按项目/会话索引）；
 - manifest 写入必须校验：路径在项目内、摘要长度、章节锚点唯一、hash 与文件一致；
 - 文档由下级 Agent 写入后，同一次任务内登记 manifest；
 - 主 Agent 只读 manifest；
-- 单测：越界路径拒绝、摘要超长拒绝、hash 不一致拒绝、重复 artifactId 拒绝。
+- 单测：越界路径拒绝、摘要超长拒绝、hash 不一致拒绝、重复 artifactId 拒绝。\n- 已实现 `artifact-manifest-store.ts`：真实文件 hash/大小校验、项目根边界、摘要长度、关键点、章节 anchor、重复 ID；\n- 单测 3/3；manifest 不含文件正文。
 
 ### A3 下级文档产出协议
 

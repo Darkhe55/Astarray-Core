@@ -18,6 +18,8 @@ export type DomainErrorCode =
   | "history-label-store-unreadable"
   | "history-label-store-corrupted"
   | "history-label-invalid"
+  /** A2（2026-12-03）：文档产物清单非法/越界/hash 不一致。 */
+  | "artifact-manifest-invalid"
   | "invalid-task-chain"
   | "dag-cycle"
   | "dependency-not-found"
