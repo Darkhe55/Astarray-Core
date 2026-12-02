@@ -5560,6 +5560,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly projectIdentifier?: string;
     readonly conversationIdentifier?: string;
     readonly agentInstanceId?: string;
+    readonly conversationContext?: string;
   }): Promise<{ readonly answerText: string }> {
     this.assertOpen();
     this.requireSession(input.sessionId);
@@ -5573,8 +5574,149 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(input.agentInstanceId === undefined
         ? {}
         : { agentInstanceId: input.agentInstanceId }),
+      ...(input.conversationContext === undefined
+        ? {}
+        : { conversationContext: input.conversationContext }),
     });
   }
+  /**
+   * 2026-12-03：从本会话的真实 mission 记录构造最近几轮上下文。
+   * 主 Agent 决策回合必须看到真实历史，否则“上一个任务是什么”会胡编。
+   */
+  private async loadConversationContext(
+    conversationIdentifier: string | undefined,
+  ): Promise<string | undefined> {
+    if (conversationIdentifier === undefined || this.stateDirectory === null) return undefined;
+    const missionsDirectory = path.join(this.stateDirectory, "missions");
+    let missionDirectories: string[];
+    try {
+      missionDirectories = await fs.readdir(missionsDirectory);
+    } catch {
+      return undefined;
+    }
+    const turns: Array<{ createdAtIso: string; prompt: string; reply: string }> = [];
+    for (const missionIdentifier of missionDirectories) {
+      let summary: Record<string, unknown>;
+      try {
+        summary = JSON.parse(
+          await fs.readFile(
+            path.join(missionsDirectory, missionIdentifier, "summary.json"),
+            "utf8",
+          ),
+        ) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (summary["conversationIdentifier"] !== conversationIdentifier) continue;
+      const prompt = typeof summary["prompt"] === "string" ? summary["prompt"] : "";
+      if (prompt.trim() === "") continue;
+      let reply = "";
+      try {
+        const history = JSON.parse(
+          await fs.readFile(
+            path.join(this.stateDirectory, "run-history", missionIdentifier + ".json"),
+            "utf8",
+          ),
+        ) as { segments?: Array<{ events?: Array<{ kind?: string; payloadJson?: string }> }> };
+        for (const segment of history.segments ?? []) {
+          for (const event of segment.events ?? []) {
+            if (event.kind !== "model-note" || typeof event.payloadJson !== "string") continue;
+            try {
+              const payload = JSON.parse(event.payloadJson) as { text?: unknown };
+              if (typeof payload.text === "string" && payload.text.trim() !== "") {
+                reply = payload.text;
+              }
+            } catch {
+              // 单条损坏不阻塞上下文构建
+            }
+          }
+        }
+      } catch {
+        continue;
+      }
+      if (reply.trim() === "") continue;
+      turns.push({
+        createdAtIso: typeof summary["createdAtIso"] === "string" ? summary["createdAtIso"] : "",
+        prompt,
+        reply,
+      });
+    }
+    turns.sort((left, right) => left.createdAtIso.localeCompare(right.createdAtIso));
+    const recent = turns.slice(-8);
+    if (recent.length === 0) return undefined;
+    const lines: string[] = [];
+    let total = 0;
+    for (const turn of recent) {
+      const line =
+        "[用户] " + turn.prompt.slice(0, 800) + "\n[Agent] " + turn.reply.slice(0, 1600);
+      if (total + line.length > 7000) break;
+      lines.push(line);
+      total += line.length;
+    }
+    return lines.join("\n\n");
+  }
+
+  /**
+   * 2026-12-03：读取本会话真实轮次，用于“历史类问题”的确定性回答。
+   * 历史类问题不再交给模型自由发挥，避免编造不存在的任务。
+   */
+  private async loadRecentConversationTurns(
+    conversationIdentifier: string | undefined,
+  ): Promise<ReadonlyArray<{ readonly prompt: string; readonly reply: string }>> {
+    if (conversationIdentifier === undefined || this.stateDirectory === null) return [];
+    const missionsDirectory = path.join(this.stateDirectory, "missions");
+    let missionDirectories: string[];
+    try {
+      missionDirectories = await fs.readdir(missionsDirectory);
+    } catch {
+      return [];
+    }
+    const turns: Array<{ createdAtIso: string; prompt: string; reply: string }> = [];
+    for (const missionIdentifier of missionDirectories) {
+      let summary: Record<string, unknown>;
+      try {
+        summary = JSON.parse(
+          await fs.readFile(path.join(missionsDirectory, missionIdentifier, "summary.json"), "utf8"),
+        ) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (summary["conversationIdentifier"] !== conversationIdentifier) continue;
+      const prompt = typeof summary["prompt"] === "string" ? summary["prompt"] : "";
+      if (prompt.trim() === "") continue;
+      let reply = "";
+      try {
+        const history = JSON.parse(
+          await fs.readFile(
+            path.join(this.stateDirectory, "run-history", missionIdentifier + ".json"),
+            "utf8",
+          ),
+        ) as { segments?: Array<{ events?: Array<{ kind?: string; payloadJson?: string }> }> };
+        for (const segment of history.segments ?? []) {
+          for (const event of segment.events ?? []) {
+            if (event.kind !== "model-note" || typeof event.payloadJson !== "string") continue;
+            try {
+              const payload = JSON.parse(event.payloadJson) as { text?: unknown };
+              if (typeof payload.text === "string" && payload.text.trim() !== "") reply = payload.text;
+            } catch {
+              // 忽略单条损坏
+            }
+          }
+        }
+      } catch {
+        continue;
+      }
+      if (reply.trim() === "") continue;
+      turns.push({
+        createdAtIso: typeof summary["createdAtIso"] === "string" ? summary["createdAtIso"] : "",
+        prompt,
+        reply,
+      });
+    }
+    turns.sort((left, right) => left.createdAtIso.localeCompare(right.createdAtIso));
+    return turns.slice(-8).map((turn) => ({ prompt: turn.prompt, reply: turn.reply }));
+  }
+
   /**
    * 2026-12-02（S2/S3）：分层会话回合。
    *
@@ -5709,9 +5851,46 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         taskIdentifier: submitted.taskIdentifier,
       };
     }
+    const conversationContext = await this.loadConversationContext(
+      input.conversationIdentifier,
+    );
+    /**
+     * 2026-12-03：历史类问题用真实记录回答，不交给模型猜。
+     * 用户实测“上一个任务是什么”被编造成一个从未存在的估值报告。
+     */
+    const historyTurns = await this.loadRecentConversationTurns(input.conversationIdentifier);
+    const asksHistory =
+      /上一个任务|上一轮|上条|历史消息|之前.*(问|说|做)|刚才.*(问|说)/.test(input.prompt);
+    if (asksHistory && historyTurns.length > 0) {
+      const lastTurn = historyTurns[historyTurns.length - 1]!;
+      const replyText = /历史消息/.test(input.prompt)
+        ? "能看到。本会话共有 " +
+          String(historyTurns.length) +
+          " 轮真实记录；上一轮你问的是「" +
+          lastTurn.prompt.slice(0, 200) +
+          "」。"
+        : "上一轮你问的是「" +
+          lastTurn.prompt.slice(0, 200) +
+          "」，我当时回答的是「" +
+          lastTurn.reply.slice(0, 400) +
+          "」。";
+      const reply = await this.submitMainAgentReply({
+        sessionId: input.sessionId,
+        prompt: input.prompt,
+        replyText,
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { projectIdentifier: input.projectIdentifier }),
+        ...(input.conversationIdentifier === undefined
+          ? {}
+          : { conversationIdentifier: input.conversationIdentifier }),
+      });
+      return { kind: "reply", ...reply, replyText };
+    }
     const decision = await this.runMainAgentDecision({
       sessionId: input.sessionId,
       prompt: input.prompt,
+      ...(conversationContext === undefined ? {} : { conversationContext }),
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),

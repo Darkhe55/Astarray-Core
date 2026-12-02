@@ -21,13 +21,16 @@ import { ProviderRuntimeRegistry } from "../../../packages/core/src/runtime/prov
 let stateDirectory = "";
 let server: http.Server;
 let responseIndex = 0;
+const requestBodies: string[] = [];
 
 beforeEach(async () => {
   stateDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "astarray-multi-level-"));
   responseIndex = 0;
   server = http.createServer((request, response) => {
-    request.resume();
+    let body = "";
+    request.on("data", (chunk) => (body += String(chunk)));
     request.on("end", () => {
+      requestBodies.push(body);
       const payloads = [
         {
           decision: "delegate",
@@ -192,6 +195,61 @@ describe("多级会话端到端", () => {
       expect(turn.kind).toBe("delegated");
       if (turn.kind !== "delegated") throw new Error("expected delegated");
       expect(turn.childMissionIdentifiers.length).toBe(2);
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
+
+  it("主 Agent 决策能读取真实会话历史，不编造", async () => {
+    const facade = await createFacade();
+    try {
+      facade.createSession({ sessionId: "session-history", mode: "assist" });
+      await facade.submitMainAgentReply({
+        sessionId: "session-history",
+        prompt: "上一轮问题",
+        replyText: "上一轮真实回答",
+        projectIdentifier: "project-a",
+        conversationIdentifier: "conv-history",
+      });
+      requestBodies.length = 0;
+      responseIndex = 2;
+      await facade.submitConversationTurn({
+        sessionId: "session-history",
+        prompt: "请继续说明",
+        projectIdentifier: "project-a",
+        conversationIdentifier: "conv-history",
+        targetAgentHierarchyLevel: 1,
+      });
+      expect(requestBodies.some((body) => body.includes("上一轮真实回答"))).toBe(true);
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
+
+  it("历史类问题用真实记录回答，不调用模型编造", async () => {
+    const facade = await createFacade();
+    try {
+      facade.createSession({ sessionId: "session-history-answer", mode: "assist" });
+      await facade.submitMainAgentReply({
+        sessionId: "session-history-answer",
+        prompt: "上一轮问题",
+        replyText: "上一轮真实回答",
+        projectIdentifier: "project-a",
+        conversationIdentifier: "conv-history-answer",
+      });
+      requestBodies.length = 0;
+      const turn = await facade.submitConversationTurn({
+        sessionId: "session-history-answer",
+        prompt: "上一个任务是什么",
+        projectIdentifier: "project-a",
+        conversationIdentifier: "conv-history-answer",
+        targetAgentHierarchyLevel: 1,
+      });
+      expect(turn.kind).toBe("reply");
+      if (turn.kind !== "reply") throw new Error("expected reply");
+      expect(turn.replyText).toContain("上一轮问题");
+      expect(turn.replyText).toContain("上一轮真实回答");
+      expect(requestBodies).toHaveLength(0);
     } finally {
       await facade.shutdown().catch(() => undefined);
     }
