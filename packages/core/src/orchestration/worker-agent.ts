@@ -1207,6 +1207,22 @@ function buildWorkerSystemPrompt(
           identity.parentAgentInstanceIdentifier === null
             ? "你的身份来源：用户/控制面直接创建。"
             : "你的直属上级：" + identity.parentAgentInstanceIdentifier + "。",
+          ...(identity.delegates !== undefined && identity.delegates.length > 0
+            ? [
+                "可直接委托的下级：" +
+                  identity.delegates
+                    .map(
+                      (delegate) =>
+                        delegate.displayName +
+                        "（" +
+                        delegate.agentInstanceIdentifier +
+                        "，L" +
+                        String(delegate.hierarchyLevel) +
+                        "）",
+                    )
+                    .join("；"),
+              ]
+            : []),
           "你只能代表这个身份回答；不要冒充其它 Agent，也不要自称系统内部的执行角色。",
           ...(identity.hierarchyLevel <= 1
             ? [

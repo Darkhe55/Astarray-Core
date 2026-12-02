@@ -1731,6 +1731,17 @@ export class MissionOrchestrator {
             },
           }
         : null;
+    const delegationDescriptors =
+      delegationDescriptor === null
+        ? []
+        : [
+            delegationDescriptor,
+            {
+              ...delegationDescriptor,
+              name: "agent.spawn",
+              summary: "创建/派发一个下级 Agent 执行子任务；与 agent.delegate 共用受控委托通道。",
+            },
+          ];
     const delegationPort = this.options.delegationPort;
     const wrappedToolPort =
       delegationDescriptor !== null && delegationPort !== undefined
@@ -1741,7 +1752,7 @@ export class MissionOrchestrator {
               callId: string,
               cancellationSignal: AbortSignal,
             ) => {
-              if (toolName !== "agent.delegate") {
+              if (toolName !== "agent.delegate" && toolName !== "agent.spawn") {
                 return await options.toolPort.execute(
                   toolName,
                   argumentsJson,
@@ -1798,7 +1809,7 @@ export class MissionOrchestrator {
       ...(delegationDescriptor === null
         ? {}
         : {
-            availableToolDescriptors: [...filteredDescriptors, delegationDescriptor],
+            availableToolDescriptors: [...filteredDescriptors, ...delegationDescriptors],
             toolPort: wrappedToolPort,
           }),
       /**

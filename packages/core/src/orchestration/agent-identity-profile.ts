@@ -11,4 +11,10 @@ export interface AgentIdentityProfile {
   readonly parentAgentInstanceIdentifier: string | null;
   /** true = 用户/控制面直接创建（主 Agent）；false = 由上级创建。 */
   readonly isUserCreated: boolean;
+  /** 2026-12-02：可直接委托的下级 Agent（来自核心档案，不猜）。 */
+  readonly delegates?: ReadonlyArray<{
+    readonly agentInstanceIdentifier: string;
+    readonly displayName: string;
+    readonly hierarchyLevel: number;
+  }>;
 }

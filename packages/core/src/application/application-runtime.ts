@@ -4809,12 +4809,25 @@ const controller = new MainController({
     agentProfileResolver: async (agentInstanceIdentifier) => {
       const profile = await agentProfileRegistry.get(agentInstanceIdentifier).catch(() => null);
       if (profile === null) return null;
+      const allProfiles = await agentProfileRegistry
+        .list(profile.projectIdentifier ?? undefined)
+        .catch(() => []);
       return {
         agentInstanceIdentifier: profile.agentInstanceIdentifier,
         displayName: profile.displayName,
         hierarchyLevel: profile.hierarchyLevel,
         parentAgentInstanceIdentifier: profile.parentAgentInstanceIdentifier,
         isUserCreated: profile.parentAgentInstanceIdentifier === null,
+        delegates: allProfiles
+          .filter(
+            (candidate) =>
+              candidate.parentAgentInstanceIdentifier === profile.agentInstanceIdentifier,
+          )
+          .map((candidate) => ({
+            agentInstanceIdentifier: candidate.agentInstanceIdentifier,
+            displayName: candidate.displayName,
+            hierarchyLevel: candidate.hierarchyLevel,
+          })),
       };
     },
     sessionElevationStore,
