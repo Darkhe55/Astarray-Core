@@ -160,7 +160,7 @@ presentArtifact
 - 工具调用写入运行历史，可在“执行过程”展开；
 - 单测：工具不暴露 `readFile`；越权 artifactId 拒绝；呈现事件可审计。\n- 已实现 `listProjectArtifacts` / `getArtifactSummary` / `presentArtifact`；只返回摘要/章节，不读正文；\n- 工具端口单测 5/5；GUI 呈现事件留待 A6。
 
-### A5 上下文预算改造
+### A5 上下文预算改造——已完成 2026-12-03
 
 - 主 Agent 的会话上下文不再注入子任务全文；
 - 子任务只注入：
@@ -174,7 +174,7 @@ presentArtifact
 - 集成测试：
   - 子 Agent 生成 20KB 文档；
   - 主 Agent 上下文只包含摘要；
-  - 主 Agent 仍能调用 `presentArtifact`。
+  - 主 Agent 仍能调用 `presentArtifact`。\n- 已实现 `conversation-context.ts`：子任务有 manifest 只注入摘要/关键点/章节/artifactId；无 manifest 只注入 400 字符短摘要；主轮次保留；总量 7000 字符硬上限；\n- 单测 3/3。
 
 ### A6 GUI 文档卡片与按需展开
 

@@ -11,6 +11,8 @@ import { AgentCreationRegistry } from "./orchestration/agent-parent-binding-stor
 import { AgentProfileRegistry } from "./orchestration/agent-profile-registry.js";
 import type { AgentRole } from "./core/types.js";
 import { CollaborationInboxStore } from "./orchestration/collaboration-inbox-store.js";
+import { ArtifactManifestStore } from "./orchestration/artifact-manifest-store.js";
+import { formatConversationContext } from "./orchestration/conversation-context.js";
 import { TaskStore } from "./infra/task-store.js";
 import { DecisionSubmissionStore } from "./orchestration/decision-submission.js";
 import { DecisionWritebackStore } from "./orchestration/decision-writeback.js";
@@ -5776,6 +5778,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    */
   private async loadConversationContext(
     conversationIdentifier: string | undefined,
+    projectIdentifier?: string,
   ): Promise<string | undefined> {
     if (conversationIdentifier === undefined || this.stateDirectory === null) return undefined;
     const missionsDirectory = path.join(this.stateDirectory, "missions");
@@ -5785,7 +5788,31 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     } catch {
       return undefined;
     }
-    const turns: Array<{ createdAtIso: string; prompt: string; reply: string }> = [];
+    const manifests =
+      projectIdentifier === undefined || this.stateDirectory === null
+        ? []
+        : await new ArtifactManifestStore({ stateDirectory: this.stateDirectory })
+            .list(projectIdentifier)
+            .catch(() => []);
+    const manifestsByMission = new Map(
+      manifests
+        .filter((manifest) => manifest.sourceMissionIdentifier !== null)
+        .map((manifest) => [manifest.sourceMissionIdentifier!, manifest]),
+    );
+    const turns: Array<{
+      missionIdentifier: string;
+      role: "main" | "child";
+      createdAtIso: string;
+      prompt: string;
+      reply: string;
+      artifact?: {
+        artifactIdentifier: string;
+        title: string;
+        summary: string;
+        keyPoints: ReadonlyArray<string>;
+        sectionTitles: ReadonlyArray<string>;
+      };
+    }> = [];
     for (const missionIdentifier of missionDirectories) {
       let summary: Record<string, unknown>;
       try {
@@ -5825,26 +5852,31 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       } catch {
         continue;
       }
-      if (reply.trim() === "") continue;
+      const manifest = manifestsByMission.get(missionIdentifier);
+      const role: "main" | "child" = missionIdentifier.startsWith("mission-main-")
+        ? "main"
+        : "child";
+      if (reply.trim() === "" && manifest === undefined) continue;
       turns.push({
+        missionIdentifier,
+        role,
         createdAtIso: typeof summary["createdAtIso"] === "string" ? summary["createdAtIso"] : "",
         prompt,
         reply,
+        ...(manifest === undefined
+          ? {}
+          : {
+              artifact: {
+                artifactIdentifier: manifest.artifactIdentifier,
+                title: manifest.title,
+                summary: manifest.summary,
+                keyPoints: manifest.keyPoints,
+                sectionTitles: manifest.sections.map((section) => section.title),
+              },
+            }),
       });
     }
-    turns.sort((left, right) => left.createdAtIso.localeCompare(right.createdAtIso));
-    const recent = turns.slice(-8);
-    if (recent.length === 0) return undefined;
-    const lines: string[] = [];
-    let total = 0;
-    for (const turn of recent) {
-      const line =
-        "[用户] " + turn.prompt.slice(0, 800) + "\n[Agent] " + turn.reply.slice(0, 1600);
-      if (total + line.length > 7000) break;
-      lines.push(line);
-      total += line.length;
-    }
-    return lines.join("\n\n");
+    return formatConversationContext(turns);
   }
 
   /**
@@ -6116,6 +6148,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     if (explicitCommand !== null) return explicitCommand;
     const conversationContext = await this.loadConversationContext(
       input.conversationIdentifier,
+      input.projectIdentifier,
     );
     const decision = await this.runMainAgentDecision({
       sessionId: input.sessionId,
