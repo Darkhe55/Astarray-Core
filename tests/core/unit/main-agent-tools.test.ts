@@ -14,6 +14,9 @@ describe("主 Agent 控制面工具", () => {
       "sendAgentMessage",
       "readAgentInbox",
       "getProjectOverview",
+      "listProjectArtifacts",
+      "getArtifactSummary",
+      "presentArtifact",
       "readConversationHistory",
       "requestCrossProjectCommunication",
     ]);
@@ -107,5 +110,42 @@ describe("主 Agent 控制面工具", () => {
     const inbox = await port.execute("readAgentInbox", "{}", "call-7", new AbortController().signal);
     expect(inbox.kind).toBe("success");
     if (inbox.kind === "success") expect(inbox.outputText).toContain("msg-1");
+  });
+
+  it("⑤ 文档工具只返回摘要并可呈现", async () => {
+    const port = createMainAgentToolPort({
+      listAgents: async () => [],
+      createSecondaryAgent: async () => {
+        throw new Error("unused");
+      },
+      removeAgent: async () => undefined,
+      listArtifacts: async () => [
+        { artifactIdentifier: "artifact-1", title: "报告", summary: "摘要" },
+      ],
+      getArtifactSummary: async () => ({
+        artifactIdentifier: "artifact-1",
+        summary: "摘要",
+        keyPoints: ["要点"],
+      }),
+      presentArtifact: async (input) => ({ presented: true, artifactId: input.artifactId }),
+    });
+    const list = await port.execute("listProjectArtifacts", "{}", "call-8", new AbortController().signal);
+    expect(list.kind).toBe("success");
+    if (list.kind === "success") expect(list.outputText).toContain("artifact-1");
+    const summary = await port.execute(
+      "getArtifactSummary",
+      JSON.stringify({ artifactId: "artifact-1" }),
+      "call-9",
+      new AbortController().signal,
+    );
+    expect(summary.kind).toBe("success");
+    const presented = await port.execute(
+      "presentArtifact",
+      JSON.stringify({ artifactId: "artifact-1" }),
+      "call-10",
+      new AbortController().signal,
+    );
+    expect(presented.kind).toBe("success");
+    if (presented.kind === "success") expect(presented.outputText).toContain("\"presented\":true");
   });
 });

@@ -4,6 +4,7 @@
  */
 import { AssemblySectionChurnTracker } from "../orchestration/context-assembly-churn-tracker.js";
 import { buildProjectOverview } from "../orchestration/project-overview.js";
+import { ArtifactManifestStore } from "../orchestration/artifact-manifest-store.js";
 import { HistorySegmentLabelStore } from "../orchestration/history-segment-label-store.js";
 import { InMemoryRecallIntentStore } from "../orchestration/in-memory-recall-intent-store.js";
 import { buildRecalledBlocksForNodes } from "../orchestration/context-recall-intent-blocks.js";
@@ -4850,6 +4851,70 @@ const controller = new MainController({
           projectIdentifier: input.projectIdentifier ?? root.projectIdentifier,
           rootPath: root.rootPath,
         });
+      },
+      listArtifacts: async (input) => {
+        const projectIdentifier =
+          input.projectIdentifier ?? registeredProjectRoots[0]?.projectIdentifier ?? "workspace";
+        const manifests = await new ArtifactManifestStore({ stateDirectory }).list(
+          projectIdentifier,
+        );
+        return manifests.map((manifest) => ({
+          artifactIdentifier: manifest.artifactIdentifier,
+          title: manifest.title,
+          mimeType: manifest.mimeType,
+          artifactPath: manifest.artifactPath,
+          summary: manifest.summary,
+          keyPoints: manifest.keyPoints,
+          sectionTitles: manifest.sections.map((section) => section.title),
+          byteLength: manifest.byteLength,
+          createdAtIso: manifest.createdAtIso,
+        }));
+      },
+      getArtifactSummary: async (input) => {
+        const projectIdentifier =
+          input.projectIdentifier ?? registeredProjectRoots[0]?.projectIdentifier ?? "workspace";
+        const manifest = await new ArtifactManifestStore({ stateDirectory }).get(
+          projectIdentifier,
+          input.artifactIdentifier,
+        );
+        if (manifest === null) throw new Error("文档产物不存在：" + input.artifactIdentifier);
+        return {
+          artifactIdentifier: manifest.artifactIdentifier,
+          title: manifest.title,
+          mimeType: manifest.mimeType,
+          artifactPath: manifest.artifactPath,
+          summary: manifest.summary,
+          keyPoints: manifest.keyPoints,
+          sections: manifest.sections,
+          byteLength: manifest.byteLength,
+          contentHash: manifest.contentHash,
+          createdAtIso: manifest.createdAtIso,
+        };
+      },
+      presentArtifact: async (input) => {
+        const projectIdentifier =
+          input.projectIdentifier ?? registeredProjectRoots[0]?.projectIdentifier ?? "workspace";
+        const manifest = await new ArtifactManifestStore({ stateDirectory }).get(
+          projectIdentifier,
+          input.artifactIdentifier,
+        );
+        if (manifest === null) throw new Error("文档产物不存在：" + input.artifactIdentifier);
+        if (
+          input.sectionAnchor !== undefined &&
+          !manifest.sections.some((section) => section.anchor === input.sectionAnchor)
+        ) {
+          throw new Error("文档章节不存在：" + input.sectionAnchor);
+        }
+        return {
+          presented: true,
+          artifactIdentifier: manifest.artifactIdentifier,
+          title: manifest.title,
+          summary: manifest.summary,
+          keyPoints: manifest.keyPoints,
+          sections: manifest.sections,
+          artifactPath: manifest.artifactPath,
+          ...(input.sectionAnchor === undefined ? {} : { sectionAnchor: input.sectionAnchor }),
+        };
       },
       listAgents: async (input) => {
         const profiles = await agentProfileRegistry.list(input.projectIdentifier);

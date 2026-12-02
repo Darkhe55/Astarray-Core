@@ -35,6 +35,12 @@ export interface MainAgentToolPorts {
     readonly text: string;
   }) => Promise<{ readonly messageIdentifier: string }>;
   readonly getProjectOverview?: () => Promise<unknown>;
+  readonly listArtifacts?: () => Promise<unknown>;
+  readonly getArtifactSummary?: (artifactId: string) => Promise<unknown>;
+  readonly presentArtifact?: (input: {
+    readonly artifactId: string;
+    readonly sectionAnchor?: string;
+  }) => Promise<unknown>;
   readonly readConversationHistory?: (input: {
     readonly limit?: number;
   }) => Promise<
@@ -117,6 +123,23 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
       type: "object",
       properties: {},
     }),
+    delegateToolDescriptor("listProjectArtifacts", "列出项目文档产物（只返回摘要清单）。", {
+      type: "object",
+      properties: {},
+    }),
+    delegateToolDescriptor("getArtifactSummary", "读取指定文档的摘要/关键点/章节，不读正文。", {
+      type: "object",
+      properties: { artifactId: { type: "string" } },
+      required: ["artifactId"],
+    }),
+    delegateToolDescriptor("presentArtifact", "向用户呈现指定文档的摘要卡片。", {
+      type: "object",
+      properties: {
+        artifactId: { type: "string" },
+        sectionAnchor: { type: "string" },
+      },
+      required: ["artifactId"],
+    }),
     delegateToolDescriptor(
       "readConversationHistory",
       "读取当前会话最近的用户/Agent 轮次（只读）。",
@@ -196,6 +219,45 @@ export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
           }
           const sent = await ports.sendMessage({ toAgentInstanceIdentifier, text });
           return success(callId, JSON.stringify(sent));
+        }
+        if (toolName === "listProjectArtifacts") {
+          if (ports.listArtifacts === undefined) {
+            return failure(callId, "artifacts-unavailable", "文档清单端口未装配。");
+          }
+          return success(callId, JSON.stringify(await ports.listArtifacts()));
+        }
+        if (toolName === "getArtifactSummary") {
+          if (ports.getArtifactSummary === undefined) {
+            return failure(callId, "artifacts-unavailable", "文档清单端口未装配。");
+          }
+          const artifactId =
+            typeof parsed["artifactId"] === "string" ? parsed["artifactId"].trim() : "";
+          if (artifactId === "") {
+            return failure(callId, "artifact-id-required", "artifactId 不能为空。");
+          }
+          return success(callId, JSON.stringify(await ports.getArtifactSummary(artifactId)));
+        }
+        if (toolName === "presentArtifact") {
+          if (ports.presentArtifact === undefined) {
+            return failure(callId, "artifacts-unavailable", "文档呈现端口未装配。");
+          }
+          const artifactId =
+            typeof parsed["artifactId"] === "string" ? parsed["artifactId"].trim() : "";
+          if (artifactId === "") {
+            return failure(callId, "artifact-id-required", "artifactId 不能为空。");
+          }
+          return success(
+            callId,
+            JSON.stringify(
+              await ports.presentArtifact({
+                artifactId,
+                ...(typeof parsed["sectionAnchor"] === "string" &&
+                parsed["sectionAnchor"].trim() !== ""
+                  ? { sectionAnchor: parsed["sectionAnchor"].trim() }
+                  : {}),
+              }),
+            ),
+          );
         }
         if (toolName === "getProjectOverview") {
           if (ports.getProjectOverview === undefined) {

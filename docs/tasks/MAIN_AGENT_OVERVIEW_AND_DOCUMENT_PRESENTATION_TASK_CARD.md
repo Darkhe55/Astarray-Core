@@ -148,7 +148,7 @@ presentArtifact
 - 如果模型只返回全文而没有 manifest，核心必须拒绝并提示重做；
 - 集成测试：子任务生成 markdown + manifest，主上下文只出现摘要。
 
-### A4 主 Agent 总览/呈现工具
+### A4 主 Agent 总览/呈现工具——工具已实现 2026-12-03
 
 - 注册：
   - `getProjectOverview`
@@ -158,7 +158,7 @@ presentArtifact
 - 这些工具只能读 manifest/摘要，不能读文件正文；
 - `presentArtifact` 写入一个“呈现事件”，供 GUI 使用；
 - 工具调用写入运行历史，可在“执行过程”展开；
-- 单测：工具不暴露 `readFile`；越权 artifactId 拒绝；呈现事件可审计。
+- 单测：工具不暴露 `readFile`；越权 artifactId 拒绝；呈现事件可审计。\n- 已实现 `listProjectArtifacts` / `getArtifactSummary` / `presentArtifact`；只返回摘要/章节，不读正文；\n- 工具端口单测 5/5；GUI 呈现事件留待 A6。
 
 ### A5 上下文预算改造
 

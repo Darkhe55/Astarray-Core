@@ -627,6 +627,16 @@ export interface MainControllerOptions {
     getProjectOverview?(input: {
       projectIdentifier?: string;
     }): Promise<unknown>;
+    listArtifacts?(input: { projectIdentifier?: string }): Promise<unknown>;
+    getArtifactSummary?(input: {
+      projectIdentifier?: string;
+      artifactIdentifier: string;
+    }): Promise<unknown>;
+    presentArtifact?(input: {
+      projectIdentifier?: string;
+      artifactIdentifier: string;
+      sectionAnchor?: string;
+    }): Promise<unknown>;
     readConversationHistory?(input: {
       conversationIdentifier?: string;
       limit: number;
@@ -5561,6 +5571,35 @@ export class MainController {
                         ? {}
                         : { fromProjectIdentifier: projectIdentifier }),
                       ...messageInput,
+                    }),
+                }),
+            ...(tooling.listArtifacts === undefined
+              ? {}
+              : {
+                  listArtifacts: async () =>
+                    await tooling.listArtifacts!({
+                      ...(projectIdentifier === undefined ? {} : { projectIdentifier }),
+                    }),
+                }),
+            ...(tooling.getArtifactSummary === undefined
+              ? {}
+              : {
+                  getArtifactSummary: async (artifactId) =>
+                    await tooling.getArtifactSummary!({
+                      ...(projectIdentifier === undefined ? {} : { projectIdentifier }),
+                      artifactIdentifier: artifactId,
+                    }),
+                }),
+            ...(tooling.presentArtifact === undefined
+              ? {}
+              : {
+                  presentArtifact: async (artifactInput) =>
+                    await tooling.presentArtifact!({
+                      ...(projectIdentifier === undefined ? {} : { projectIdentifier }),
+                      artifactIdentifier: artifactInput.artifactId,
+                      ...(artifactInput.sectionAnchor === undefined
+                        ? {}
+                        : { sectionAnchor: artifactInput.sectionAnchor }),
                     }),
                 }),
             ...(tooling.getProjectOverview === undefined
