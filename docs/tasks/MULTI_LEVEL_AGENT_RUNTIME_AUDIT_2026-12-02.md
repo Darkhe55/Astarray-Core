@@ -16,7 +16,7 @@
 | 次级 Agent 默认不亲自工作 | 没有次级 Agent 模型回合；直接是三级 Worker 执行 | ❌ 未满足 | `MissionOrchestrator` 启动 `WorkerAgent`；`secondaryAgentInstanceId` 只作归属 |
 | 次级 Agent 按权限表拥有整套工具与说明 | 3 级 Agent 按 `allowedToolNames` 白名单收窄；主/次级仅只读 + 委托 | ⚠️ 部分：白名单已生效，权限目录尚未自动生成白名单 | `AgentIdentityProfile.allowedToolNames` |
 | 次级 Agent 给三级 Agent 精确工具授权 | 委托参数可带 `allowedToolNames`，编排器只暴露白名单工具 | ✅ 核心通道已实现 | `agent.delegate` schema + `mission-orchestrator` 过滤 |
-| `agent.spawn` / `agent.delegate` / `agent.manage` | 只在权限能力目录中声明，没有对应运行时工具 | ❌ 未满足 | `permission-capability-catalog.ts` 仅能力条目 |
+| `agent.spawn` / `agent.delegate` / `agent.manage` | 三个工具均已注入主/次级 Worker，并有受控委托/取消端口 | ✅ 已满足（行为测试部分） | `mission-orchestrator.ts`、`main-controller.ts` |
 | 各层提示词按身份/层级/职责注入 | 2026-12-02 已把显示名/层级/上级注入对话 Worker；但没有主/次级职责提示词，也没有工具边界差异 | ⚠️ 部分 | `AgentIdentityProfile` + `worker-agent.ts` |
 | 设置中按层级配置默认模型表 | 2026-12-02 已新增：设置页“各级默认模型”、创建 Agent 优先预设、跳出预设需显式授权并审计 | ✅ 本轮实现 | `agent-level-model-defaults.ts`、`/settings/agent-level-model-defaults`、创建 Agent 路由 |
 
@@ -42,3 +42,11 @@
 - 汇报分层：主 Agent 面向用户只报进展/安排/问题，不泄露下级细节。
 
 在上述控制流落地前，不应把当前 GUI 会话描述为“主 Agent 在调度次级/三级 Agent”。
+
+## 测试现状（2026-12-02）
+
+- `multi-level-conversation.test.ts`：4/4（reply、delegate、次级规划、并行组）
+- `agent-profile-registry.test.ts`：2/2
+- `delegated-tool-scope.test.ts`：4/4（授权去重、默认只读、工具过滤、manage 入参）
+- `hierarchy-tool-surface.test.ts`：2/2
+- 未覆盖：`agent.manage` 真实取消子任务、权限目录自动映射、S7 场景 F 端到端。
