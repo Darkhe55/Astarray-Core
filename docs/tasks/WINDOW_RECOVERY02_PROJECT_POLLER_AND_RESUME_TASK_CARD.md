@@ -119,11 +119,11 @@ mission 到 done/failed/blocked/cancelled
 
 | 切片 | 内容 | 状态 |
 |---|---|---|
-| S1 | 指令窗口按项目计数 + 每项目队列/补位 | 待做 |
-| S2 | dispatch journal（prompt/mission/进度） | 待做 |
-| S3 | 启动按项目恢复：原 mission 续接或带上下文重派 | 待做 |
+| S1 | 指令窗口按项目计数 + 每项目队列/补位 | **已实现 2026-12-02**：`instruction-window-store` 项目维度；测试 `instruction-window-per-project` |
+| S2 | dispatch journal（prompt/mission/进度） | **部分实现**：指令记录持久化 prompt/session/mission；进度在恢复时从 run-history 读取，独立 journal 文件待做 |
+| S3 | 启动按项目恢复：原 mission 续接或带上下文重派 | **已实现 2026-12-02**：`recoverInterruptedInstructions`；测试 `instruction-window-recovery` + 临时状态端到端（重启 1 条） |
 | S4 | 失活/心跳/stuck 可见与用户裁决 | 待做 |
-| S5 | GUI 展示项目队列位置、恢复报告、上限设置 | 待做 |
+| S5 | GUI 展示项目队列位置、恢复报告、上限设置 | 待做（启动恢复设置已存在，按项目生效） |
 
 ## 7. 纪律
 
@@ -131,3 +131,11 @@ mission 到 done/failed/blocked/cancelled
 - 不伪造“已恢复”；无法续接时明确标 `recovered-as-new` 或 `blocked`；
 - 不重复副作用；未知写操作先对账；
 - 每个切片独立提交与测试，推送失败写 `.tmp/push-pending.txt`。
+
+## 8. 实施证据（2026-12-02）
+
+- S1：`instruction-window-per-project.test.ts`（A 满不影响 B；A 释放只补 A 队首）。
+- S2/S3：`instruction-window-recovery.test.ts`（遗留 prompt 重新派发；项目上限截断）；临时状态 + 假 Provider 端到端验证：
+  `[启动恢复] 续接 0 条；带上下文重启 1 条；已终态关闭 0 条；失败 0 条。`
+- 启动恢复上限按项目：`startup-recovery-phase1.test.ts` 新增“项目 A 用满不影响项目 B”。
+- 已知边界：S2 的独立 journal 文件未落盘（当前指令记录已含 prompt/mission/session，进度由 run-history 临时读取）；S4/S5 未做。
