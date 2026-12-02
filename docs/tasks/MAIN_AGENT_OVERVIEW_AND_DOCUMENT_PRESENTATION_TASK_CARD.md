@@ -186,7 +186,7 @@ presentArtifact
   - “打开文档”按钮；
 - 展开章节时按需加载文件内容，不进入模型上下文；
 - 文档不存在/被修改时显式报错；
-- GUI 测试：卡片渲染、章节展开、hash 不匹配提示。\n- 已实现会话中的 artifact 卡片、按需 `/projects/artifact-preview`、hash 复核；源测试 1/1；\n- 安装版真实点击展开验收待补。
+- GUI 测试：卡片渲染、章节展开、hash 不匹配提示。\n- 已实现会话中的 artifact 卡片、按需 `/projects/artifact-preview`、hash 复核；源测试 1/1；\n- 安装版真实点击已验收：桌面 CDP 渲染文档卡片，点击“打开文档”后展开正文并变为“收起文档”，再次点击收起；`verify-desktop-ui.mjs` 通过。
 
 ### A7 端到端验收
 
