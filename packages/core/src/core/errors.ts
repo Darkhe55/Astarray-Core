@@ -20,6 +20,8 @@ export type DomainErrorCode =
   | "history-label-invalid"
   /** A2（2026-12-03）：文档产物清单非法/越界/hash 不一致。 */
   | "artifact-manifest-invalid"
+  /** C2（2026-12-03）：Agent 环境提案非法/重复/已裁决。 */
+  | "environment-proposal-invalid"
   | "invalid-task-chain"
   | "dag-cycle"
   | "dependency-not-found"
