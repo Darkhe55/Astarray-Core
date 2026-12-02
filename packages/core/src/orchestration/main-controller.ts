@@ -5523,9 +5523,11 @@ export class MainController {
                 : {
                     agentIdentityProfile: {
                       ...profile,
-                      ...(task.allowedToolNames === undefined
-                        ? {}
-                        : { allowedToolNames: task.allowedToolNames }),
+                      allowedToolNames:
+                        task.allowedToolNames ??
+                        (profile.hierarchyLevel >= 3
+                          ? this.getMainAgentToolProjection()
+                          : []),
                     },
                   }),
             });

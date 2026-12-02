@@ -35,6 +35,25 @@ beforeEach(async () => {
         },
         { text: "子任务完成" },
         { text: "直接回答" },
+        {
+          decision: "delegate",
+          groups: [
+            {
+              title: "次级规划组",
+              description: "整理文档",
+              targetSecondary: "agent-secondary",
+            },
+          ],
+        },
+        {
+          tasks: [
+            {
+              description: "读取 README",
+              allowedToolNames: ["read_file"],
+            },
+          ],
+        },
+        { text: "子任务完成" },
       ];
       const payload = payloads[Math.min(responseIndex, payloads.length - 1)] ?? payloads[0]!;
       responseIndex += 1;
@@ -128,6 +147,24 @@ describe("多级会话端到端", () => {
       expect(turn.kind).toBe("reply");
       if (turn.kind !== "reply") throw new Error("expected reply");
       expect(turn.replyText).toContain("直接回答");
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
+
+  it("主 Agent 指定次级时先跑次级规划，再提交三级任务", async () => {
+    const facade = await createFacade();
+    try {
+      facade.createSession({ sessionId: "session-plan", mode: "assist" });
+      responseIndex = 3;
+      const turn = await facade.submitConversationTurn({
+        sessionId: "session-plan",
+        prompt: "整理文档",
+        targetAgentHierarchyLevel: 1,
+      });
+      expect(turn.kind).toBe("delegated");
+      if (turn.kind !== "delegated") throw new Error("expected delegated");
+      expect(turn.childMissionIdentifiers.length).toBe(1);
     } finally {
       await facade.shutdown().catch(() => undefined);
     }
