@@ -5432,9 +5432,8 @@ export class MainController {
     } = {},
   ): Promise<{ readonly answerText: string }> {
     /**
-     * 2026-12-03：主 Agent 决策回合**不暴露任何工具**。
-     * 主 Agent 只判断回答/分派；带只读工具会让它在长任务上反复读文件，
-     * 聊天界面长时间无响应（用户实测“卡住”）。
+     * 2026-12-03：主 Agent 决策回合只暴露控制面工具（列/创建/移除次级），
+     * 不暴露项目写/执行工具，避免长任务上反复读文件导致界面卡住。
      */
     const tooling = this.options.mainAgentTooling;
     const projectIdentifier = identityInput.projectIdentifier;
@@ -5474,6 +5473,14 @@ export class MainController {
             identityInput.conversationContext +
             "\n\n当前用户消息：\n" +
             message,
+      ...(mainAgentToolPorts === undefined
+        ? {}
+        : {
+            tools: {
+              toolDescriptors: buildMainAgentToolDescriptors(),
+              toolPort: mainAgentToolPorts,
+            },
+          }),
     });
     return { answerText };
   }
