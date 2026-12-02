@@ -780,6 +780,14 @@ export function describeToolOperation(
      * 缺 action 或 action 非法时按**最严**处理：当作 `process-execution` 且无目标路径
      * ⇒ S4-unknown ⇒ 拒绝（不因"参数不全"而放宽）。
      */
+    /** C2/A2：提案与 manifest 只写本地状态，不触达项目文件路径。 */
+    case "registerArtifactManifest":
+    case "proposeEnvironment":
+      return null;
+    /** C6：安装环境内的命令执行按进程执行族处理；路径由安装计划约束。 */
+    case "runInstalledEnvironmentCommand":
+      return { operationKind: "process-execution", targetPath: null };
+
     case "processExecution": {
       const action = parsedArguments["action"];
       if (action === "status" || action === "readOutput") {

@@ -361,7 +361,15 @@ export class SandboxHelperBackend implements SandboxExecutionBackend {
         let output = "";
         for await (const chunk of helperProcess.standardOutput) output += chunk;
         for await (const chunk of helperProcess.standardError) output += chunk;
-        const exitCode = await helperProcess.exited;
+        const exitCode = await Promise.race([
+          helperProcess.exited,
+          new Promise<number | null>((resolve) => {
+            setTimeout(() => {
+              helperProcess.terminate();
+              resolve(null);
+            }, 1500);
+          }),
+        ]);
         if (exitCode === 0 && output.includes("profile-created")) {
           this.initializedProfiles.add(profileName);
         }
