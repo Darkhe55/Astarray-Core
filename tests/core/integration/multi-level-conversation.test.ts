@@ -54,6 +54,15 @@ beforeEach(async () => {
           ],
         },
         { text: "子任务完成" },
+        {
+          decision: "delegate",
+          groups: [
+            { title: "组 A", description: "任务 A" },
+            { title: "组 B", description: "任务 B" },
+          ],
+        },
+        { text: "完成 A" },
+        { text: "完成 B" },
       ];
       const payload = payloads[Math.min(responseIndex, payloads.length - 1)] ?? payloads[0]!;
       responseIndex += 1;
@@ -165,6 +174,24 @@ describe("多级会话端到端", () => {
       expect(turn.kind).toBe("delegated");
       if (turn.kind !== "delegated") throw new Error("expected delegated");
       expect(turn.childMissionIdentifiers.length).toBe(1);
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
+
+  it("多个任务组可并行投递", async () => {
+    const facade = await createFacade();
+    try {
+      facade.createSession({ sessionId: "session-parallel", mode: "assist" });
+      responseIndex = 6;
+      const turn = await facade.submitConversationTurn({
+        sessionId: "session-parallel",
+        prompt: "并行处理两个文件",
+        targetAgentHierarchyLevel: 1,
+      });
+      expect(turn.kind).toBe("delegated");
+      if (turn.kind !== "delegated") throw new Error("expected delegated");
+      expect(turn.childMissionIdentifiers.length).toBe(2);
     } finally {
       await facade.shutdown().catch(() => undefined);
     }
