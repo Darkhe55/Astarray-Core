@@ -4132,6 +4132,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               ...(input.projectIdentifier === undefined
                 ? {}
                 : { projectIdentifier: input.projectIdentifier }),
+              ...(input.conversationIdentifier === undefined
+                ? {}
+                : { conversationIdentifier: input.conversationIdentifier }),
               ...(input.workspaceRootPath === undefined
                 ? {}
                 : { workspaceRootPath: input.workspaceRootPath }),
@@ -5827,6 +5830,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(input.projectIdentifier === undefined
           ? {}
           : { projectIdentifier: input.projectIdentifier }),
+        ...(input.conversationIdentifier === undefined
+          ? {}
+          : { conversationIdentifier: input.conversationIdentifier }),
         ...(input.workspaceRootPath === undefined
           ? {}
           : { workspaceRootPath: input.workspaceRootPath }),
@@ -5979,6 +5985,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               ...(input.projectIdentifier === undefined
                 ? {}
                 : { projectIdentifier: input.projectIdentifier }),
+              ...(input.conversationIdentifier === undefined
+                ? {}
+                : { conversationIdentifier: input.conversationIdentifier }),
               ...(input.workspaceRootPath === undefined
                 ? {}
                 : { workspaceRootPath: input.workspaceRootPath }),
@@ -6004,6 +6013,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(input.projectIdentifier === undefined
           ? {}
           : { projectIdentifier: input.projectIdentifier }),
+        ...(input.conversationIdentifier === undefined
+          ? {}
+          : { conversationIdentifier: input.conversationIdentifier }),
         ...(input.workspaceRootPath === undefined
           ? {}
           : { workspaceRootPath: input.workspaceRootPath }),
@@ -6053,6 +6065,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      * 缺省时沿用运行时登记的 `registeredProjectRoots[0]`（行为不变）。
      */
     projectIdentifier?: string;
+    /** 2026-12-03：把子任务归入同一个会话，便于合并显示过程。 */
+    conversationIdentifier?: string;
     /**
      * 可选：本任务的执行根（GUI 多项目）。
      * 给出时工具只能在该目录内读写；缺省沿用运行时登记的工作区（旧行为不变）。

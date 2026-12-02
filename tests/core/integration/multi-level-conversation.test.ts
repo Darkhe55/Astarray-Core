@@ -126,12 +126,20 @@ describe("多级会话端到端", () => {
       const turn = await facade.submitConversationTurn({
         sessionId: "session-multi",
         prompt: "帮我整理文档",
+        conversationIdentifier: "conv-delegate",
         targetAgentHierarchyLevel: 1,
       });
       expect(turn.kind).toBe("delegated");
       if (turn.kind !== "delegated") throw new Error("expected delegated");
       expect(turn.missionIdentifier).toContain("mission-main-");
       expect(turn.childMissionIdentifiers.length).toBe(1);
+      const childSummary = JSON.parse(
+        await fs.readFile(
+          path.join(stateDirectory, "missions", turn.childMissionIdentifiers[0]!, "summary.json"),
+          "utf8",
+        ),
+      ) as { conversationIdentifier?: string };
+      expect(childSummary.conversationIdentifier).toBe("conv-delegate");
       const summary = JSON.parse(
         await fs.readFile(
           path.join(stateDirectory, "missions", turn.missionIdentifier, "summary.json"),
@@ -172,11 +180,19 @@ describe("多级会话端到端", () => {
       const turn = await facade.submitConversationTurn({
         sessionId: "session-plan",
         prompt: "整理文档",
+        conversationIdentifier: "conv-plan",
         targetAgentHierarchyLevel: 1,
       });
       expect(turn.kind).toBe("delegated");
       if (turn.kind !== "delegated") throw new Error("expected delegated");
       expect(turn.childMissionIdentifiers.length).toBe(1);
+      const childSummary = JSON.parse(
+        await fs.readFile(
+          path.join(stateDirectory, "missions", turn.childMissionIdentifiers[0]!, "summary.json"),
+          "utf8",
+        ),
+      ) as { conversationIdentifier?: string };
+      expect(childSummary.conversationIdentifier).toBe("conv-plan");
     } finally {
       await facade.shutdown().catch(() => undefined);
     }

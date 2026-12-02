@@ -49,6 +49,7 @@ export interface MissionSubmissionInputData {
   prompt: string;
   idempotencyKey?: string;
   projectIdentifier?: string;
+  conversationIdentifier?: string;
   workspaceRootPath?: string;
   targetAgentInstanceIdentifier?: string;
   /** 2026-12-02：GUI 已知的 Agent 身份（用于对话提示词；缺省由核心按 id 推导）。 */
@@ -81,6 +82,7 @@ export interface MissionSubmissionServicePorts {
     prompt: string;
     sessionId: string;
     projectIdentifier?: string;
+    conversationIdentifier?: string;
     workspaceRootPath?: string;
     targetAgentInstanceIdentifier?: string;
     targetAgentDisplayName?: string;
@@ -135,6 +137,9 @@ export class MissionSubmissionService {
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === undefined
+        ? {}
+        : { conversationIdentifier: input.conversationIdentifier }),
       ...(input.workspaceRootPath === undefined
         ? {}
         : { workspaceRootPath: input.workspaceRootPath }),
@@ -249,6 +254,9 @@ export class MissionSubmissionService {
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === undefined
+        ? {}
+        : { conversationIdentifier: input.conversationIdentifier }),
       ...(input.workspaceRootPath === undefined
         ? {}
         : { workspaceRootPath: input.workspaceRootPath }),
