@@ -5508,6 +5508,14 @@ export class MainController {
           }
           return { missionIdentifiers };
         },
+        manage: async (manageInput) => {
+          const cancelled: string[] = [];
+          for (const childMissionIdentifier of manageInput.missionIdentifiers) {
+            await this.cancelMission(childMissionIdentifier).catch(() => undefined);
+            cancelled.push(childMissionIdentifier);
+          }
+          return { cancelled };
+        },
       },
       ...(this.options.lessonDeliveryPorts === undefined
         ? {}

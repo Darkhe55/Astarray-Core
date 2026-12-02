@@ -347,6 +347,10 @@ export interface MissionOrchestratorOptions {
         readonly allowedToolNames?: ReadonlyArray<string>;
       }>;
     }): Promise<{ readonly missionIdentifiers: ReadonlyArray<string> }>;
+    manage?(input: {
+      readonly missionIdentifiers: ReadonlyArray<string>;
+      readonly action: "cancel";
+    }): Promise<{ readonly cancelled: ReadonlyArray<string> }>;
   };
   /**
    * 产物对账的工作区根（2026-10-02）：必须与工具实际写入的工作区一致，
@@ -1751,6 +1755,19 @@ export class MissionOrchestrator {
               name: "agent.spawn",
               summary: "创建/派发一个下级 Agent 执行子任务；与 agent.delegate 共用受控委托通道。",
             },
+            {
+              ...delegationDescriptor,
+              name: "agent.manage",
+              summary: "取消已派发的子任务；只接受 action=cancel 与 missionIdentifiers。",
+              inputSchema: {
+                type: "object",
+                properties: {
+                  action: { type: "string", enum: ["cancel"] },
+                  missionIdentifiers: { type: "array", items: { type: "string" } },
+                },
+                required: ["action", "missionIdentifiers"],
+              },
+            },
           ];
     const delegationPort = this.options.delegationPort;
     const wrappedToolPort =
@@ -1762,13 +1779,54 @@ export class MissionOrchestrator {
               callId: string,
               cancellationSignal: AbortSignal,
             ) => {
-              if (toolName !== "agent.delegate" && toolName !== "agent.spawn") {
+              if (
+                toolName !== "agent.delegate" &&
+                toolName !== "agent.spawn" &&
+                toolName !== "agent.manage"
+              ) {
                 return await options.toolPort.execute(
                   toolName,
                   argumentsJson,
                   callId,
                   cancellationSignal,
                 );
+              }
+              if (toolName === "agent.manage") {
+                try {
+                  const parsedManage = JSON.parse(argumentsJson) as {
+                    action?: unknown;
+                    missionIdentifiers?: unknown;
+                  };
+                  const missionIdentifiers = (
+                    Array.isArray(parsedManage.missionIdentifiers)
+                      ? parsedManage.missionIdentifiers
+                      : []
+                  ).filter((id): id is string => typeof id === "string" && id.trim() !== "");
+                  if (parsedManage.action !== "cancel" || missionIdentifiers.length === 0) {
+                    return {
+                      kind: "error" as const,
+                      callId,
+                      errorCode: "manage-invalid",
+                      errorMessage: "agent.manage 只接受 action=cancel 与非空 missionIdentifiers。",
+                      isIdempotencyConfirmed: true,
+                    };
+                  }
+                  const result = await delegationPort.manage?.({ missionIdentifiers, action: "cancel" });
+                  return {
+                    kind: "success" as const,
+                    callId,
+                    outputText: JSON.stringify({ cancelled: result?.cancelled ?? [] }),
+                    isSideEffectFree: false,
+                  };
+                } catch (error) {
+                  return {
+                    kind: "error" as const,
+                    callId,
+                    errorCode: "manage-failed",
+                    errorMessage: error instanceof Error ? error.message : String(error),
+                    isIdempotencyConfirmed: false,
+                  };
+                }
               }
               try {
                 const parsed = JSON.parse(argumentsJson) as {
