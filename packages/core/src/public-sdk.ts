@@ -18,6 +18,7 @@ import { executeApprovedInstallationPlan, type InstallExecutionRecord } from "./
 import { CapabilityProbeStore } from "./orchestration/capability-probe-store.js";
 import type { CapabilityProbeRecord } from "./orchestration/agent-environment-contract.js";
 import { ProcessExecutionInstallRunner } from "./orchestration/process-execution-install-runner.js";
+import { execFile } from "node:child_process";
 import { TaskStore } from "./infra/task-store.js";
 import { DecisionSubmissionStore } from "./orchestration/decision-submission.js";
 import { DecisionWritebackStore } from "./orchestration/decision-writeback.js";
@@ -5707,6 +5708,17 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       projectRootPath: input.projectRootPath,
       runner,
       stateDirectory: this.stateDirectory,
+      prepareInstallRoot: async (installRoot) => {
+        if (process.platform !== "win32") return;
+        await new Promise<void>((resolve) => {
+          execFile(
+            "icacls",
+            [installRoot, "/setintegritylevel", "(OI)(CI)Low"],
+            { windowsHide: true },
+            () => resolve(),
+          );
+        });
+      },
     });
   }
   /** C5（2026-12-03）：执行 Agent 提供的探测命令并记录；不做版本评价。 */

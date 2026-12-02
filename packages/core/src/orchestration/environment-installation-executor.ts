@@ -50,6 +50,7 @@ export async function executeApprovedInstallationPlan(input: {
   readonly nowIso?: string;
   readonly commandTimeoutMilliseconds?: number;
   readonly maximumCommands?: number;
+  readonly prepareInstallRoot?: (installRoot: string) => Promise<void>;
 }): Promise<InstallExecutionRecord> {
   if (input.record.status !== "approved" || input.record.installationPlan === null) {
     throw new Error("拒绝执行：安装计划未获用户批准。");
@@ -75,6 +76,7 @@ export async function executeApprovedInstallationPlan(input: {
     throw new Error("拒绝执行：安装目录越出项目根。");
   }
   await fs.mkdir(installRoot, { recursive: true });
+  await input.prepareInstallRoot?.(installRoot);
 
   const startedAtIso = nowIso;
   const executions: InstallCommandExecution[] = [];

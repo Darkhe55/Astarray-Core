@@ -52,7 +52,9 @@ describe("通用安装执行器", () => {
     await rm(projectRoot, { recursive: true, force: true });
     const { mkdir } = await import("node:fs/promises");
     await mkdir(projectRoot, { recursive: true });
+    let preparedRoot = "";
     const record = await executeApprovedInstallationPlan({
+      prepareInstallRoot: async (root) => { preparedRoot = root; },
       record: approvedRecord(),
       projectRootPath: projectRoot,
       stateDirectory: path.join(base, "state"),
@@ -61,6 +63,7 @@ describe("通用安装执行器", () => {
       },
     });
     expect(record.status).toBe("succeeded");
+    expect(preparedRoot).toBe(record.installRoot);
     expect(record.commands).toHaveLength(1);
     const saved = JSON.parse(
       await readFile(
