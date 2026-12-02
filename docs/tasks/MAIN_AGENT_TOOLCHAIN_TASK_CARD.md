@@ -66,14 +66,14 @@
 - `requestCrossProjectCommunication`：发起跨项目请求；
 - 只允许主—主或经授权的次级—次级通道；
 - 受权限目录、项目边界、目标项目存在性约束；
-- 已实现 `requestCrossProjectCommunication`：仅允许主—主、目标项目不同、目标存在；写入目标收件箱并带 `[跨项目]` 标记；\n- 命令通道集成测试覆盖跨项目发送；同项目/非主 Agent 拒绝；\n- 工具列表单测 4/4。
+- 已实现 `requestCrossProjectCommunication`：仅允许主—主、目标项目不同、目标存在；写入目标收件箱并带 `[跨项目]` 标记；\n- 命令通道集成测试覆盖跨项目发送；同项目/非主 Agent 拒绝；\n- `readConversationHistory` 已注册；会话上下文注入与多级会话测试 6/6；\n- 工具列表单测 4/4。
 
-### S4 会话历史只读查询（工具已实现）
+### S4 会话历史只读查询（已完成 2026-12-03）
 
 - `readConversationHistory`：按当前会话读取最近轮次；
 - 不按关键词自动回答；模型显式调用或由上下文注入；
 - 返回真实 mission/run-history 摘要，不编造；
-- 已实现 `readConversationHistory` 工具：按当前会话读取最近轮次，不按关键词自动替答；\n- 工具列表单测 4/4。
+- 已实现 `readConversationHistory` 工具：按当前会话读取最近轮次，不按关键词自动替答；\n- `readConversationHistory` 已注册；会话上下文注入与多级会话测试 6/6；\n- 工具列表单测 4/4。
 
 ### S5 权限、审计与持久化
 
