@@ -6,6 +6,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentIdentityProfile } from "./agent-identity-profile.js";
+import { resolveDelegatedToolScope } from "./delegated-tool-scope.js";
 import { bindExactMissionTaskMapping } from "./mission-task-sequence-map-store.js";
 import { decideIndependentReviewAppointment } from "./independent-review-appointment-decision.js";
 import { stampDeclaredSequenceSources } from "./task-sequence-source-stamping.js";
@@ -5523,11 +5524,13 @@ export class MainController {
                 : {
                     agentIdentityProfile: {
                       ...profile,
-                      allowedToolNames:
-                        task.allowedToolNames ??
-                        (profile.hierarchyLevel >= 3
-                          ? this.getMainAgentToolProjection()
-                          : []),
+                      allowedToolNames: resolveDelegatedToolScope({
+                        hierarchyLevel: profile.hierarchyLevel,
+                        ...(task.allowedToolNames === undefined
+                          ? {}
+                          : { requestedToolNames: task.allowedToolNames }),
+                        readonlyToolNames: this.getMainAgentToolProjection(),
+                      }),
                     },
                   }),
             });
