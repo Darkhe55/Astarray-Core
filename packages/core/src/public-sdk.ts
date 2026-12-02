@@ -5559,6 +5559,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly prompt: string;
     readonly projectIdentifier?: string;
     readonly conversationIdentifier?: string;
+    readonly agentInstanceId?: string;
   }): Promise<{ readonly answerText: string }> {
     this.assertOpen();
     this.requireSession(input.sessionId);
@@ -5569,6 +5570,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(input.conversationIdentifier === undefined
         ? {}
         : { requestedConversationIdentifier: input.conversationIdentifier }),
+      ...(input.agentInstanceId === undefined
+        ? {}
+        : { agentInstanceId: input.agentInstanceId }),
     });
   }
   /**
@@ -5645,6 +5649,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly sessionId: string;
     readonly prompt: string;
     readonly projectIdentifier?: string;
+    readonly conversationIdentifier?: string;
     readonly workspaceRootPath?: string;
     readonly targetAgentInstanceIdentifier?: string;
     readonly targetAgentDisplayName?: string;
@@ -5710,8 +5715,20 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === undefined
+        ? {}
+        : { conversationIdentifier: input.conversationIdentifier }),
+      ...(input.targetAgentInstanceIdentifier === undefined
+        ? {}
+        : { agentInstanceId: input.targetAgentInstanceIdentifier }),
     });
     const raw = decision.answerText.trim();
+    if (raw === "") {
+      throw new PublicApplicationError(
+        "main-agent-empty-reply",
+        "主 Agent 没有返回内容。请重试；若持续为空，请检查当前模型账户是否可用。",
+      );
+    }
     let groups: ReadonlyArray<{
       title?: unknown;
       description?: unknown;
@@ -5748,6 +5765,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(input.projectIdentifier === undefined
           ? {}
           : { projectIdentifier: input.projectIdentifier }),
+        ...(input.conversationIdentifier === undefined
+          ? {}
+          : { conversationIdentifier: input.conversationIdentifier }),
       });
       return { kind: "reply", ...reply, replyText: raw };
     }
@@ -5831,6 +5851,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === undefined
+        ? {}
+        : { conversationIdentifier: input.conversationIdentifier }),
+      ...(input.targetAgentInstanceIdentifier === undefined
+        ? {}
+        : { agentInstanceId: input.targetAgentInstanceIdentifier }),
     });
     return {
       kind: "delegated",
