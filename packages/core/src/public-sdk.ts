@@ -5926,7 +5926,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         toAgentInstanceIdentifier: targetAgentMatch[0],
         text: messageText,
       });
-      return await reply("已发送消息 " + sent.messageIdentifier + " 给 " + targetAgentMatch[0] + "。");
+      return await reply("已发送消息 " + sent.messageIdentifier + " 给 " + targetAgentMatch[0] + "。", [
+        { toolName: "sendAgentMessage", result: "success", outputSummary: sent.messageIdentifier },
+      ]);
     }
     if (/收件箱|读取消息/.test(text)) {
       const inbox = await this.readAgentInbox({
@@ -5951,14 +5953,18 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         parentAgentInstanceIdentifier: fromAgent,
         displayName,
       });
-      return await reply("已创建次级 Agent：" + displayName + "（" + created.agentInstanceIdentifier + "）。");
+      return await reply("已创建次级 Agent：" + displayName + "（" + created.agentInstanceIdentifier + "）。", [
+        { toolName: "createSecondaryAgent", result: "success", outputSummary: created.agentInstanceIdentifier },
+      ]);
     }
     if (/移除|删除|移出/.test(text) && targetAgentMatch !== null) {
       await this.removeAgentDirect({
         sessionId: input.sessionId,
         agentInstanceIdentifier: targetAgentMatch[0],
       });
-      return await reply("已移出工作流：" + targetAgentMatch[0] + "。");
+      return await reply("已移出工作流：" + targetAgentMatch[0] + "。", [
+        { toolName: "removeSecondaryAgent", result: "success", outputSummary: targetAgentMatch[0] },
+      ]);
     }
     if (/列出|哪些|查看/.test(text) && /agent|次级/i.test(text)) {
       const profiles = await this.listAgentProfiles(input.projectIdentifier);
