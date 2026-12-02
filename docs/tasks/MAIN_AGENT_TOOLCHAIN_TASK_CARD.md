@@ -51,7 +51,7 @@
   - `removeSecondaryAgent`
 - 创建/移除走核心 `AgentProfileRegistry` + `AgentCreationRegistry`，不允许 UI 伪造；
 - 主 Agent 工具面只包含：只读查看 + Agent 管理 + 通信 + 历史查询；
-- 已实现：`listProjectAgents` / `createSecondaryAgent` / `removeSecondaryAgent` 工具与端口，单测 3/3；\n- 已修：主 Agent 请求此前只把工具描述符传给 tool loop，却没有写进 `availableToolDescriptors`；现已写入。\n- 实测仍见模型把 `listProjectAgents` 当文本输出，需继续抓 Provider 原始响应确认工具调用格式。\n- 验收：主 Agent 创建/移除次级后，核心档案与 GUI 清单一致；写工具不可见。
+- 已实现：`listProjectAgents` / `createSecondaryAgent` / `removeSecondaryAgent` 工具与端口，单测 3/3；\n- 已修：主 Agent 请求此前只把工具描述符传给 tool loop，却没有写进 `availableToolDescriptors`；现已写入。\n- 已抓原始 SSE：LongCat 确实返回合法 `tool_calls`；工具执行成功。\n- 已同步旧 GUI Agent 到核心档案；安装版 `listProjectAgents` 已返回真实 Agent 列表。\n- 工具执行后 content 为空时，退化为真实工具结果摘要。\n- 验收：主 Agent 创建/移除次级后，核心档案与 GUI 清单一致；写工具不可见。
 
 ### S2 Agent 通信工具
 

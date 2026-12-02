@@ -5408,6 +5408,7 @@ export class MainController {
     };
     const budget = this.options.mainAgentTurnBudgetMilliseconds ?? MAIN_AGENT_TURN_BUDGET_MILLISECONDS;
     let answerText = "";
+    const toolResultSummaries: string[] = [];
     const events =
       input.tools === undefined
         ? runtime.run(runInput, AbortSignal.timeout(budget))
@@ -5418,7 +5419,22 @@ export class MainController {
             cancellationSignal: AbortSignal.timeout(budget),
           });
     for await (const event of events) {
-      if (event.kind === "textDelta") answerText += event.deltaText;
+      if (event.kind === "textDelta") {
+        answerText += event.deltaText;
+      } else if (
+        event.kind === "toolCallFinished" &&
+        event.result === "success" &&
+        event.outputSummary.trim() !== ""
+      ) {
+        toolResultSummaries.push(event.outputSummary);
+      }
+    }
+    if (answerText.trim() === "" && toolResultSummaries.length > 0) {
+      /**
+       * 2026-12-03：LongCat 工具调用后可能只返回 reasoning、content 为空。
+       * 工具已经真实执行，退化为“工具结果摘要”，不伪造模型解释。
+       */
+      return toolResultSummaries.join("\n");
     }
     return answerText;
   }
