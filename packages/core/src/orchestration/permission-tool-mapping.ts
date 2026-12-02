@@ -17,3 +17,20 @@ export function toolNamesForCapabilities(
   }
   return [...toolNames];
 }
+
+/**
+ * 按目录默认裁决收集工具：只收集 `assistDefault`（或指定模式）为 allow 的能力。
+ * 这是“未显式授权时的安全默认”，不会把 ask/deny 能力静默放行。
+ */
+export function toolNamesAllowedByDefault(
+  catalog: PermissionCapabilityCatalog,
+  mode: "assist" | "devolve" = "assist",
+): ReadonlyArray<string> {
+  const capabilityIds = catalog
+    .listCapabilities()
+    .filter((capability) =>
+      mode === "assist" ? capability.assistDefault === "allow" : capability.devolveDefault === "allow",
+    )
+    .map((capability) => capability.capabilityId);
+  return toolNamesForCapabilities(catalog, capabilityIds);
+}

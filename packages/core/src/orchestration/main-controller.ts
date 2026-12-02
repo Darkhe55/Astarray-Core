@@ -7,6 +7,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentIdentityProfile } from "./agent-identity-profile.js";
 import { resolveDelegatedToolScope } from "./delegated-tool-scope.js";
+import { toolNamesAllowedByDefault } from "./permission-tool-mapping.js";
 import { bindExactMissionTaskMapping } from "./mission-task-sequence-map-store.js";
 import { decideIndependentReviewAppointment } from "./independent-review-appointment-decision.js";
 import { stampDeclaredSequenceSources } from "./task-sequence-source-stamping.js";
@@ -82,10 +83,8 @@ import type { GuidanceControlQueue } from "../runtime-guidance/guidance-control-
 import type { ContextNodeLifecyclePort } from "./worker-agent.js";
 import type { PermissionProfileStore } from "../tools/permission-profile-store.js";
 import type { PermissionProfileReference } from "../tools/permission-profile-store.js";
-import type {
-  PermissionCapabilityCatalog,
-  PermissionDecision,
-} from "../tools/permission-capability-catalog.js";
+import { PermissionCapabilityCatalog } from "../tools/permission-capability-catalog.js";
+import type { PermissionDecision } from "../tools/permission-capability-catalog.js";
 import type { ConfigurablePermissionPolicyEngine } from "../tools/configurable-permission-policy-engine.js";
 import type { ScopeAuthorizationGate } from "../tools/scope-authorization-gate.js";
 import { describeToolOperation } from "../tools/scope-authorization-gate.js";
@@ -5529,7 +5528,10 @@ export class MainController {
                         ...(task.allowedToolNames === undefined
                           ? {}
                           : { requestedToolNames: task.allowedToolNames }),
-                        readonlyToolNames: this.getMainAgentToolProjection(),
+                        readonlyToolNames: toolNamesAllowedByDefault(
+                          new PermissionCapabilityCatalog(),
+                          "assist",
+                        ),
                       }),
                     },
                   }),
