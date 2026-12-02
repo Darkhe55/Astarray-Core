@@ -122,8 +122,8 @@ mission 到 done/failed/blocked/cancelled
 | S1 | 指令窗口按项目计数 + 每项目队列/补位 | **已实现 2026-12-02**：`instruction-window-store` 项目维度；测试 `instruction-window-per-project` |
 | S2 | dispatch journal（prompt/mission/进度） | **部分实现**：指令记录持久化 prompt/session/mission；进度在恢复时从 run-history 读取，独立 journal 文件待做 |
 | S3 | 启动按项目恢复：原 mission 续接或带上下文重派 | **已实现 2026-12-02**：`recoverInterruptedInstructions`；测试 `instruction-window-recovery` + 临时状态端到端（重启 1 条） |
-| S4 | 失活/心跳/stuck 可见与用户裁决 | 待做 |
-| S5 | GUI 展示项目队列位置、恢复报告、上限设置 | 待做（启动恢复设置已存在，按项目生效） |
+| S4 | 失活/心跳/stuck 可见与用户裁决 | **部分实现 2026-12-02**：右键 Agent 菜单显示 180 秒超时计数；主动心跳/stuck 状态与继续/取消动作待做 |
+| S5 | GUI 展示项目队列位置、恢复报告、上限设置 | **部分实现 2026-12-02**：菜单已接真实窗口快照（已接收/排队/超时）；队列明细与启动恢复报告展示待做 |
 
 ## 7. 纪律
 
