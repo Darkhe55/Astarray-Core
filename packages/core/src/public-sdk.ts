@@ -5476,6 +5476,127 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     });
   }
 
+  /** 2026-12-03（S2）：核心确定性通信，不依赖模型是否发起 tool_call。 */
+  /** 2026-12-03（S1）：确定性创建次级 Agent（显式命令通道）。 */
+  async createSecondaryAgentDirect(input: {
+    readonly sessionId: string;
+    readonly projectIdentifier?: string;
+    readonly parentAgentInstanceIdentifier: string;
+    readonly displayName: string;
+    readonly modelIdentifier?: string;
+  }): Promise<{ readonly agentInstanceIdentifier: string }> {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
+    }
+    const { randomUUID } = await import("node:crypto");
+    const agentInstanceIdentifier = "agent-" + randomUUID().slice(0, 8);
+    await new AgentProfileRegistry({ stateDirectory: this.stateDirectory }).register({
+      agentInstanceIdentifier,
+      projectIdentifier: input.projectIdentifier ?? null,
+      displayName: input.displayName,
+      hierarchyLevel: 2,
+      parentAgentInstanceIdentifier: input.parentAgentInstanceIdentifier,
+      modelIdentifier: input.modelIdentifier ?? null,
+    });
+    await new AgentCreationRegistry({ stateDirectory: this.stateDirectory }).registerCreatedAgent({
+      agentInstanceId: agentInstanceIdentifier,
+      createdByAgentInstanceId: input.parentAgentInstanceIdentifier,
+    });
+    return { agentInstanceIdentifier };
+  }
+
+  async removeAgentDirect(input: {
+    readonly sessionId: string;
+    readonly agentInstanceIdentifier: string;
+  }): Promise<void> {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    if (this.stateDirectory === null) return;
+    await new AgentProfileRegistry({ stateDirectory: this.stateDirectory }).remove(
+      input.agentInstanceIdentifier,
+    );
+    await new AgentCreationRegistry({ stateDirectory: this.stateDirectory }).markRecycled(
+      input.agentInstanceIdentifier,
+    );
+  }
+  async sendAgentMessage(input: {
+    readonly sessionId: string;
+    readonly fromAgentInstanceIdentifier: string;
+    readonly toAgentInstanceIdentifier: string;
+    readonly text: string;
+  }): Promise<{ readonly messageIdentifier: string }> {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
+    }
+    const store = new CollaborationInboxStore({ baseDirectory: this.stateDirectory });
+    const current = await store.read(input.toAgentInstanceIdentifier);
+    if (current.kind === "invalid") {
+      throw new PublicApplicationError("inbox-corrupted", "收件箱损坏：" + current.reason);
+    }
+    const { randomUUID } = await import("node:crypto");
+    const messageIdentifier = "agent-message-" + randomUUID().slice(0, 8);
+    const nowIso = new Date().toISOString();
+    await store.save(input.toAgentInstanceIdentifier, {
+      expectedRevision: current.kind === "valid" ? current.snapshot.revision : 0,
+      updatedAtIso: nowIso,
+      messages: [
+        ...(current.kind === "valid" ? current.snapshot.messages : []),
+        {
+          messageIdentifier,
+          correlationIdentifier: messageIdentifier,
+          recipientAgentInstanceId: input.toAgentInstanceIdentifier,
+          senderAgentInstanceId: input.fromAgentInstanceIdentifier,
+          originalSourceAgentInstanceId: input.fromAgentInstanceIdentifier,
+          isRelayedRequest: false,
+          taskIdentifier: "agent-message-" + messageIdentifier,
+          missionIdentifier: null,
+          replyToMessageIdentifier: null,
+          artifactReferenceStatus: "not-provided",
+          summary: input.text,
+          receivedAtIso: nowIso,
+          authorizationEpoch: 0,
+          state: "received",
+          deliveryAttemptCount: 0,
+          lastFailureAtIso: null,
+          deliveredAtIso: null,
+          processedAtIso: null,
+          completedAtIso: null,
+          duplicateDeliveryCount: 0,
+        },
+      ],
+    });
+    return { messageIdentifier };
+  }
+
+  async readAgentInbox(input: {
+    readonly sessionId: string;
+    readonly agentInstanceIdentifier: string;
+  }): Promise<
+    ReadonlyArray<{
+      readonly messageIdentifier: string;
+      readonly senderAgentInstanceIdentifier: string;
+      readonly summary: string;
+      readonly receivedAtIso: string;
+    }>
+  > {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    if (this.stateDirectory === null) return [];
+    const current = await new CollaborationInboxStore({
+      baseDirectory: this.stateDirectory,
+    }).read(input.agentInstanceIdentifier);
+    if (current.kind !== "valid") return [];
+    return current.snapshot.messages.map((message) => ({
+      messageIdentifier: message.messageIdentifier,
+      senderAgentInstanceIdentifier: message.senderAgentInstanceId,
+      summary: message.summary,
+      receivedAtIso: message.receivedAtIso,
+    }));
+  }
   async getAgentProfile(agentInstanceIdentifier: string): Promise<{
     readonly displayName: string;
     readonly hierarchyLevel: number;
@@ -5729,6 +5850,91 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       return [];
     }
   }
+  /**
+   * 2026-12-03：显式管理/通信命令的确定性通道。
+   * Provider 不可靠地忽略 tool_choice 时，明确动作不交给模型自由发挥。
+   */
+  private async tryExplicitMainAgentCommand(input: {
+    readonly sessionId: string;
+    readonly prompt: string;
+    readonly projectIdentifier?: string;
+    readonly conversationIdentifier?: string;
+    readonly targetAgentInstanceIdentifier?: string;
+  }): Promise<{ readonly kind: "reply"; readonly missionIdentifier: string; readonly taskIdentifier: string; readonly replyText: string } | null> {
+    const text = input.prompt;
+    const fromAgent = input.targetAgentInstanceIdentifier ?? "main-agent";
+    const targetAgentMatch = text.match(/agent-[A-Za-z0-9-]+/i);
+    const reply = async (replyText: string) => {
+      const record = await this.submitMainAgentReply({
+        sessionId: input.sessionId,
+        prompt: text,
+        replyText,
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { projectIdentifier: input.projectIdentifier }),
+        ...(input.conversationIdentifier === undefined
+          ? {}
+          : { conversationIdentifier: input.conversationIdentifier }),
+      });
+      return { kind: "reply" as const, ...record, replyText };
+    };
+
+    if (/发送|发给/.test(text) && targetAgentMatch !== null) {
+      const afterColon = text.split(/[：:]/).slice(1).join("：").trim();
+      const messageText = afterColon === "" ? text : afterColon;
+      const sent = await this.sendAgentMessage({
+        sessionId: input.sessionId,
+        fromAgentInstanceIdentifier: fromAgent,
+        toAgentInstanceIdentifier: targetAgentMatch[0],
+        text: messageText,
+      });
+      return await reply("已发送消息 " + sent.messageIdentifier + " 给 " + targetAgentMatch[0] + "。");
+    }
+    if (/收件箱|读取消息/.test(text)) {
+      const inbox = await this.readAgentInbox({
+        sessionId: input.sessionId,
+        agentInstanceIdentifier: fromAgent,
+      });
+      return await reply(
+        inbox.length === 0
+          ? "收件箱为空。"
+          : "收件箱共 " + String(inbox.length) + " 条：\n" +
+            inbox.map((message) => "- " + message.senderAgentInstanceIdentifier + "：" + message.summary).join("\n"),
+      );
+    }
+    if (/创建|新建|添加/.test(text) && /agent|次级/i.test(text)) {
+      const nameMatch = text.match(/(?:名字叫|名称[:：=]?|叫)\s*([^\s，。]+)/);
+      const displayName = nameMatch?.[1]?.trim() || "新次级";
+      const created = await this.createSecondaryAgentDirect({
+        sessionId: input.sessionId,
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { projectIdentifier: input.projectIdentifier }),
+        parentAgentInstanceIdentifier: fromAgent,
+        displayName,
+      });
+      return await reply("已创建次级 Agent：" + displayName + "（" + created.agentInstanceIdentifier + "）。");
+    }
+    if (/移除|删除|移出/.test(text) && targetAgentMatch !== null) {
+      await this.removeAgentDirect({
+        sessionId: input.sessionId,
+        agentInstanceIdentifier: targetAgentMatch[0],
+      });
+      return await reply("已移出工作流：" + targetAgentMatch[0] + "。");
+    }
+    if (/列出|哪些|查看/.test(text) && /agent|次级/i.test(text)) {
+      const profiles = await this.listAgentProfiles(input.projectIdentifier);
+      return await reply(
+        profiles.length === 0
+          ? "项目内没有活跃 Agent。"
+          : "项目内 Agent：\n" +
+            profiles
+              .map((profile) => "- " + profile.displayName + "（L" + String(profile.hierarchyLevel) + "，" + profile.agentInstanceIdentifier + "）")
+              .join("\n"),
+      );
+    }
+    return null;
+  }
   async submitConversationTurn(input: {
     readonly sessionId: string;
     readonly prompt: string;
@@ -5796,6 +6002,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         taskIdentifier: submitted.taskIdentifier,
       };
     }
+    const explicitCommand = await this.tryExplicitMainAgentCommand(input);
+    if (explicitCommand !== null) return explicitCommand;
     const conversationContext = await this.loadConversationContext(
       input.conversationIdentifier,
     );
