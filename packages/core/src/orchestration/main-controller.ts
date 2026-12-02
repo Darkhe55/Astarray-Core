@@ -5493,7 +5493,16 @@ export class MainController {
               ...(task.targetAgentInstanceIdentifier === undefined
                 ? {}
                 : { targetAgentInstanceIdentifier: task.targetAgentInstanceIdentifier }),
-              ...(profile === null ? {} : { agentIdentityProfile: profile }),
+              ...(profile === null
+                ? {}
+                : {
+                    agentIdentityProfile: {
+                      ...profile,
+                      ...(task.allowedToolNames === undefined
+                        ? {}
+                        : { allowedToolNames: task.allowedToolNames }),
+                    },
+                  }),
             });
             missionIdentifiers.push(childMissionIdentifier);
           }

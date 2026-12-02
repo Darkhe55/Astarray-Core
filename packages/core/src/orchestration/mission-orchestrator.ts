@@ -344,6 +344,7 @@ export interface MissionOrchestratorOptions {
       readonly tasks: ReadonlyArray<{
         readonly description: string;
         readonly targetAgentInstanceIdentifier?: string;
+        readonly allowedToolNames?: ReadonlyArray<string>;
       }>;
     }): Promise<{ readonly missionIdentifiers: ReadonlyArray<string> }>;
   };
@@ -1695,11 +1696,19 @@ export class MissionOrchestrator {
     const isDelegatingLayer =
       identity !== undefined && identity.hierarchyLevel <= 2 && this.options.delegationPort !== undefined;
     const readonlyNames = new Set(this.options.readonlyToolNames ?? []);
+    const grantedNames =
+      identity?.allowedToolNames === undefined
+        ? null
+        : new Set(identity.allowedToolNames);
     const filteredDescriptors = isDelegatingLayer
       ? (options.availableToolDescriptors ?? []).filter((descriptor) =>
           readonlyNames.has(descriptor.name),
         )
-      : (options.availableToolDescriptors ?? []);
+      : grantedNames === null
+        ? (options.availableToolDescriptors ?? [])
+        : (options.availableToolDescriptors ?? []).filter((descriptor) =>
+            grantedNames.has(descriptor.name),
+          );
     const delegationDescriptor =
       isDelegatingLayer
         ? {
@@ -1722,6 +1731,7 @@ export class MissionOrchestrator {
                     properties: {
                       description: { type: "string" },
                       targetAgentInstanceIdentifier: { type: "string" },
+                      allowedToolNames: { type: "array", items: { type: "string" } },
                     },
                     required: ["description"],
                   },
@@ -1762,11 +1772,19 @@ export class MissionOrchestrator {
               }
               try {
                 const parsed = JSON.parse(argumentsJson) as {
-                  tasks?: Array<{ description?: unknown; targetAgentInstanceIdentifier?: unknown }>;
+                  tasks?: Array<{
+                    description?: unknown;
+                    targetAgentInstanceIdentifier?: unknown;
+                    allowedToolNames?: unknown;
+                  }>;
                 };
                 const tasks = (Array.isArray(parsed.tasks) ? parsed.tasks : [])
                   .filter(
-                    (task): task is { description: string; targetAgentInstanceIdentifier?: string } =>
+                    (task): task is {
+                      description: string;
+                      targetAgentInstanceIdentifier?: string;
+                      allowedToolNames?: ReadonlyArray<string>;
+                    } =>
                       typeof task.description === "string" && task.description.trim() !== "",
                   )
                   .map((task) => ({
@@ -1774,6 +1792,13 @@ export class MissionOrchestrator {
                     ...(typeof task.targetAgentInstanceIdentifier === "string" &&
                     task.targetAgentInstanceIdentifier.trim() !== ""
                       ? { targetAgentInstanceIdentifier: task.targetAgentInstanceIdentifier.trim() }
+                      : {}),
+                    ...(Array.isArray(task.allowedToolNames)
+                      ? {
+                          allowedToolNames: task.allowedToolNames.filter(
+                            (name): name is string => typeof name === "string",
+                          ),
+                        }
                       : {}),
                   }));
                 if (tasks.length === 0) {
