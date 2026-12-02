@@ -172,16 +172,24 @@ export function selectStartupRecoveryPlan(input: {
   }
 
   const selected: StartupRecoverySelectedEntry[] = [];
+  /**
+   * 2026-12-02（WINDOW-RECOVERY-02）：上限**按项目独立计数**。
+   * 项目 A 用满自己的配额不影响项目 B；同一项目内仍按优先级/中断时间排序截断。
+   */
+  const selectedPerProject = new Map<string, number>();
   for (const entry of evaluated) {
-    if (selected.length >= input.effectiveLimit) {
+    const projectKey = entry.view.projectIdentifier ?? "";
+    const usedInProject = selectedPerProject.get(projectKey) ?? 0;
+    if (usedInProject >= input.effectiveLimit) {
       skipped.push({
         missionIdentifier: entry.view.missionIdentifier,
         sequenceIdentifier: entry.view.sequenceIdentifier,
         taskIdentifier: entry.view.taskIdentifier,
-        reason: `超出本次动态上限（${String(input.effectiveLimit)}）`,
+        reason: `超出该项目本次恢复上限（动态上限 ${String(input.effectiveLimit)}）`,
       });
       continue;
     }
+    selectedPerProject.set(projectKey, usedInProject + 1);
     selected.push({
       kind: entry.view.kind,
       missionIdentifier: entry.view.missionIdentifier,

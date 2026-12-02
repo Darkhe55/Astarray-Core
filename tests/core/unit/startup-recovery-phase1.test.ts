@@ -222,6 +222,22 @@ describe("选择与报告", () => {
     ).toContain("动态上限");
   });
 
+  it("上限按项目独立计数：项目 A 用满不影响项目 B", () => {
+    const plan = selectStartupRecoveryPlan({
+      views: [
+        makeView({ missionIdentifier: "a-1", projectIdentifier: "project-a" }),
+        makeView({ missionIdentifier: "a-2", projectIdentifier: "project-a" }),
+        makeView({ missionIdentifier: "b-1", projectIdentifier: "project-b" }),
+        makeView({ missionIdentifier: "b-2", projectIdentifier: "project-b" }),
+      ],
+      policy: policy({ isEnabled: true }),
+      effectiveLimit: 1,
+      nowIso: NOW,
+    });
+    expect(plan.selected.map((entry) => entry.missionIdentifier).sort()).toEqual(["a-1", "b-1"]);
+    expect(plan.selected).toHaveLength(2);
+  });
+
   it("含写任务默认恢复但 requiresNotification=true；显式允许空标签时跳过", () => {
     const plan = selectStartupRecoveryPlan({
       views: [

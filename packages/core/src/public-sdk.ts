@@ -2405,20 +2405,146 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       installationInquiryRegistry,
       permissionAskDefaultLifetimeSeconds: options.permissionAskDefaultLifetimeSeconds ?? null,
     });
-    /**
-     * 2026-12-02：新进程启动时对账指令窗口。
-     * 上个进程留下的 `dispatched` 指令不会再收到回执，必须在接收新任务前释放，
-     * 否则新消息会永久排队（任务记录已随进程消失，无法再派发）。
-     */
-    await facade.reconcileInstructionWindowAfterRestart();
     return facade;
   }
 
-  /** 2026-12-02：启动对账：释放上个进程遗留的指令窗口槽位。 */
-  private async reconcileInstructionWindowAfterRestart(): Promise<void> {
-    if (this.stateDirectory === null) return;
+  /**
+   * 2026-12-02（WINDOW-RECOVERY-02）：启动恢复上一个进程遗留的指令。
+   *
+   * 不是简单标失败：对每条遗留指令，先尝试续接原 mission；不可续接时，
+   * 用**原始 prompt + 最近截断回复 + 已发起工具调用**拼出恢复 prompt，重新提交任务。
+   * 终态 mission 不重放。按项目计数由指令窗口准入自然保证。
+   */
+  async recoverInterruptedInstructions(input: {
+    readonly sessionId: string;
+    /** 每个项目最多恢复多少条（缺省交给指令窗口容量控制）。 */
+    readonly maximumPerProject?: number;
+  }): Promise<{
+    readonly resumed: string[];
+    readonly restarted: string[];
+    readonly closed: string[];
+    readonly failed: Array<{ readonly instructionIdentifier: string; readonly reason: string }>;
+  }> {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    const report = {
+      resumed: [] as string[],
+      restarted: [] as string[],
+      closed: [] as string[],
+      failed: [] as Array<{ instructionIdentifier: string; reason: string }>,
+    };
+    if (this.stateDirectory === null) return report;
     const store = await this.getInstructionWindowStore();
-    await store.reconcileAfterRestart();
+    const takeover = await store.reconcileAfterRestart();
+    const perProjectCount = new Map<string, number>();
+    const limit = input.maximumPerProject ?? Number.POSITIVE_INFINITY;
+    for (const record of takeover.records) {
+      const projectKey = record.projectIdentifier ?? "";
+      const used = perProjectCount.get(projectKey) ?? 0;
+      if (used >= limit) {
+        report.failed.push({
+          instructionIdentifier: record.instructionIdentifier,
+          reason: "超过该项目本次恢复上限",
+        });
+        continue;
+      }
+      try {
+        if (record.missionIdentifier) {
+          const status = await this.runtime.controller
+            .queryMissionStatus(record.missionIdentifier)
+            .catch(() => null);
+          const missionStatus = String(status?.summary?.status ?? "");
+          if (missionStatus === "done" || missionStatus === "cancelled" || missionStatus === "failed") {
+            report.closed.push(record.instructionIdentifier);
+            continue;
+          }
+          try {
+            await this.runtime.controller.resumeMission(record.missionIdentifier);
+            report.resumed.push(record.instructionIdentifier);
+            perProjectCount.set(projectKey, used + 1);
+            continue;
+          } catch {
+            // 不可直接续接：带上下文重新派发。
+          }
+        }
+        const prompt = await this.buildInstructionRecoveryPrompt(record);
+        await this.submitTask({
+          sessionId: input.sessionId,
+          taskIdentifier: "gui-recovery-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+          prompt,
+          ...(record.projectIdentifier === null
+            ? {}
+            : { projectIdentifier: record.projectIdentifier }),
+          idempotencyKey: "window-recovery:" + record.instructionIdentifier,
+        });
+        report.restarted.push(record.instructionIdentifier);
+        perProjectCount.set(projectKey, used + 1);
+      } catch (error) {
+        report.failed.push({
+          instructionIdentifier: record.instructionIdentifier,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return report;
+  }
+
+  /** 恢复 prompt 使用的历史文本：只取常见可读字段，解析失败则原样返回。 */
+  private runHistoryPayloadText(payloadJson: string): string {
+    try {
+      const payload = JSON.parse(payloadJson) as Record<string, unknown>;
+      for (const key of ["text", "outputText", "failureReason", "summary", "detail"]) {
+        const value = payload[key];
+        if (typeof value === "string" && value !== "") return value;
+      }
+      return payloadJson;
+    } catch {
+      return payloadJson;
+    }
+  }
+
+  /** 把上次中断时的可见进度拼进恢复 prompt；没有进度就只带原始要求。 */
+  private async buildInstructionRecoveryPrompt(record: {
+    readonly instructionIdentifier: string;
+    readonly instructionText: string;
+    readonly missionIdentifier?: string | null;
+  }): Promise<string> {
+    const lines: string[] = [
+      "[启动恢复] 请继续此前未完成的任务，不要从头重复已完成的步骤。",
+      "",
+      "原始要求：",
+      record.instructionText,
+    ];
+    if (record.missionIdentifier) {
+      const history = await new RunHistoryStore({ baseDirectory: this.stateDirectory! })
+        .read(record.missionIdentifier)
+        .catch(() => null);
+      if (history?.kind === "valid") {
+        const events = history.document.segments.flatMap((segment) => segment.events);
+        const lastNote = [...events].reverse().find((event) => event.kind === "model-note");
+        if (lastNote !== undefined) {
+          const text = this.runHistoryPayloadText(lastNote.payloadJson).trim();
+          if (text !== "") {
+            lines.push("", "上次已产生的回复（可能被截断）：", text.slice(-4000));
+          }
+        }
+        const toolEvents = events.filter(
+          (event) => event.kind === "tool-call" || event.kind === "tool-failure",
+        );
+        if (toolEvents.length > 0) {
+          lines.push("", "已发起的工具调用（按时间序，后面是结果）：");
+          for (const event of toolEvents.slice(-8)) {
+            const detail = this.runHistoryPayloadText(event.payloadJson).trim();
+            lines.push("- " + event.kind + "：" + detail.slice(0, 800));
+          }
+        }
+      }
+    }
+    lines.push(
+      "",
+      "要求：从中断处继续；已成功的工具不要重复执行；缺少授权或无法安全继续时明确说明，不要伪造结果。",
+    );
+    return lines.join(String.fromCharCode(10));
   }
 
   /** G1（第 245 轮）：Git 集成配置（null ⇒ 未启用）。 */
@@ -3908,6 +4034,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         },
         admitInstruction: async (input: MissionSubmissionInputData) =>
           await this.admitInstructionForTask(input),
+        linkInstructionMission: async (instructionIdentifier, missionIdentifier) => {
+          await (
+            await this.getInstructionWindowStore()
+          ).linkMission(instructionIdentifier, missionIdentifier);
+        },
         submitPromptToController: async (input) => {
           try {
             return await this.runtime.controller.handleUserMessage(input.prompt, {
@@ -6398,6 +6529,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly sessionId: string;
     readonly taskIdentifier: string;
     readonly prompt: string;
+    readonly projectIdentifier?: string;
     readonly idempotencyKey?: string;
   }): Promise<
     | { kind: "windowed"; link: { instructionIdentifier: string; instructionRevision: number } }

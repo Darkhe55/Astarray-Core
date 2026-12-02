@@ -17,8 +17,11 @@ export interface InstructionWindowStorePort {
     instructionRevision: number;
     sourceKind: "user";
     instructionText: string;
+    projectIdentifier?: string | null;
+    sessionIdentifier?: string | null;
     idempotencyKey: string;
   }): Promise<{ outcome: string; instructionIdentifier: string }>;
+  linkMission(instructionIdentifier: string, missionIdentifier: string): Promise<void>;
   submitReceipt(input: {
     instructionIdentifier: string;
     instructionRevision: number;
@@ -69,6 +72,7 @@ export class InstructionWindowDispatchService {
     readonly sessionId: string;
     readonly taskIdentifier: string;
     readonly prompt: string;
+    readonly projectIdentifier?: string | null;
     readonly idempotencyKey?: string;
   }): Promise<InstructionAdmissionOutcome> {
     if (!this.ports.isWindowEnabled()) {
@@ -84,6 +88,8 @@ export class InstructionWindowDispatchService {
       instructionRevision: 1,
       sourceKind: "user",
       instructionText: input.prompt,
+      projectIdentifier: input.projectIdentifier ?? null,
+      sessionIdentifier: input.sessionId,
       idempotencyKey:
         "task:" +
         input.sessionId +
@@ -168,6 +174,12 @@ export class InstructionWindowDispatchService {
           sessionId: record.sessionId,
         });
         record.missionIdentifier = missionIdentifier;
+        if (record.instructionLink !== null) {
+          const store = await this.ports.getStore();
+          await store
+            .linkMission(record.instructionLink.instructionIdentifier, missionIdentifier)
+            .catch(() => undefined);
+        }
         record.status = "accepted";
         this.ports.emitTaskStatus({
           taskIdentifier: nextTaskIdentifier,

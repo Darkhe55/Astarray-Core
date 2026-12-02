@@ -23,6 +23,7 @@ function buildService(overrides: Partial<InstructionWindowDispatchPorts> = {}) {
       outcome: "windowed",
       instructionIdentifier: "task-instruction:task-1",
     })),
+    linkMission: vi.fn(async () => undefined),
     submitReceipt: vi.fn(async (input) => {
       receipts.push({
         receiptOutcome: input.receiptOutcome,
@@ -116,6 +117,7 @@ describe("MISSION-WRITE-01：指令窗口派发服务", () => {
     const store = {
       admitInstruction: async () => ({ outcome: "queued", instructionIdentifier: "instr-q" }),
       submitReceipt: async () => undefined,
+      linkMission: async () => undefined,
     };
     const { service } = buildService({ getStore: async () => store });
     const admission = await service.admitTaskInstruction({ sessionId: "s1", taskIdentifier: "t1", prompt: "p" });
@@ -129,6 +131,7 @@ describe("MISSION-WRITE-01：指令窗口派发服务", () => {
     const store = {
       admitInstruction: async () => ({ outcome: "idempotency-conflict", instructionIdentifier: "x" }),
       submitReceipt: async () => undefined,
+      linkMission: async () => undefined,
     };
     const { service } = buildService({ getStore: async () => store });
     await expect(

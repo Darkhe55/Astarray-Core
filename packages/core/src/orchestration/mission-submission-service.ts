@@ -69,6 +69,10 @@ export interface MissionSubmissionServicePorts {
   validateTargetAgentInstance(agentInstanceIdentifier: string): Promise<void>;
   validateWorkspaceRootPath(workspaceRootPath: string): Promise<void>;
   admitInstruction(input: MissionSubmissionInputData): Promise<MissionInstructionAdmission>;
+  linkInstructionMission(
+    instructionIdentifier: string,
+    missionIdentifier: string,
+  ): Promise<void>;
   submitPromptToController(input: {
     prompt: string;
     sessionId: string;
@@ -247,6 +251,11 @@ export class MissionSubmissionService {
       ...(input.goalIdentifier === undefined ? {} : { goalIdentifier: input.goalIdentifier }),
     });
     ports.assertOpen();
+    if (instructionLink !== null) {
+      await ports
+        .linkInstructionMission(instructionLink.instructionIdentifier, missionIdentifier)
+        .catch(() => undefined);
+    }
     const acceptedRecord: MissionTaskRecordData = {
       sessionId: input.sessionId,
       missionIdentifier,

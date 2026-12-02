@@ -52,6 +52,12 @@ const TERMINAL_STATES: ReadonlySet<InstructionState> = new Set<InstructionState>
 
 export interface InstructionRecord {
   instructionIdentifier: string;
+  /** 2026-12-02：项目维度；旧记录缺省为 null（按全局计数）。 */
+  projectIdentifier: string | null;
+  /** 原会话；重启恢复时用于重新提交（旧记录缺省 null）。 */
+  sessionIdentifier?: string | null;
+  /** 派发后的 mission；重启恢复时据此读取进度与检查点。 */
+  missionIdentifier?: string | null;
   instructionRevision: number;
   sourceKind: "user" | "agent";
   instructionText: string;
@@ -189,10 +195,16 @@ export class InstructionWindowStore {
       }
       this.windowCapacity = parsed.windowCapacity;
       for (const instruction of parsed.instructions) {
-        this.instructionsByIdentifier.set(instruction.instructionIdentifier, instruction);
+        const normalized: InstructionRecord = {
+          ...instruction,
+          projectIdentifier: instruction.projectIdentifier ?? null,
+          sessionIdentifier: instruction.sessionIdentifier ?? null,
+          missionIdentifier: instruction.missionIdentifier ?? null,
+        };
+        this.instructionsByIdentifier.set(instruction.instructionIdentifier, normalized);
         this.instructionIdentifierByIdempotencyKey.set(
-          instruction.idempotencyKey,
-          instruction.instructionIdentifier,
+          normalized.idempotencyKey,
+          normalized.instructionIdentifier,
         );
       }
       this.queuedOrder = [...(parsed.queuedOrder ?? [])];
@@ -303,11 +315,29 @@ export class InstructionWindowStore {
     return nextWrite;
   }
 
-  /** 当前占用槽位的指令（按准入顺序）。 */
-  private activeRecords(): InstructionRecord[] {
-    return [...this.instructionsByIdentifier.values()].filter((instruction) =>
-      SLOT_OCCUPYING_STATES.has(instruction.state),
+  /** 当前占用槽位的指令（按准入顺序）。传入项目时只统计该项目的活动数。 */
+  private activeRecords(projectIdentifier?: string | null): InstructionRecord[] {
+    return [...this.instructionsByIdentifier.values()].filter(
+      (instruction) =>
+        SLOT_OCCUPYING_STATES.has(instruction.state) &&
+        (projectIdentifier === undefined ||
+          projectIdentifier === null ||
+          (instruction.projectIdentifier ?? null) === projectIdentifier),
     );
+  }
+
+  /** 取该项目队首（保持各自项目的 FIFO，不抢别的项目）。 */
+  private shiftQueuedForProject(projectIdentifier: string | null): string | null {
+    if (projectIdentifier === null) {
+      return this.queuedOrder.shift() ?? null;
+    }
+    const index = this.queuedOrder.findIndex(
+      (identifier) =>
+        (this.instructionsByIdentifier.get(identifier)?.projectIdentifier ?? null) ===
+        projectIdentifier,
+    );
+    if (index < 0) return null;
+    return this.queuedOrder.splice(index, 1)[0] ?? null;
   }
 
   private queuedRecords(): InstructionRecord[] {
@@ -332,6 +362,10 @@ export class InstructionWindowStore {
     sourceKind: "user" | "agent";
     instructionText: string;
     idempotencyKey: string;
+    /** 项目维度：容量按项目独立计数；缺省按全局计数。 */
+    projectIdentifier?: string | null;
+    /** 原会话标识（重启恢复用）。 */
+    sessionIdentifier?: string | null;
     nowIso?: string;
   }): Promise<AdmitInstructionResult> {
     await this.loadFromDisk();
@@ -359,9 +393,14 @@ export class InstructionWindowStore {
     }
 
     // ④ 同步段内判容量并占位（不得有 await 夹在中间）
-    const isWithinCapacity = this.activeRecords().length < this.windowCapacity;
+    const projectIdentifier = input.projectIdentifier ?? null;
+    const isWithinCapacity =
+      this.activeRecords(projectIdentifier).length < this.windowCapacity;
     const record: InstructionRecord = {
       instructionIdentifier: input.instructionIdentifier,
+      projectIdentifier,
+      sessionIdentifier: input.sessionIdentifier ?? null,
+      missionIdentifier: null,
       instructionRevision: input.instructionRevision,
       sourceKind: input.sourceKind,
       instructionText: input.instructionText,
@@ -388,6 +427,16 @@ export class InstructionWindowStore {
     };
   }
 
+  /** 2026-12-02：派发后把 mission 绑定到指令（重启恢复据此读取进度）。 */
+  async linkMission(instructionIdentifier: string, missionIdentifier: string): Promise<void> {
+    await this.loadFromDisk();
+    const record = this.instructionsByIdentifier.get(instructionIdentifier);
+    if (record === undefined) return;
+    record.missionIdentifier = missionIdentifier;
+    record.updatedAtIso = new Date().toISOString();
+    await this.enqueuePersist();
+  }
+
   /**
    * 2026-12-02：**重启对账**。
    *
@@ -400,11 +449,14 @@ export class InstructionWindowStore {
    */
   async reconcileAfterRestart(nowIso: string = new Date().toISOString()): Promise<{
     releasedInstructionCount: number;
+    records: InstructionRecord[];
   }> {
     await this.loadFromDisk();
+    const records: InstructionRecord[] = [];
     let releasedInstructionCount = 0;
     for (const instruction of this.instructionsByIdentifier.values()) {
       if (TERMINAL_STATES.has(instruction.state)) continue;
+      records.push({ ...instruction });
       instruction.state = "failed";
       instruction.updatedAtIso = nowIso;
       releasedInstructionCount += 1;
@@ -413,7 +465,7 @@ export class InstructionWindowStore {
     if (releasedInstructionCount > 0) {
       await this.persist();
     }
-    return { releasedInstructionCount };
+    return { releasedInstructionCount, records };
   }
 
   /**
@@ -477,7 +529,9 @@ export class InstructionWindowStore {
       instruction.unresolvedQuestions = [...receipt.unresolvedQuestions];
       instruction.updatedAtIso = new Date().toISOString();
       instruction.state = "handed-off";
-      const backfilledIdentifierForDispatch = this.queuedOrder.shift() ?? null;
+      const backfilledIdentifierForDispatch = this.shiftQueuedForProject(
+      instruction.projectIdentifier ?? null,
+    );
       if (backfilledIdentifierForDispatch !== null) {
         const backfilled = this.instructionsByIdentifier.get(backfilledIdentifierForDispatch);
         if (backfilled !== undefined) {
@@ -523,7 +577,9 @@ export class InstructionWindowStore {
           : "cancelled";
 
     // ⑧ 释放槽位并从队列补位（按排队顺序）：补位者由 accepted 变为 dispatched（占槽位）。
-    const backfilledIdentifier = this.queuedOrder.shift() ?? null;
+    const backfilledIdentifier = this.shiftQueuedForProject(
+      instruction.projectIdentifier ?? null,
+    );
     if (backfilledIdentifier !== null) {
       const backfilled = this.instructionsByIdentifier.get(backfilledIdentifier);
       if (backfilled !== undefined) {

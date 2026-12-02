@@ -24,6 +24,7 @@ import type { InstructionRecord, InstructionWindowSnapshot } from "../../../pack
 function record(overrides: Partial<InstructionRecord> & { instructionIdentifier: string }): InstructionRecord {
   return {
     instructionRevision: 1,
+    projectIdentifier: null,
     sourceKind: "user",
     instructionText: "示例指令",
     idempotencyKey: "key-" + overrides.instructionIdentifier,

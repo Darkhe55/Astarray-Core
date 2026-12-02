@@ -25,6 +25,7 @@ function buildService(overrides: Partial<MissionSubmissionServicePorts> = {}) {
     validateTargetAgentInstance: vi.fn(async () => undefined),
     validateWorkspaceRootPath: vi.fn(async () => undefined),
     admitInstruction: vi.fn(async () => ({ kind: "unwindowed" as const })),
+    linkInstructionMission: vi.fn(async () => undefined),
     submitPromptToController: vi.fn(async () => "mission-1"),
     registerTaskRecord: (taskIdentifier, record) => {
       records.set(taskIdentifier, record);
