@@ -178,4 +178,52 @@ describe("对话模式提示词身份", () => {
       await facade.shutdown().catch(() => undefined);
     }
   });
+
+  it("主 Agent 决策回合只注入只读决策提示，不创建任务", async () => {
+    const address = server.address() as { port: number };
+    const endpoint = "http://127.0.0.1:" + address.port + "/v1";
+    const registry = new ProviderRuntimeRegistry({
+      protectedCredentialStore: {
+        doesReferenceExist: async () => true,
+        readCredential: async () => ({ baseUrl: endpoint, apiKey: "fake-key" }),
+      },
+    });
+    registry.register(createOpenAiCompatibleProviderRegistration());
+    const facade = await AstarrayApplicationFacade.create({
+      stateDirectory,
+      mode: "assist",
+      runtime: "provider",
+      isConversationMode: true,
+      useFeedbackProcess: false,
+      providerRuntimeRegistry: registry,
+      provider: {
+        providerId: OPENAI_COMPATIBLE_PROVIDER_ID,
+        modelIdentifier: "fake-model",
+        allowedModelIdentifiers: ["fake-model"],
+        requiredCapabilities: ["streaming"],
+        baseUrl: endpoint,
+        protectedCredentialReferenceId: "cred-1",
+        requestTimeoutMilliseconds: 5_000,
+      },
+    });
+    try {
+      facade.createSession({ sessionId: "session-decision", mode: "assist" });
+      const result = await facade.runMainAgentDecision({
+        sessionId: "session-decision",
+        prompt: "你能做什么",
+      });
+      expect(result.answerText).toContain("我能帮你整理项目");
+      const payload = JSON.parse(requests[0] ?? "{}") as {
+        messages?: Array<{ role?: string; content?: string }>;
+      };
+      const systemText = (payload.messages ?? [])
+        .filter((message) => message.role === "system")
+        .map((message) => message.content ?? "")
+        .join("\n");
+      expect(systemText).toContain("只输出一行 JSON");
+      expect(systemText).toContain("不要自己执行");
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
 });

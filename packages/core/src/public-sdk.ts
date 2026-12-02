@@ -5449,6 +5449,27 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   async queryMissionRawStatus(missionIdentifier: string): Promise<string> {
     return await this.createMissionFacet().queryMissionRawStatus(missionIdentifier);
   }
+  /**
+   * 2026-12-02（S2）：主 Agent 只读会话回合。
+   * 返回原始回答；是否 delegate 由调用方按约定 JSON 校验，不在此伪造任务。
+   */
+  async runMainAgentDecision(input: {
+    readonly sessionId: string;
+    readonly prompt: string;
+    readonly projectIdentifier?: string;
+    readonly conversationIdentifier?: string;
+  }): Promise<{ readonly answerText: string }> {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    return await this.runtime.controller.runMainAgentDecision(input.prompt, {
+      ...(input.projectIdentifier === undefined
+        ? {}
+        : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === undefined
+        ? {}
+        : { requestedConversationIdentifier: input.conversationIdentifier }),
+    });
+  }
   async submitTask(input: {
     sessionId: string;
     taskIdentifier: string;

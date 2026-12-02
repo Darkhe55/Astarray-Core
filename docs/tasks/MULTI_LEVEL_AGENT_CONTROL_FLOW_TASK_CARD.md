@@ -32,7 +32,7 @@
 - 预设外模型必须显式勾选授权，并写 `agent-model-preset-overrides.jsonl` 审计；
 - 验收：`agent-level-model-defaults.test.ts`。
 
-### S2 主 Agent 会话回合（待做）
+### S2 主 Agent 会话回合（后端已实现 2026-12-02，GUI 接线待做）
 
 - 每次用户消息先跑主 Agent 模型回合；
 - 主 Agent 只暴露只读工具投影 + 工具目录简介，不暴露写/执行工具；
@@ -40,7 +40,7 @@
   - `reply`：直接回复用户；
   - `delegate`：给出任务组与目标次级；
 - 主回合预算、取消、流式输出复用现有 `main-agent-turn` 机制；
-- 验收：写文件请求不得由主 Agent 直接执行；问答请求不创建 mission。
+- 已实现：`facade.runMainAgentDecision` → `main-controller.runMainAgentDecision`，复用只读工具投影与预算；\n- 验收：写文件请求不得由主 Agent 直接执行；问答请求不创建 mission（后端已测；GUI 接线待做）。
 
 ### S3 主 Agent 任务组投递（待做）
 
