@@ -49,4 +49,4 @@
 - `agent-profile-registry.test.ts`：2/2
 - `delegated-tool-scope.test.ts`：4/4（授权去重、默认只读、工具过滤、manage 入参）
 - `hierarchy-tool-surface.test.ts`：2/2
-- 未覆盖：`agent.manage` 真实取消子任务、权限目录自动映射、S7 场景 F 端到端。
+- `agent-manage-tool.test.ts`：1/1（真实工具调用）\n- `agent-creation-model.test.ts`：4/4（层级模型解析）\n- `permission-tool-mapping.test.ts`：3/3（权限目录映射）
