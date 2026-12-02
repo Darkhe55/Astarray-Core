@@ -1181,7 +1181,7 @@ export class WorkerAgent {
   }
 }
 
-function buildWorkerSystemPrompt(
+export function buildWorkerSystemPrompt(
   task: TaskDependencyNode,
   archiveAttachments: AgentWorkArchiveAttachment[],
   options: {
@@ -1261,6 +1261,12 @@ function buildWorkerSystemPrompt(
           "规则：",
           "- 只执行分配的任务，不得扩大范围或静默放弃。",
           "- 工具连续失败达到阈值时上报失败；任务信息不足时上报模糊；完成后上报成功摘要。",
+          ...(task.toolNames.includes("processExecution")
+            ? [
+                "- 执行命令非 0 时：读取 stdout/stderr，定位并修复脚本或输入，然后重跑；不要仅凭一次失败就放弃。",
+                "- 每次重跑都要说明改了什么、为什么；只有达到失败阈值或无法继续时才上报失败。",
+              ]
+            : []),
         ];
   if (archiveAttachments.length > 0) {
     promptLines.push(
