@@ -226,7 +226,7 @@ export interface WorkerAgentOptions {
   feedbackTransport: FeedbackTransportPort;
   maxLoopIterations: number;
   /** 权限询问说明生成器（为什么需要该工具）。 */
-  buildPermissionExplanation: (toolName: string) => string;
+  buildPermissionExplanation: (toolName: string, argumentsJson?: string) => string;
   /** T05A：本 Agent 的独立工作存档（可选，缺失时跳过存档）。 */
   workArchiveStore?: {
     appendEntry(input: {
@@ -860,7 +860,10 @@ export class WorkerAgent {
               outcome: "permission-ask",
               toolName,
               argumentsJson: this.lastToolCall?.argumentsJson ?? "{}",
-              explanation: this.options.buildPermissionExplanation(toolName),
+              explanation: this.options.buildPermissionExplanation(
+                toolName,
+                this.lastToolCall?.argumentsJson,
+              ),
             };
             continue;
           }

@@ -473,7 +473,7 @@ export interface MainControllerOptions {
     agentInstanceId: string;
     innerToolPort: ToolPort;
   }) => ToolPort;
-  buildPermissionExplanation: (toolName: string) => string;
+  buildPermissionExplanation: (toolName: string, argumentsJson?: string) => string;
   /**
    * PERF-01-02 采集（2026-11-08，第 83 轮）：性能样本**落库端口**（可选）。
    *

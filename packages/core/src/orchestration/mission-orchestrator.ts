@@ -95,7 +95,7 @@ export interface OrchestratorWorkerFactories {
     onToolFailed?(toolName: string, failureReason: string): void;
     onProviderFailure?(detail: string): void;
   };
-  buildPermissionExplanation: (toolName: string) => string;
+  buildPermissionExplanation: (toolName: string, argumentsJson?: string) => string;
   /** T07D-R2-03：实际暴露给 Provider 的工具描述符（按任务工具子集）。 */
   toolDescriptorFactory?: (task: TaskDependencyNode) => ToolDescriptor[];
   /**

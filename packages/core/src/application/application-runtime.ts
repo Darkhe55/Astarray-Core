@@ -6,6 +6,7 @@ import { AssemblySectionChurnTracker } from "../orchestration/context-assembly-c
 import { buildProjectOverview } from "../orchestration/project-overview.js";
 import { ArtifactManifestStore, evaluateDocumentArtifactManifestGuard } from "../orchestration/artifact-manifest-store.js";
 import { EnvironmentProposalStore } from "../orchestration/environment-proposal-store.js";
+import { buildPermissionExplanation } from "../orchestration/permission-explanation.js";
 import { InstalledEnvironmentCommandRunner } from "../orchestration/installed-environment-command-runner.js";
 import { ProcessExecutionInstallRunner } from "../orchestration/process-execution-install-runner.js";
 import { HistorySegmentLabelStore } from "../orchestration/history-segment-label-store.js";
@@ -5431,8 +5432,7 @@ const controller = new MainController({
         }),
       };
     },
-    buildPermissionExplanation: (toolName: string) =>
-      `执行任务需要调用工具 ${toolName}`,
+    buildPermissionExplanation,
     // PERF-01-02（第 83 轮）：性能样本落库端口（开关关时 undefined ⇒ 不采集）
     ...(perfSamplePort === undefined ? {} : { perfSamplePort }),
     // DIAG-01（第 85 轮）：诊断事件落库端口（开关关时 undefined ⇒ 不采集）
