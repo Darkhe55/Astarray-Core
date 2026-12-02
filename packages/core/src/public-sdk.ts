@@ -5521,6 +5521,156 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         : { requestedConversationIdentifier: input.conversationIdentifier }),
     });
   }
+  /**
+   * 2026-12-02（S2/S3）：分层会话回合。
+   *
+   * 控制流必须留在核心：UI 只提交用户消息并渲染结果，不解析 delegate JSON、
+   * 不决定子任务、不拼汇总文本。
+   */
+  async submitConversationTurn(input: {
+    readonly sessionId: string;
+    readonly prompt: string;
+    readonly projectIdentifier?: string;
+    readonly workspaceRootPath?: string;
+    readonly targetAgentInstanceIdentifier?: string;
+    readonly targetAgentDisplayName?: string;
+    readonly targetAgentHierarchyLevel?: number;
+    readonly targetAgentParentIdentifier?: string | null;
+  }): Promise<
+    | {
+        readonly kind: "reply";
+        readonly missionIdentifier: string;
+        readonly taskIdentifier: string;
+        readonly replyText: string;
+      }
+    | {
+        readonly kind: "delegated";
+        readonly missionIdentifier: string;
+        readonly taskIdentifier: string;
+        readonly childMissionIdentifiers: ReadonlyArray<string>;
+      }
+    | {
+        readonly kind: "task";
+        readonly missionIdentifier: string | null;
+        readonly taskIdentifier: string;
+      }
+  > {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    const isMainAgentTarget = input.targetAgentHierarchyLevel === 1;
+    if (!isMainAgentTarget) {
+      const submitted = await this.submitTask({
+        sessionId: input.sessionId,
+        taskIdentifier: "gui-task-" + Date.now().toString(36),
+        prompt: input.prompt,
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { projectIdentifier: input.projectIdentifier }),
+        ...(input.workspaceRootPath === undefined
+          ? {}
+          : { workspaceRootPath: input.workspaceRootPath }),
+        ...(input.targetAgentInstanceIdentifier === undefined
+          ? {}
+          : {
+              targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier,
+              ...(input.targetAgentDisplayName === undefined
+                ? {}
+                : { targetAgentDisplayName: input.targetAgentDisplayName }),
+              ...(input.targetAgentHierarchyLevel === undefined
+                ? {}
+                : { targetAgentHierarchyLevel: input.targetAgentHierarchyLevel }),
+              ...(input.targetAgentParentIdentifier === undefined
+                ? {}
+                : { targetAgentParentIdentifier: input.targetAgentParentIdentifier }),
+            }),
+      });
+      return {
+        kind: "task",
+        missionIdentifier: submitted.missionIdentifier ?? null,
+        taskIdentifier: submitted.taskIdentifier,
+      };
+    }
+    const decision = await this.runMainAgentDecision({
+      sessionId: input.sessionId,
+      prompt: input.prompt,
+      ...(input.projectIdentifier === undefined
+        ? {}
+        : { projectIdentifier: input.projectIdentifier }),
+    });
+    const raw = decision.answerText.trim();
+    let groups: ReadonlyArray<{ title?: unknown; description?: unknown }> = [];
+    try {
+      const start = raw.indexOf("{");
+      const end = raw.lastIndexOf("}");
+      if (start >= 0 && end > start) {
+        const parsed = JSON.parse(raw.slice(start, end + 1)) as {
+          decision?: unknown;
+          groups?: unknown;
+        };
+        if (
+          parsed.decision === "delegate" &&
+          Array.isArray(parsed.groups) &&
+          parsed.groups.length > 0
+        ) {
+          groups = parsed.groups as Array<{ title?: unknown; description?: unknown }>;
+        }
+      }
+    } catch {
+      groups = [];
+    }
+    if (groups.length === 0) {
+      const reply = await this.submitMainAgentReply({
+        sessionId: input.sessionId,
+        prompt: input.prompt,
+        replyText: raw,
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { projectIdentifier: input.projectIdentifier }),
+      });
+      return { kind: "reply", ...reply, replyText: raw };
+    }
+    const childMissionIdentifiers: string[] = [];
+    for (const group of groups) {
+      const groupPrompt =
+        (typeof group.description === "string" && group.description.trim() !== ""
+          ? group.description
+          : typeof group.title === "string" && group.title.trim() !== ""
+            ? group.title
+            : "") || "";
+      if (groupPrompt === "") continue;
+      const child = await this.submitTask({
+        sessionId: input.sessionId,
+        taskIdentifier:
+          "gui-group-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
+        prompt: groupPrompt,
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { projectIdentifier: input.projectIdentifier }),
+        ...(input.workspaceRootPath === undefined
+          ? {}
+          : { workspaceRootPath: input.workspaceRootPath }),
+      });
+      if (child.missionIdentifier) childMissionIdentifiers.push(child.missionIdentifier);
+    }
+    const summaryText =
+      "已分派 " + String(childMissionIdentifiers.length) + " 个任务组。\n" +
+      (childMissionIdentifiers.length > 0
+        ? childMissionIdentifiers.map((id) => "- " + id).join("\n")
+        : "（没有有效任务组，未创建子任务）");
+    const summary = await this.submitMainAgentReply({
+      sessionId: input.sessionId,
+      prompt: input.prompt,
+      replyText: summaryText,
+      ...(input.projectIdentifier === undefined
+        ? {}
+        : { projectIdentifier: input.projectIdentifier }),
+    });
+    return {
+      kind: "delegated",
+      ...summary,
+      childMissionIdentifiers,
+    };
+  }
   async submitTask(input: {
     sessionId: string;
     taskIdentifier: string;
