@@ -1,0 +1,44 @@
+# 多级 Agent 运行时逐项审计（2026-12-02）
+
+对照 `docs/AGENT_MAIN_ARCHITECTURE.md`、ADR-0021（主 Agent 只读）、ADR-0022（默认控制流与三级生命周期）、ADR-0020（权限目录）核对当前运行时。
+
+结论：**默认 GUI 会话路径没有实现“主 Agent 决策 → 次级 Agent 调度 → 三级 Agent 执行”的控制流；现有实现是“用户消息 → 确定性任务规划 → 直接启动三级 Worker”。** 提示词身份注入只改变了 Worker 的自述，没有改变执行层级。
+
+## 逐项结论
+
+| 设计要求 | 当前运行时 | 结论 | 证据 |
+| --- | --- | --- | --- |
+| 主 Agent 与用户会话，分析“回答还是分发” | `handleUserMessage` 在 assist 模式直接进入确定性规划；只有 ponder 模式会跑主 Agent 模型回合 | ❌ 未满足 | `main-controller.ts` 的 `respondInPonderMode` 是唯一主 Agent 模型回合；assist 路径直接 `planTaskDecomposition` |
+| 主 Agent 把任务拆成多个可并行任务组 | `planTaskDecomposition` 产出节点，但默认单节点；主 Agent 提案自动提交默认关闭 | ❌ 未满足 | `main-controller.ts` 规划路径；`isMainAgentProposalAutoSubmitEnabled` 缺省 false |
+| 主 Agent 不自己执行，只了解工具能力边界 | GUI 提交后直接启动 Worker，Worker 获得完整 `availableToolDescriptors` 并执行 | ❌ 未满足 | `submitTask` → `handleUserMessage` → `launchAssistMission` → `WorkerAgent`；目标 Agent 只作为身份/模型绑定 |
+| 主 Agent 只读工具投影 | 存在 `MainAgentReadonlyToolProjection`，但只装配到控制器，GUI 主回合没有使用 | ⚠️ 机制存在、路径未接 | `application-runtime.ts` 构造投影；`main-controller.ts` 只有 `getMainAgentToolProjection()` getter |
+| 次级 Agent 接收任务、再拆分并创建三级 Agent | “责任次级”是确定性生成的身份标签；三级 Agent 由调度器自动创建，不是次级模型决定 | ❌ 未满足 | `ensureResponsibleSecondaryAgentInstance`、`registerTertiaryAgentInstance` |
+| 次级 Agent 默认不亲自工作 | 没有次级 Agent 模型回合；直接是三级 Worker 执行 | ❌ 未满足 | `MissionOrchestrator` 启动 `WorkerAgent`；`secondaryAgentInstanceId` 只作归属 |
+| 次级 Agent 按权限表拥有整套工具与说明 | 权限能力目录存在，但工具派发由任务 `toolNames` 决定，未按次级权限表注入 | ⚠️ 部分 | `permission-capability-catalog.ts`；`buildWorkerAgent` 的 descriptor 来自任务 |
+| 次级 Agent 给三级 Agent 精确工具授权 | 有工具门禁/权限策略，但没有“次级模型按任务授予三级工具集”的控制面 | ⚠️ 部分 | `workWindowGate`、任务工具子集；无 `agent.spawn/delegate` 工具 |
+| `agent.spawn` / `agent.delegate` / `agent.manage` | 只在权限能力目录中声明，没有对应运行时工具 | ❌ 未满足 | `permission-capability-catalog.ts` 仅能力条目 |
+| 各层提示词按身份/层级/职责注入 | 2026-12-02 已把显示名/层级/上级注入对话 Worker；但没有主/次级职责提示词，也没有工具边界差异 | ⚠️ 部分 | `AgentIdentityProfile` + `worker-agent.ts` |
+| 设置中按层级配置默认模型表 | 2026-12-02 已新增：设置页“各级默认模型”、创建 Agent 优先预设、跳出预设需显式授权并审计 | ✅ 本轮实现 | `agent-level-model-defaults.ts`、`/settings/agent-level-model-defaults`、创建 Agent 路由 |
+
+## 本轮已落地
+
+1. **各级默认模型表**
+   - 文件：`<state>/gui/agent-level-model-defaults.json`；
+   - 设置页新增“各级默认模型”，按 1–4 级勾选允许模型；
+   - 创建 Agent：未指定模型时取该层第一个预设；预设外模型必须勾选“允许跳出预设”；
+   - 越界选择写入 `agent-model-preset-overrides.jsonl` 审计。
+2. **身份提示词**
+   - 显示名、层级、上级进入对话 Worker 提示词；
+   - 这是“身份正确”，不等于“控制流正确”。
+
+## 未落地（需要单独任务卡）
+
+- 主 Agent 模型回合（回答/分发判断、任务拆分、并行组、汇报口径）；
+- 主 Agent 只读工具投影真正接入 GUI 主回合；
+- 次级 Agent 模型回合（接收任务、决定创建/复用三级、授予工具范围）；
+- `agent.spawn` / `agent.delegate` / `agent.manage` 运行时工具与权限门禁；
+- 按层级的提示词模板（主/次级/三级）与工具边界；
+- 三级 Agent 的“按任务精确授权”控制面；
+- 汇报分层：主 Agent 面向用户只报进展/安排/问题，不泄露下级细节。
+
+在上述控制流落地前，不应把当前 GUI 会话描述为“主 Agent 在调度次级/三级 Agent”。
