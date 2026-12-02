@@ -276,7 +276,7 @@ import {
 } from "../tools/goal-proposal-tool.js";
 import { partitionInvariantViolations } from "../orchestration/goal-invariant-catalog.js";
 import { rotateInvariantViolationArchiveIfNeeded } from "../orchestration/goal-invariant-archive.js";
-import { access, appendFile, mkdir } from "node:fs/promises";
+import { access, appendFile, mkdir, readFile, readdir } from "node:fs/promises";
 import { evaluateGoalCompletion } from "../orchestration/goal-completion-requirement.js";
 import { evaluateGoalPauseConditions } from "../orchestration/goal-pause-conditions.js";
 import { buildInvalidatedGoalState } from "../orchestration/goal-evidence-invalidation.js";
@@ -4959,6 +4959,60 @@ const controller = new MainController({
           ],
         });
         return { messageIdentifier };
+      },
+      readConversationHistory: async (input) => {
+        if (input.conversationIdentifier === undefined) return [];
+        const missionsDirectory = path.join(stateDirectory, "missions");
+        let missionDirectories: string[] = [];
+        try {
+          missionDirectories = await readdir(missionsDirectory);
+        } catch {
+          return [];
+        }
+        const turns: Array<{ createdAtIso: string; prompt: string; reply: string }> = [];
+        for (const missionIdentifier of missionDirectories) {
+          let summary: Record<string, unknown>;
+          try {
+            summary = JSON.parse(
+              await readFile(path.join(missionsDirectory, missionIdentifier, "summary.json"), "utf8"),
+            ) as Record<string, unknown>;
+          } catch {
+            continue;
+          }
+          if (summary["conversationIdentifier"] !== input.conversationIdentifier) continue;
+          const prompt = typeof summary["prompt"] === "string" ? summary["prompt"] : "";
+          if (prompt.trim() === "") continue;
+          let reply = "";
+          try {
+            const history = JSON.parse(
+              await readFile(
+                path.join(stateDirectory, "run-history", missionIdentifier + ".json"),
+                "utf8",
+              ),
+            ) as { segments?: Array<{ events?: Array<{ kind?: string; payloadJson?: string }> }> };
+            for (const segment of history.segments ?? []) {
+              for (const event of segment.events ?? []) {
+                if (event.kind !== "model-note" || typeof event.payloadJson !== "string") continue;
+                try {
+                  const payload = JSON.parse(event.payloadJson) as { text?: unknown };
+                  if (typeof payload.text === "string" && payload.text.trim() !== "") reply = payload.text;
+                } catch {
+                  // 忽略损坏事件
+                }
+              }
+            }
+          } catch {
+            continue;
+          }
+          if (reply.trim() === "") continue;
+          turns.push({
+            createdAtIso: typeof summary["createdAtIso"] === "string" ? summary["createdAtIso"] : "",
+            prompt,
+            reply,
+          });
+        }
+        turns.sort((left, right) => left.createdAtIso.localeCompare(right.createdAtIso));
+        return turns.slice(-input.limit);
       },
       readInbox: async (input) => {
         const store = new CollaborationInboxStore({ baseDirectory: stateDirectory });

@@ -34,6 +34,15 @@ export interface MainAgentToolPorts {
     readonly targetProjectIdentifier: string;
     readonly text: string;
   }) => Promise<{ readonly messageIdentifier: string }>;
+  readonly readConversationHistory?: (input: {
+    readonly limit?: number;
+  }) => Promise<
+    ReadonlyArray<{
+      readonly prompt: string;
+      readonly reply: string;
+      readonly createdAtIso: string;
+    }>
+  >;
   readonly readInbox?: () => Promise<
     ReadonlyArray<{
       readonly messageIdentifier: string;
@@ -103,6 +112,14 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
       type: "object",
       properties: {},
     }),
+    delegateToolDescriptor(
+      "readConversationHistory",
+      "读取当前会话最近的用户/Agent 轮次（只读）。",
+      {
+        type: "object",
+        properties: { limit: { type: "integer", minimum: 1, maximum: 20 } },
+      },
+    ),
     delegateToolDescriptor(
       "requestCrossProjectCommunication",
       "向另一个项目的主 Agent 发起跨项目通信请求。",
@@ -174,6 +191,20 @@ export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
           }
           const sent = await ports.sendMessage({ toAgentInstanceIdentifier, text });
           return success(callId, JSON.stringify(sent));
+        }
+        if (toolName === "readConversationHistory") {
+          if (ports.readConversationHistory === undefined) {
+            return failure(callId, "history-unavailable", "历史读取端口未装配。");
+          }
+          const rawLimit = parsed["limit"];
+          const limit =
+            typeof rawLimit === "number" && Number.isFinite(rawLimit)
+              ? Math.max(1, Math.min(20, Math.floor(rawLimit)))
+              : 8;
+          return success(
+            callId,
+            JSON.stringify(await ports.readConversationHistory({ limit })),
+          );
         }
         if (toolName === "requestCrossProjectCommunication") {
           if (ports.sendCrossProjectMessage === undefined) {
