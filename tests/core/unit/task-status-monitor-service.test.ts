@@ -27,6 +27,7 @@ function buildService(overrides: Partial<TaskStatusMonitorPorts> = {}) {
     emitTaskFinished: vi.fn(),
     emitTaskStatus: vi.fn(),
     releaseInstructionSlot: vi.fn(async () => undefined),
+    touchInstructionHeartbeat: vi.fn(),
     createInterval: (callback) => {
       const entry = { callback, cleared: false };
       intervals.push(entry);
@@ -87,6 +88,7 @@ describe("MISSION-WRITE-01：任务状态监视器服务", () => {
     });
     expect(ports.captureAuthoritativeResult).toHaveBeenCalledTimes(1);
     expect(ports.releaseInstructionSlot).toHaveBeenCalledWith(item, "done");
+    expect(ports.touchInstructionHeartbeat).toHaveBeenCalledWith(item);
     expect(ports.emitTaskStatus).not.toHaveBeenCalled();
     expect(service.getActiveTaskIdentifiers()).toEqual([]);
   });

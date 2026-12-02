@@ -3889,6 +3889,15 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             idempotencyId: this.nextEventIdempotencyId(),
           });
         },
+        touchInstructionHeartbeat: (record) => {
+          const link = (record as unknown as {
+            instructionLink?: { instructionIdentifier: string } | null;
+          }).instructionLink;
+          if (link === undefined || link === null) return;
+          void this.getInstructionWindowStore()
+            .then((store) => store.markHeartbeat(link.instructionIdentifier))
+            .catch(() => undefined);
+        },
         releaseInstructionSlot: async (record, status) => {
           await this.releaseInstructionSlotAndDispatchNext(
             record as unknown as TaskRecord,

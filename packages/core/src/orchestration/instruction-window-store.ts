@@ -58,6 +58,10 @@ export interface InstructionRecord {
   sessionIdentifier?: string | null;
   /** 派发后的 mission；重启恢复时据此读取进度与检查点。 */
   missionIdentifier?: string | null;
+  /** 2026-12-02：持有该指令的进程；用于区分"别的进程还在跑"与失活。 */
+  ownerProcessInstanceId?: string | null;
+  /** 2026-12-02：最后一次进度心跳；超过 180 秒无心跳 ⇒ 菜单标超时。 */
+  heartbeatAtIso?: string | null;
   instructionRevision: number;
   sourceKind: "user" | "agent";
   instructionText: string;
@@ -200,6 +204,8 @@ export class InstructionWindowStore {
           projectIdentifier: instruction.projectIdentifier ?? null,
           sessionIdentifier: instruction.sessionIdentifier ?? null,
           missionIdentifier: instruction.missionIdentifier ?? null,
+          ownerProcessInstanceId: instruction.ownerProcessInstanceId ?? null,
+          heartbeatAtIso: instruction.heartbeatAtIso ?? null,
         };
         this.instructionsByIdentifier.set(instruction.instructionIdentifier, normalized);
         this.instructionIdentifierByIdempotencyKey.set(
@@ -401,6 +407,8 @@ export class InstructionWindowStore {
       projectIdentifier,
       sessionIdentifier: input.sessionIdentifier ?? null,
       missionIdentifier: null,
+      ownerProcessInstanceId: String(process.pid),
+      heartbeatAtIso: nowIso,
       instructionRevision: input.instructionRevision,
       sourceKind: input.sourceKind,
       instructionText: input.instructionText,
@@ -433,7 +441,29 @@ export class InstructionWindowStore {
     const record = this.instructionsByIdentifier.get(instructionIdentifier);
     if (record === undefined) return;
     record.missionIdentifier = missionIdentifier;
-    record.updatedAtIso = new Date().toISOString();
+    record.ownerProcessInstanceId = String(process.pid);
+    record.heartbeatAtIso = new Date().toISOString();
+    record.updatedAtIso = record.heartbeatAtIso;
+    await this.enqueuePersist();
+  }
+
+  /** 2026-12-02：任务监视器每次看到进展就续心跳（不改变状态）。 */
+  async markHeartbeat(instructionIdentifier: string, nowIso: string = new Date().toISOString()): Promise<void> {
+    await this.loadFromDisk();
+    const record = this.instructionsByIdentifier.get(instructionIdentifier);
+    if (record === undefined) return;
+    const previousHeartbeat = Date.parse(record.heartbeatAtIso ?? "");
+    const nowMilliseconds = Date.parse(nowIso);
+    record.ownerProcessInstanceId = String(process.pid);
+    record.heartbeatAtIso = nowIso;
+    /** 监视器每 25ms 轮询一次；心跳按 5 秒节流落盘，避免写放大。 */
+    if (
+      Number.isFinite(previousHeartbeat) &&
+      Number.isFinite(nowMilliseconds) &&
+      nowMilliseconds - previousHeartbeat < 5_000
+    ) {
+      return;
+    }
     await this.enqueuePersist();
   }
 

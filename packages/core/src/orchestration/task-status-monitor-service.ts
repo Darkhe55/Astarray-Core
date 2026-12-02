@@ -27,6 +27,8 @@ export interface TaskStatusMonitorPorts {
   emitTaskFinished(event: { taskIdentifier: string; status: string; revision: number }): void;
   emitTaskStatus(event: { taskIdentifier: string; status: string; revision: number }): void;
   releaseInstructionSlot(record: TaskMonitorRecord, status: string): Promise<void>;
+  /** 2026-12-02：任务仍有进展时续指令心跳；缺省不启用。 */
+  touchInstructionHeartbeat?(record: TaskMonitorRecord): void;
   createInterval(callback: () => void, milliseconds: number): unknown;
   clearInterval(timer: unknown): void;
   /** 登记在途轮询（门面 shutdown 等待用；实现须吞掉拒绝，避免未处理拒绝）。 */
@@ -75,6 +77,7 @@ export class TaskStatusMonitorService {
     if (this.ports.isTerminalStatus(record.status)) {
       return;
     }
+    this.ports.touchInstructionHeartbeat?.(record);
     let status: string;
     try {
       const missionStatus = (await this.ports.queryMissionStatus(record.missionIdentifier)) as {
