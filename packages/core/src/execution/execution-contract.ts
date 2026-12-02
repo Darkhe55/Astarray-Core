@@ -81,6 +81,8 @@ export interface ExecutionEnvironmentPolicy {
   readonly allowedInputProjectRelativePrefixes: readonly string[];
   /** 输出范围：项目相对目录前缀白名单。 */
   readonly allowedOutputProjectRelativePrefixes: readonly string[];
+  /** C4：显式批准的绝对安装根；只能是用户批准的计划目录。 */
+  readonly allowedAbsoluteWorkingDirectories?: readonly string[];
   readonly resourcePolicy: ExecutionResourcePolicy;
   /** 首版恒 false；登记方不得通过模型输入改变它。 */
   readonly isNetworkAllowed: boolean;
@@ -120,6 +122,25 @@ function assertPrefixList(value: readonly string[], fieldName: string): string[]
       throw new DomainError(
         "execution-environment-invalid",
         `执行环境字段 ${fieldName}[${String(index)}] 必须是项目相对路径且不得包含 ..：${normalized}`,
+      );
+    }
+    return normalized;
+  });
+}
+
+function assertAbsoluteRootList(value: readonly string[], fieldName: string): string[] {
+  if (!Array.isArray(value)) {
+    throw new DomainError(
+      "execution-environment-invalid",
+      `执行环境字段 ${fieldName} 必须是字符串数组`,
+    );
+  }
+  return value.map((root, index) => {
+    const normalized = assertNonEmptyString(root, `${fieldName}[${String(index)}]`);
+    if (normalized.split(/[\\/]/u).includes("..") || !/^([a-zA-Z]:[\\/]|[\\/])/u.test(normalized)) {
+      throw new DomainError(
+        "execution-environment-invalid",
+        `执行环境字段 ${fieldName}[${String(index)}] 必须是绝对路径且不得包含 ..：${normalized}`,
       );
     }
     return normalized;
@@ -178,6 +199,10 @@ export function normalizeExecutionEnvironment(
     input.allowedOutputProjectRelativePrefixes ?? [],
     "allowedOutputProjectRelativePrefixes",
   );
+  const allowedAbsoluteWorkingDirectories = assertAbsoluteRootList(
+    input.allowedAbsoluteWorkingDirectories ?? [],
+    "allowedAbsoluteWorkingDirectories",
+  );
   if (allowedInputProjectRelativePrefixes.length === 0) {
     throw new DomainError(
       "execution-environment-invalid",
@@ -196,6 +221,9 @@ export function normalizeExecutionEnvironment(
     executableIdentifiers,
     allowedInputProjectRelativePrefixes,
     allowedOutputProjectRelativePrefixes,
+    ...(allowedAbsoluteWorkingDirectories.length === 0
+      ? {}
+      : { allowedAbsoluteWorkingDirectories }),
     resourcePolicy: {
       maximumCpuMilliseconds: assertPositiveInteger(
         input.resourcePolicy?.maximumCpuMilliseconds,

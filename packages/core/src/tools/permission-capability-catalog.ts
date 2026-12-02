@@ -121,6 +121,8 @@ const DEFAULT_TOOL_CAPABILITY_MAPPINGS: Record<string, string[]> = {
   registerArtifactManifest: ["project.read"],
   /** C2：环境提案只登记，不安装；归入只读/提案登记。 */
   proposeEnvironment: ["project.read"],
+  /** C6：安装后命令仍按沙箱执行能力裁决。 */
+  runInstalledEnvironmentCommand: ["process.execute-sandboxed"],
   writeFileTemporary: ["project.create"],
   // 仅新建（不覆盖）：Assist 下 project.create 默认 ask，需显式授权
   createProjectFile: ["project.create"],

@@ -3869,6 +3869,12 @@ export async function createApplicationRuntime(
         if (record === null || record.status !== "approved" || record.installationPlan === null) {
           throw new Error("拒绝执行：环境未获批准。");
         }
+        const projectRootForCommand =
+          input.workspaceRootPath ?? taskWorkspaceBoundary.getWorkspaceRoot();
+        const installedRoot = path.resolve(
+          projectRootForCommand,
+          record.installationPlan.installRoot,
+        );
         const environmentIdentifier =
           "installed-" + commandInput.proposalIdentifier.replace(/[^A-Za-z0-9._-]/g, "_");
         const executablePath =
@@ -3882,6 +3888,7 @@ export async function createApplicationRuntime(
             executableIdentifiers: { installer: executablePath },
             allowedInputProjectRelativePrefixes: ["."],
             allowedOutputProjectRelativePrefixes: ["."],
+            allowedAbsoluteWorkingDirectories: [installedRoot],
             resourcePolicy: {
               maximumCpuMilliseconds: 300_000,
               maximumMemoryBytes: 512 * 1024 * 1024,

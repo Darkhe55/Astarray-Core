@@ -337,6 +337,7 @@ export class ProcessExecutionController {
     this.assertWorkingDirectoryInsideInputScope(
       input.request.workingDirectory,
       environmentEntry.policy.allowedInputProjectRelativePrefixes,
+      environmentEntry.policy.allowedAbsoluteWorkingDirectories ?? [],
     );
 
     /** 幂等：同键同参返回原执行，异参拒绝（不重启进程）。 */
@@ -660,13 +661,19 @@ export class ProcessExecutionController {
   private assertWorkingDirectoryInsideInputScope(
     workingDirectory: string,
     allowedPrefixes: readonly string[],
+    allowedAbsoluteRoots: readonly string[],
   ): void {
     const normalized = workingDirectory.replace(/\\/gu, "/").replace(/^\.\//u, "");
     const isInside = allowedPrefixes.some((prefix) => {
       const normalizedPrefix = prefix.replace(/\\/gu, "/").replace(/\/$/u, "");
       return normalized === normalizedPrefix || normalized.startsWith(`${normalizedPrefix}/`);
     });
-    if (!isInside) {
+    const normalizedLower = normalized.toLowerCase();
+    const isInsideAbsoluteRoot = allowedAbsoluteRoots.some((root) => {
+      const normalizedRoot = root.replace(/\\/gu, "/").replace(/\/$/u, "").toLowerCase();
+      return normalizedLower === normalizedRoot || normalizedLower.startsWith(`${normalizedRoot}/`);
+    });
+    if (!isInside && !isInsideAbsoluteRoot) {
       throw new DomainError(
         "execution-request-invalid",
         `workingDirectory 不在该环境的输入范围内：${workingDirectory}`,

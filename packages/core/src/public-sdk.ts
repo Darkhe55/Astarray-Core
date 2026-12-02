@@ -5659,9 +5659,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     }
     const store = new EnvironmentProposalStore({ stateDirectory: this.stateDirectory });
     const record = await store.get(input.proposalIdentifier, input.projectIdentifier);
-    if (record === null) {
-      throw new PublicApplicationError("environment-proposal-missing", "环境提案不存在");
+    if (record === null || record.installationPlan === null) {
+      throw new PublicApplicationError("environment-proposal-missing", "环境提案或安装计划不存在");
     }
+    const plannedInstallRoot = path.resolve(
+      input.projectRootPath,
+      record.installationPlan.installRoot,
+    );
     const environmentIdentifier =
       "install-" + input.proposalIdentifier.replace(/[^A-Za-z0-9._-]/g, "_");
     const executablePath =
@@ -5675,6 +5679,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         executableIdentifiers: { installer: executablePath },
         allowedInputProjectRelativePrefixes: ["."],
         allowedOutputProjectRelativePrefixes: ["."],
+        allowedAbsoluteWorkingDirectories: [plannedInstallRoot],
         resourcePolicy: {
           maximumCpuMilliseconds: 600_000,
           maximumMemoryBytes: 512 * 1024 * 1024,
@@ -5724,6 +5729,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     if (record === null || record.installationPlan === null) {
       throw new PublicApplicationError("environment-plan-missing", "安装计划不存在");
     }
+    const plannedProbeRoot = path.resolve(
+      input.projectRootPath,
+      record.installationPlan.installRoot,
+    );
     const environmentIdentifier =
       "probe-" + input.proposalIdentifier.replace(/[^A-Za-z0-9._-]/g, "_");
     const executablePath =
@@ -5737,6 +5746,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         executableIdentifiers: { probe: executablePath },
         allowedInputProjectRelativePrefixes: ["."],
         allowedOutputProjectRelativePrefixes: ["."],
+        allowedAbsoluteWorkingDirectories: [plannedProbeRoot],
         resourcePolicy: {
           maximumCpuMilliseconds: 120_000,
           maximumMemoryBytes: 256 * 1024 * 1024,
