@@ -242,7 +242,7 @@ describe("多级会话端到端", () => {
     }
   });
 
-  it("历史类问题用真实记录回答，不调用模型编造", async () => {
+  it("历史类问题注入真实记录，由模型按用户意图回答", async () => {
     const facade = await createFacade();
     try {
       facade.createSession({ sessionId: "session-history-answer", mode: "assist" });
@@ -254,6 +254,7 @@ describe("多级会话端到端", () => {
         conversationIdentifier: "conv-history-answer",
       });
       requestBodies.length = 0;
+      responseIndex = 2;
       const turn = await facade.submitConversationTurn({
         sessionId: "session-history-answer",
         prompt: "上一个任务是什么",
@@ -263,9 +264,7 @@ describe("多级会话端到端", () => {
       });
       expect(turn.kind).toBe("reply");
       if (turn.kind !== "reply") throw new Error("expected reply");
-      expect(turn.replyText).toContain("上一轮问题");
-      expect(turn.replyText).toContain("上一轮真实回答");
-      expect(requestBodies).toHaveLength(0);
+      expect(requestBodies.some((body) => body.includes("上一轮真实回答"))).toBe(true);
     } finally {
       await facade.shutdown().catch(() => undefined);
     }
