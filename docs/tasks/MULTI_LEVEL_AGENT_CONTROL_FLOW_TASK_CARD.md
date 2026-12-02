@@ -49,14 +49,14 @@
 - 主 Agent 只看到任务组状态摘要，不直接读下级完整过程；
 - 已实现：主 Agent reply 落成已完成 mission；delegate 按 groups 逐个提交子任务并汇总 mission ID；\n- 未实现：按次级能力/负载选择承接次级（当前子任务走默认调度）。
 
-### S4 次级 Agent 规划回合（待做）
+### S4 次级 Agent 规划回合（核心已接入 2026-12-02）
 
 - 次级模型接收任务组，决定：
   - 复用现有三级还是创建新三级；
   - 每个三级的工具授权范围；
   - 任务包边界与依赖；
 - 提供运行时工具 `agent.spawn` / `agent.delegate` / `agent.manage`，受权限目录与门禁约束；
-- 验收：次级不直接写文件；三级拿到的工具集与任务匹配，不多不少。
+- 已实现：`planSecondaryTasks` 调用次级模型输出结构化 tasks；`submitConversationTurn` 对带 targetSecondary 的任务组先规划再派发；\n- 验收：次级不直接写文件；三级拿到的工具集与任务匹配（待端到端）。
 
 ### S5 三级执行与工具授权（待做）
 

@@ -5357,6 +5357,31 @@ export class MainController {
    * - 只回答：直接输出自然语言；
    * - 要执行：只输出约定 JSON，由宿主校验后再投递，主 Agent 不直接执行。
    */
+  /**
+   * 2026-12-02（S4）：次级规划回合。
+   * 只跑模型文本，不暴露工具；输出由调用方校验成任务分解。
+   */
+  async runAgentPlanningTurn(input: {
+    readonly agentInstanceId: string;
+    readonly systemPrompt: string;
+    readonly userPrompt: string;
+  }): Promise<string> {
+    const runtime = this.options.mainRuntimeFactory(input.agentInstanceId);
+    const runInput = {
+      missionId: null,
+      agentId: input.agentInstanceId,
+      systemPrompt: input.systemPrompt,
+      userPrompt: input.userPrompt,
+      availableToolDescriptors: [],
+      maxLoopIterations: 1,
+    };
+    const budget = this.options.mainAgentTurnBudgetMilliseconds ?? MAIN_AGENT_TURN_BUDGET_MILLISECONDS;
+    let answerText = "";
+    for await (const event of runtime.run(runInput, AbortSignal.timeout(budget))) {
+      if (event.kind === "textDelta") answerText += event.deltaText;
+    }
+    return answerText;
+  }
   async runMainAgentDecision(
     message: string,
     identityInput: {

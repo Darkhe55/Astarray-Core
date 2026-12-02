@@ -5577,6 +5577,70 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 控制流必须留在核心：UI 只提交用户消息并渲染结果，不解析 delegate JSON、
    * 不决定子任务、不拼汇总文本。
    */
+  /**
+   * 2026-12-02（S4）：次级规划回合。
+   * 只返回校验后的子任务；不直接执行、不伪造工具授权。
+   */
+  async planSecondaryTasks(input: {
+    readonly sessionId: string;
+    readonly agentInstanceId: string;
+    readonly description: string;
+  }): Promise<
+    ReadonlyArray<{
+      readonly description: string;
+      readonly targetTertiaryAgentInstanceIdentifier?: string;
+      readonly allowedToolNames?: ReadonlyArray<string>;
+    }>
+  > {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    const answer = await this.runtime.controller.runAgentPlanningTurn({
+      agentInstanceId: input.agentInstanceId,
+      systemPrompt:
+        "你是次级 Agent。把上级任务细化成可执行子任务，不要自己执行。" +
+        "只输出一行 JSON：{\"tasks\":[{\"description\":\"子任务说明\",\"targetTertiaryAgentInstanceIdentifier\":\"三级标识或空\",\"allowedToolNames\":[\"工具名\"]}]}。" +
+        "工具名必须来自你已知的工具目录；不要编造。",
+      userPrompt: input.description,
+    });
+    try {
+      const start = answer.indexOf("{");
+      const end = answer.lastIndexOf("}");
+      if (start < 0 || end <= start) return [];
+      const parsed = JSON.parse(answer.slice(start, end + 1)) as { tasks?: unknown };
+      if (!Array.isArray(parsed.tasks)) return [];
+      return parsed.tasks
+        .filter(
+          (task): task is {
+            description: string;
+            targetTertiaryAgentInstanceIdentifier?: string;
+            allowedToolNames?: ReadonlyArray<string>;
+          } =>
+            typeof task === "object" &&
+            task !== null &&
+            typeof (task as { description?: unknown }).description === "string" &&
+            ((task as { description: string }).description.trim() !== ""),
+        )
+        .map((task) => ({
+          description: task.description,
+          ...(typeof task.targetTertiaryAgentInstanceIdentifier === "string" &&
+          task.targetTertiaryAgentInstanceIdentifier.trim() !== ""
+            ? {
+                targetTertiaryAgentInstanceIdentifier:
+                  task.targetTertiaryAgentInstanceIdentifier.trim(),
+              }
+            : {}),
+          ...(Array.isArray(task.allowedToolNames)
+            ? {
+                allowedToolNames: task.allowedToolNames.filter(
+                  (name): name is string => typeof name === "string",
+                ),
+              }
+            : {}),
+        }));
+    } catch {
+      return [];
+    }
+  }
   async submitConversationTurn(input: {
     readonly sessionId: string;
     readonly prompt: string;
@@ -5648,7 +5712,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         : { projectIdentifier: input.projectIdentifier }),
     });
     const raw = decision.answerText.trim();
-    let groups: ReadonlyArray<{ title?: unknown; description?: unknown }> = [];
+    let groups: ReadonlyArray<{
+      title?: unknown;
+      description?: unknown;
+      targetSecondary?: unknown;
+    }> = [];
     try {
       const start = raw.indexOf("{");
       const end = raw.lastIndexOf("}");
@@ -5662,7 +5730,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           Array.isArray(parsed.groups) &&
           parsed.groups.length > 0
         ) {
-          groups = parsed.groups as Array<{ title?: unknown; description?: unknown }>;
+          groups = parsed.groups as Array<{
+            title?: unknown;
+            description?: unknown;
+            targetSecondary?: unknown;
+          }>;
         }
       }
     } catch {
@@ -5688,6 +5760,43 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             ? group.title
             : "") || "";
       if (groupPrompt === "") continue;
+      const targetSecondary =
+        typeof group.targetSecondary === "string" && group.targetSecondary.trim() !== ""
+          ? group.targetSecondary.trim()
+          : null;
+      if (targetSecondary !== null) {
+        const planned = await this.planSecondaryTasks({
+          sessionId: input.sessionId,
+          agentInstanceId: targetSecondary,
+          description: groupPrompt,
+        }).catch(() => []);
+        if (planned.length > 0) {
+          for (const plannedTask of planned) {
+            const plannedChild = await this.submitTask({
+              sessionId: input.sessionId,
+              taskIdentifier:
+                "gui-plan-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
+              prompt: plannedTask.description,
+              ...(input.projectIdentifier === undefined
+                ? {}
+                : { projectIdentifier: input.projectIdentifier }),
+              ...(input.workspaceRootPath === undefined
+                ? {}
+                : { workspaceRootPath: input.workspaceRootPath }),
+              ...(plannedTask.targetTertiaryAgentInstanceIdentifier === undefined
+                ? {}
+                : {
+                    targetAgentInstanceIdentifier:
+                      plannedTask.targetTertiaryAgentInstanceIdentifier,
+                  }),
+            });
+            if (plannedChild.missionIdentifier) {
+              childMissionIdentifiers.push(plannedChild.missionIdentifier);
+            }
+          }
+          continue;
+        }
+      }
       const child = await this.submitTask({
         sessionId: input.sessionId,
         taskIdentifier:

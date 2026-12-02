@@ -36,7 +36,7 @@ beforeEach(async () => {
         { text: "子任务完成" },
         { text: "直接回答" },
       ];
-      const payload = payloads[Math.min(responseIndex, payloads.length - 1)];
+      const payload = payloads[Math.min(responseIndex, payloads.length - 1)] ?? payloads[0]!;
       responseIndex += 1;
       const text = "text" in payload ? payload.text : JSON.stringify(payload);
       response.writeHead(200, { "content-type": "text/event-stream" });
@@ -98,8 +98,9 @@ describe("多级会话端到端", () => {
         targetAgentHierarchyLevel: 1,
       });
       expect(turn.kind).toBe("delegated");
+      if (turn.kind !== "delegated") throw new Error("expected delegated");
       expect(turn.missionIdentifier).toContain("mission-main-");
-      expect(turn.childMissionIdentifiers?.length).toBe(1);
+      expect(turn.childMissionIdentifiers.length).toBe(1);
       const summary = JSON.parse(
         await fs.readFile(
           path.join(stateDirectory, "missions", turn.missionIdentifier, "summary.json"),
@@ -125,8 +126,8 @@ describe("多级会话端到端", () => {
         targetAgentHierarchyLevel: 1,
       });
       expect(turn.kind).toBe("reply");
+      if (turn.kind !== "reply") throw new Error("expected reply");
       expect(turn.replyText).toContain("直接回答");
-      expect(turn.childMissionIdentifiers).toBeUndefined();
     } finally {
       await facade.shutdown().catch(() => undefined);
     }
