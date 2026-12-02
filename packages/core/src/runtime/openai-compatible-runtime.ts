@@ -5,6 +5,9 @@
  * API key 绝不进入日志/错误/事件：错误消息仅含稳定领域信息。
  */
 import { DomainError } from "../core/errors.js";
+import path from "node:path";
+import { appendFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import {
   DEFAULT_PROVIDER_EGRESS_SCAN_MODE,
   applyProviderEgressScan,
@@ -445,7 +448,19 @@ export async function* readOpenAiStreamChunks(
         break;
       }
       if (value !== undefined) {
-        bufferedText += decoder.decode(value, { stream: true });
+        const decodedForDebug = decoder.decode(value, { stream: true });
+        if (process.env["ASTARRAY_DEBUG_SSE"] === "1") {
+          try {
+            appendFileSync(
+              path.join(tmpdir(), "astarray-sse.log"),
+              new Date().toISOString() + " RAW " + decodedForDebug + "\n",
+              "utf8",
+            );
+          } catch {
+            // 诊断日志失败不影响请求
+          }
+        }
+        bufferedText += decodedForDebug;
       }
       const lines = bufferedText.split("\n");
       bufferedText = lines.pop() ?? "";
