@@ -49,7 +49,7 @@
 
 ## 切片
 
-### B1 沙箱 helper 打包与路径解析
+### B1 沙箱 helper 打包与路径解析——已完成 2026-12-03
 
 - Windows：把 `sandbox-helper.exe` 纳入桌面安装包；
 - 安装后路径必须能被 `resolveSandboxHelperExecutablePath` 找到；
@@ -59,7 +59,7 @@
   - 全新安装后 helper 存在；
   - 路径解析测试覆盖安装根/覆盖路径/缺失。
 
-### B2 GUI 装配沙箱后端
+### B2 GUI 装配沙箱后端——已完成 2026-12-03
 
 - 在 `start-gui-live` / 应用创建参数中显式传入：
   - `isSandboxBackendAutoDetected: true`
