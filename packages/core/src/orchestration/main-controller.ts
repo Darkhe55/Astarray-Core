@@ -582,6 +582,10 @@ export interface MainControllerOptions {
   authenticatedUserId?: string | null;
   /** B6R-06：主 Agent 永久只读投影（任意 profile/提升下不变）。 */
   mainAgentReadonlyProjection?: MainAgentReadonlyToolProjection | null;
+  /** 2026-12-02（S4）：按 agentInstanceId 解析核心层级档案（委托子任务用）。 */
+  agentProfileResolver?: (
+    agentInstanceIdentifier: string,
+  ) => Promise<AgentIdentityProfile | null>;
   /** B6R-06：会话临时提升控制面（TUI/CLI 认证设置控制面；非模型工具）。 */
   sessionElevationStore?: SessionPermissionElevationStore | null;
   sessionElevationController?: SessionPermissionElevationController | null;
@@ -5467,6 +5471,35 @@ export class MainController {
       ...(this.missionAgentIdentityProfiles.has(missionId)
         ? { agentIdentityProfile: this.missionAgentIdentityProfiles.get(missionId) }
         : {}),
+      readonlyToolNames: this.getMainAgentToolProjection(),
+      delegationPort: {
+        delegate: async (delegateInput) => {
+          const missionIdentifiers: string[] = [];
+          for (const task of delegateInput.tasks) {
+            const profile =
+              task.targetAgentInstanceIdentifier === undefined ||
+              this.options.agentProfileResolver === undefined
+                ? null
+                : await this.options.agentProfileResolver(
+                    task.targetAgentInstanceIdentifier,
+                  ).catch(() => null);
+            const childMissionIdentifier = await this.handleUserMessage(task.description, {
+              ...(this.missionProjectIdentifiers.get(missionId) === undefined
+                ? {}
+                : { projectIdentifier: this.missionProjectIdentifiers.get(missionId) }),
+              ...(this.missionSessionIdentifiers.get(missionId) === undefined
+                ? {}
+                : { sessionIdentifier: this.missionSessionIdentifiers.get(missionId) }),
+              ...(task.targetAgentInstanceIdentifier === undefined
+                ? {}
+                : { targetAgentInstanceIdentifier: task.targetAgentInstanceIdentifier }),
+              ...(profile === null ? {} : { agentIdentityProfile: profile }),
+            });
+            missionIdentifiers.push(childMissionIdentifier);
+          }
+          return { missionIdentifiers };
+        },
+      },
       ...(this.options.lessonDeliveryPorts === undefined
         ? {}
         : {

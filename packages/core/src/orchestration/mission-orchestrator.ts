@@ -336,6 +336,17 @@ export interface MissionOrchestratorOptions {
   isConversationMode?: boolean;
   /** 2026-12-02：本次 mission 的对话身份（仅对话模式注入提示词）。 */
   agentIdentityProfile?: AgentIdentityProfile;
+  /** 2026-12-02（S4）：只读工具白名单（主/次级只允许这些工具）。 */
+  readonlyToolNames?: ReadonlyArray<string>;
+  /** 2026-12-02（S4）：委托端口；次级/主 Agent 通过 agent.delegate 派发子任务。 */
+  delegationPort?: {
+    delegate(input: {
+      readonly tasks: ReadonlyArray<{
+        readonly description: string;
+        readonly targetAgentInstanceIdentifier?: string;
+      }>;
+    }): Promise<{ readonly missionIdentifiers: ReadonlyArray<string> }>;
+  };
   /**
    * 产物对账的工作区根（2026-10-02）：必须与工具实际写入的工作区一致，
    * 缺省由装配方传入（通常 `options.workspaceRootPath ?? process.cwd()`）。
@@ -1680,8 +1691,116 @@ export class MissionOrchestrator {
   private readonly completionProtocolRetriesByTask = new Map<string, number>();
 
   protected buildWorkerAgent(options: WorkerAgentOptions): WorkerAgent {
+    const identity = options.agentIdentityProfile;
+    const isDelegatingLayer =
+      identity !== undefined && identity.hierarchyLevel <= 2 && this.options.delegationPort !== undefined;
+    const readonlyNames = new Set(this.options.readonlyToolNames ?? []);
+    const filteredDescriptors = isDelegatingLayer
+      ? (options.availableToolDescriptors ?? []).filter((descriptor) =>
+          readonlyNames.has(descriptor.name),
+        )
+      : (options.availableToolDescriptors ?? []);
+    const delegationDescriptor =
+      isDelegatingLayer
+        ? {
+            name: "agent.delegate",
+            summary:
+              "把一个或多个子任务派发给下级 Agent；主 Agent 用它分派，次级 Agent 用它创建/派发三级 Agent。",
+            category: "restricted" as const,
+            mutationKind: "none" as const,
+            backupPolicy: "not-required" as const,
+            authorizationPolicy: "standard" as const,
+            supportedTaskTypes: ["delegation"],
+            isIdempotent: false,
+            inputSchema: {
+              type: "object",
+              properties: {
+                tasks: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      description: { type: "string" },
+                      targetAgentInstanceIdentifier: { type: "string" },
+                    },
+                    required: ["description"],
+                  },
+                },
+              },
+              required: ["tasks"],
+            },
+          }
+        : null;
+    const delegationPort = this.options.delegationPort;
+    const wrappedToolPort =
+      delegationDescriptor !== null && delegationPort !== undefined
+        ? {
+            execute: async (
+              toolName: string,
+              argumentsJson: string,
+              callId: string,
+              cancellationSignal: AbortSignal,
+            ) => {
+              if (toolName !== "agent.delegate") {
+                return await options.toolPort.execute(
+                  toolName,
+                  argumentsJson,
+                  callId,
+                  cancellationSignal,
+                );
+              }
+              try {
+                const parsed = JSON.parse(argumentsJson) as {
+                  tasks?: Array<{ description?: unknown; targetAgentInstanceIdentifier?: unknown }>;
+                };
+                const tasks = (Array.isArray(parsed.tasks) ? parsed.tasks : [])
+                  .filter(
+                    (task): task is { description: string; targetAgentInstanceIdentifier?: string } =>
+                      typeof task.description === "string" && task.description.trim() !== "",
+                  )
+                  .map((task) => ({
+                    description: task.description,
+                    ...(typeof task.targetAgentInstanceIdentifier === "string" &&
+                    task.targetAgentInstanceIdentifier.trim() !== ""
+                      ? { targetAgentInstanceIdentifier: task.targetAgentInstanceIdentifier.trim() }
+                      : {}),
+                  }));
+                if (tasks.length === 0) {
+                  return {
+                    kind: "error" as const,
+                    callId,
+                    errorCode: "delegate-tasks-empty",
+                    errorMessage: "delegate 至少需要一个非空 description。",
+                    isIdempotencyConfirmed: true,
+                  };
+                }
+                const result = await delegationPort.delegate({ tasks });
+                return {
+                  kind: "success" as const,
+                  callId,
+                  outputText: JSON.stringify({ missionIdentifiers: result.missionIdentifiers }),
+                  isSideEffectFree: false,
+                };
+              } catch (error) {
+                return {
+                  kind: "error" as const,
+                  callId,
+                  errorCode: "delegate-failed",
+                  errorMessage: error instanceof Error ? error.message : String(error),
+                  isIdempotencyConfirmed: false,
+                };
+              }
+            },
+          }
+        : options.toolPort;
     return new WorkerAgent({
       ...options,
+      ...(delegationDescriptor === null
+        ? {}
+        : {
+            availableToolDescriptors: [...filteredDescriptors, delegationDescriptor],
+            toolPort: wrappedToolPort,
+          }),
       /**
        * G5（第 233 轮）：早停**只记录、不续跑**（本增量行为中性）。
        * 上游若自带回调则一并转发。

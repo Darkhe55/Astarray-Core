@@ -179,6 +179,7 @@ import { ConfigurablePermissionPolicyEngine } from "../tools/configurable-permis
 import { ParameterAuthorizationSettingsStore } from "../tools/parameter-authorization-settings-store.js";
 import { CurrentPermissionSelectionStore } from "../tools/current-permission-selection.js";
 import { MainAgentReadonlyToolProjection } from "../tools/main-agent-readonly-projection.js";
+import { AgentProfileRegistry } from "../orchestration/agent-profile-registry.js";
 import {
   EffectiveSecondaryPermissionResolver,
   SessionPermissionElevationController,
@@ -1560,6 +1561,7 @@ export async function createApplicationRuntime(
   });
   // B6R-06：主 Agent 永久只读投影 + 会话提升控制面 + 关闭协调器
   const mainAgentReadonlyProjection = new MainAgentReadonlyToolProjection();
+  const agentProfileRegistry = new AgentProfileRegistry({ stateDirectory });
   /**
    * ALIGN-01-03（2026-10-28）：主 Agent 工具面的**单一权威**是只读投影。
    *
@@ -4804,6 +4806,17 @@ const controller = new MainController({
     // 用**解析后**的身份（host 上下文回退），不是原始 options 值。
     authenticatedUserId,
     mainAgentReadonlyProjection,
+    agentProfileResolver: async (agentInstanceIdentifier) => {
+      const profile = await agentProfileRegistry.get(agentInstanceIdentifier).catch(() => null);
+      if (profile === null) return null;
+      return {
+        agentInstanceIdentifier: profile.agentInstanceIdentifier,
+        displayName: profile.displayName,
+        hierarchyLevel: profile.hierarchyLevel,
+        parentAgentInstanceIdentifier: profile.parentAgentInstanceIdentifier,
+        isUserCreated: profile.parentAgentInstanceIdentifier === null,
+      };
+    },
     sessionElevationStore,
     sessionElevationController,
     sessionElevationResolver,
