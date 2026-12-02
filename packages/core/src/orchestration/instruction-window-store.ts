@@ -447,6 +447,30 @@ export class InstructionWindowStore {
     await this.enqueuePersist();
   }
 
+  /** 2026-12-02：读取单条指令（裁决/诊断用）。 */
+  async getInstruction(instructionIdentifier: string): Promise<InstructionRecord | null> {
+    await this.loadFromDisk();
+    return this.instructionsByIdentifier.get(instructionIdentifier) ?? null;
+  }
+
+  /**
+   * 2026-12-02：用户取消一条未终态指令（stuck/排队/在途）。
+   * 只改本地窗口状态，不伪造回执；调用方负责取消对应 mission。
+   */
+  async cancelInstruction(
+    instructionIdentifier: string,
+    nowIso: string = new Date().toISOString(),
+  ): Promise<boolean> {
+    await this.loadFromDisk();
+    const record = this.instructionsByIdentifier.get(instructionIdentifier);
+    if (record === undefined || TERMINAL_STATES.has(record.state)) return false;
+    record.state = "cancelled";
+    record.updatedAtIso = nowIso;
+    this.queuedOrder = this.queuedOrder.filter((identifier) => identifier !== instructionIdentifier);
+    await this.enqueuePersist();
+    return true;
+  }
+
   /** 2026-12-02：任务监视器每次看到进展就续心跳（不改变状态）。 */
   async markHeartbeat(instructionIdentifier: string, nowIso: string = new Date().toISOString()): Promise<void> {
     await this.loadFromDisk();

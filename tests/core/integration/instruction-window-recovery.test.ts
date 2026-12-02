@@ -58,4 +58,40 @@ describe("启动恢复：遗留指令", () => {
       await facade.shutdown().catch(() => undefined);
     }
   });
+
+  it("用户取消 stuck/排队指令后释放项目槽位", async () => {
+    const store = new InstructionWindowStore({ baseDirectory: stateDirectory, windowCapacity: 1 });
+    await store.admitInstruction({
+      instructionIdentifier: "task-instruction:stuck-1",
+      instructionRevision: 1,
+      sourceKind: "user",
+      instructionText: "卡住的任务",
+      idempotencyKey: "task:old:stuck-1",
+      projectIdentifier: "project-stuck",
+    });
+    const facade = await AstarrayApplicationFacade.create({
+      stateDirectory,
+      mode: "assist",
+      runtime: "mock",
+      useFeedbackProcess: false,
+    });
+    try {
+      facade.createSession({ sessionId: "session-cancel", mode: "assist" });
+      const result = await facade.resolveInstruction({
+        sessionId: "session-cancel",
+        instructionIdentifier: "task-instruction:stuck-1",
+        action: "cancel",
+      });
+      expect(result.status).toBe("cancelled");
+      const snapshot = await new InstructionWindowStore({ baseDirectory: stateDirectory }).snapshot();
+      expect(snapshot.activeInstructions).toHaveLength(0);
+      expect(
+        snapshot.terminalInstructions.find(
+          (record) => record.instructionIdentifier === "task-instruction:stuck-1",
+        )?.state,
+      ).toBe("cancelled");
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
 });

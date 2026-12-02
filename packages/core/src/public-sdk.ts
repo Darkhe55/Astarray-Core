@@ -2503,6 +2503,72 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     }
   }
 
+  /**
+   * 2026-12-02（WINDOW-RECOVERY-02 S4）：用户对 stuck/排队指令做出裁决。
+   * - continue：能续接则续接原 mission；不能则取消旧 mission，带上下文重新派发。
+   * - cancel：取消旧 mission 并把该指令置为 cancelled，释放项目槽位。
+   */
+  async resolveInstruction(input: {
+    readonly sessionId: string;
+    readonly instructionIdentifier: string;
+    readonly action: "continue" | "cancel";
+  }): Promise<{ readonly status: "resumed" | "restarted" | "cancelled"; readonly detail: string }> {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
+    }
+    const store = await this.getInstructionWindowStore();
+    const record = await store.getInstruction(input.instructionIdentifier);
+    if (record === null) {
+      throw new PublicApplicationError("instruction-not-found", "指令不存在: " + input.instructionIdentifier);
+    }
+    if (["completed", "failed", "cancelled", "rejected", "handed-off"].includes(record.state)) {
+      return { status: "cancelled", detail: "指令已是终态，无需处理。" };
+    }
+    if (input.action === "cancel") {
+      if (record.missionIdentifier) {
+        await this.runtime.controller
+          .cancelMission(record.missionIdentifier)
+          .catch(() => undefined);
+      }
+      await store.cancelInstruction(input.instructionIdentifier);
+      return { status: "cancelled", detail: "已取消该指令并释放项目槽位。" };
+    }
+    if (record.missionIdentifier) {
+      const status = await this.runtime.controller
+        .queryMissionStatus(record.missionIdentifier)
+        .catch(() => null);
+      const missionStatus = String(status?.summary?.status ?? "");
+      if (!["done", "cancelled", "failed"].includes(missionStatus)) {
+        try {
+          await this.runtime.controller.resumeMission(record.missionIdentifier);
+          await store.markHeartbeat(input.instructionIdentifier);
+          return { status: "resumed", detail: "已继续原 mission。" };
+        } catch {
+          // 不可续接：取消旧 mission 后带上下文重启。
+        }
+      }
+      await this.runtime.controller
+        .cancelMission(record.missionIdentifier)
+        .catch(() => undefined);
+    }
+    const prompt = await this.buildInstructionRecoveryPrompt(record);
+    await store.cancelInstruction(input.instructionIdentifier);
+    await this.submitTask({
+      sessionId: input.sessionId,
+      taskIdentifier:
+        "gui-recovery-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+      prompt,
+      ...(record.projectIdentifier === null
+        ? {}
+        : { projectIdentifier: record.projectIdentifier }),
+      idempotencyKey:
+        "window-resolve:" + input.instructionIdentifier + ":" + Date.now().toString(36),
+    });
+    return { status: "restarted", detail: "已带上下文重新派发。" };
+  }
+
   /** 把上次中断时的可见进度拼进恢复 prompt；没有进度就只带原始要求。 */
   private async buildInstructionRecoveryPrompt(record: {
     readonly instructionIdentifier: string;
