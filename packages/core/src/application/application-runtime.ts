@@ -3,6 +3,7 @@
  * 交互端口由界面层注入；本模块不依赖 TUI/GUI（依赖方向：core 不反向依赖界面）。
  */
 import { AssemblySectionChurnTracker } from "../orchestration/context-assembly-churn-tracker.js";
+import { buildProjectOverview } from "../orchestration/project-overview.js";
 import { HistorySegmentLabelStore } from "../orchestration/history-segment-label-store.js";
 import { InMemoryRecallIntentStore } from "../orchestration/in-memory-recall-intent-store.js";
 import { buildRecalledBlocksForNodes } from "../orchestration/context-recall-intent-blocks.js";
@@ -4831,6 +4832,25 @@ const controller = new MainController({
       };
     },
     mainAgentTooling: {
+      getProjectOverview: async (input) => {
+        const root = registeredProjectRoots[0];
+        if (root === undefined) {
+          return {
+            projectIdentifier: input.projectIdentifier ?? "workspace",
+            warnings: ["没有登记的项目根，无法生成总览。"],
+            fileTreeSummary: { topLevel: [], countsByExtension: {}, totalFilesScanned: 0, isTruncated: true },
+            git: { kind: "unavailable", branch: null, isDirty: null, recentCommits: [], reason: "no-project-root" },
+            tasks: null,
+            artifacts: null,
+            generatedAtIso: new Date().toISOString(),
+            rootPath: "",
+          };
+        }
+        return await buildProjectOverview({
+          projectIdentifier: input.projectIdentifier ?? root.projectIdentifier,
+          rootPath: root.rootPath,
+        });
+      },
       listAgents: async (input) => {
         const profiles = await agentProfileRegistry.list(input.projectIdentifier);
         return profiles.map((profile) => ({

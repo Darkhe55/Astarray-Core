@@ -34,6 +34,7 @@ export interface MainAgentToolPorts {
     readonly targetProjectIdentifier: string;
     readonly text: string;
   }) => Promise<{ readonly messageIdentifier: string }>;
+  readonly getProjectOverview?: () => Promise<unknown>;
   readonly readConversationHistory?: (input: {
     readonly limit?: number;
   }) => Promise<
@@ -109,6 +110,10 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
       },
     ),
     delegateToolDescriptor("readAgentInbox", "读取当前 Agent 的收件箱消息。", {
+      type: "object",
+      properties: {},
+    }),
+    delegateToolDescriptor("getProjectOverview", "读取项目总览摘要（不读取文件正文）。", {
       type: "object",
       properties: {},
     }),
@@ -191,6 +196,12 @@ export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
           }
           const sent = await ports.sendMessage({ toAgentInstanceIdentifier, text });
           return success(callId, JSON.stringify(sent));
+        }
+        if (toolName === "getProjectOverview") {
+          if (ports.getProjectOverview === undefined) {
+            return failure(callId, "overview-unavailable", "项目总览端口未装配。");
+          }
+          return success(callId, JSON.stringify(await ports.getProjectOverview()));
         }
         if (toolName === "readConversationHistory") {
           if (ports.readConversationHistory === undefined) {

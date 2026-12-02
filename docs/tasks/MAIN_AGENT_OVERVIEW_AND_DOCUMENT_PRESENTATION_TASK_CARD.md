@@ -116,13 +116,13 @@ presentArtifact
 
 ## 切片
 
-### A1 项目总览提供者（只读、有界）
+### A1 项目总览提供者（只读、有界）——已完成 2026-12-03
 
 - 新增 `ProjectOverviewProvider`（核心端口，不直接依赖 UI）；
 - 汇总：顶层文件树、扩展名计数、Git 分支/脏状态/最近提交、任务状态计数、最近产物；
 - 所有列表有上限；超限必须 `truncated: true`；
 - 不读取文件正文；
-- 单测：空项目、大项目、损坏 Git、权限拒绝、编码异常。
+- 单测：空项目、大项目、损坏 Git、权限拒绝、编码异常。\n- 已实现：`project-overview.ts` + `getProjectOverview` 主 Agent 工具；只 readdir，不读文件正文；\n- 单测 3/3；任务/产物统计暂未接入，响应中显式 warning。
 
 验收：
 
