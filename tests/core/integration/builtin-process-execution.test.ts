@@ -102,4 +102,33 @@ describe.skipIf(process.platform !== "win32")("processExecution 工具", () => {
     );
     expect(output.outputText).toContain("tool-ok");
   });
+
+  it("② 超时终止并返回 timed-out", async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "astarray-exec-timeout-"));
+    directories.push(workspace);
+    const backend = createPlatformSandboxExecutionBackend({
+      applicationRootPath: process.cwd(),
+      isWeakIsolationAllowed: true,
+      isWeakIsolationForced: true,
+    });
+    const registry = new ExecutionEnvironmentRegistry();
+    registry.register({
+      environmentIdentifier: "timeout-env",
+      toolchainVersion: "test-1",
+      executableIdentifiers: { cmd: "C:\\Windows\\System32\\cmd.exe" },
+      allowedInputProjectRelativePrefixes: ["."],
+      allowedOutputProjectRelativePrefixes: ["."],
+      resourcePolicy: { maximumCpuMilliseconds: 10_000, maximumMemoryBytes: 256 * 1024 * 1024, maximumProcessCount: 4, maximumDiskBytes: 64 * 1024 * 1024 },
+      isNetworkAllowed: false,
+    });
+    const controller = new ProcessExecutionController({ environmentRegistry: registry, store: new InMemoryProcessExecutionStore(), sandboxBackend: backend });
+    const ownership: ProcessExecutionOwnership = { projectIdentifier: "p", agentInstanceIdentifier: "a", missionIdentifier: "m", taskIdentifier: "t", attemptNumber: 1, authorizationRevision: 1 };
+    const started = await controller.start({ ownership, request: { environmentIdentifier: "timeout-env", executableIdentifier: "cmd", arguments: ["/c", "ping -n 10 127.0.0.1"], workingDirectory: ".", timeoutMilliseconds: 1000 } });
+    let status = await controller.readStatus({ requestingAgentInstanceIdentifier: "a", executionId: started.executionId });
+    for (let attempt = 0; attempt < 40 && status.status === "queued" || status.status === "running"; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      status = await controller.readStatus({ requestingAgentInstanceIdentifier: "a", executionId: started.executionId });
+    }
+    expect(status.status).toBe("timed-out");
+  });
 });
