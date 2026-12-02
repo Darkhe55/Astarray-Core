@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveDelegatedToolScope } from "../../../packages/core/src/orchestration/delegated-tool-scope.js";
+import {
+  filterToolDescriptorsByAllowedNames,
+  resolveDelegatedToolScope,
+} from "../../../packages/core/src/orchestration/delegated-tool-scope.js";
 
 describe("委托工具范围", () => {
   it("① 显式授权原样去重返回", () => {
@@ -26,5 +29,14 @@ describe("委托工具范围", () => {
         readonlyToolNames: ["read_file"],
       }),
     ).toEqual([]);
+  });
+
+  it("③ 未授予的工具不会暴露给 Worker", () => {
+    const descriptors = [{ name: "read_file" }, { name: "write_file" }, { name: "git_push" }];
+    expect(filterToolDescriptorsByAllowedNames(descriptors, ["read_file"])).toEqual([
+      { name: "read_file" },
+    ]);
+    expect(filterToolDescriptorsByAllowedNames(descriptors, [])).toEqual([]);
+    expect(filterToolDescriptorsByAllowedNames(descriptors, null)).toHaveLength(3);
   });
 });

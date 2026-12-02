@@ -6,6 +6,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentIdentityProfile } from "./agent-identity-profile.js";
+import { filterToolDescriptorsByAllowedNames } from "./delegated-tool-scope.js";
 import type { CoordinationContextDeliveryPort } from "./coordination-context-delivery.js";
 // G4（第 282 轮）：公开用法生产者 + 完整用法构造 + 注入器类型。
 import { buildToolPublicDocumentation } from "../tools/tool-public-documentation-registry.js";
@@ -1708,11 +1709,10 @@ export class MissionOrchestrator {
       ? (options.availableToolDescriptors ?? []).filter((descriptor) =>
           readonlyNames.has(descriptor.name),
         )
-      : grantedNames === null
-        ? (options.availableToolDescriptors ?? [])
-        : (options.availableToolDescriptors ?? []).filter((descriptor) =>
-            grantedNames.has(descriptor.name),
-          );
+      : filterToolDescriptorsByAllowedNames(
+          options.availableToolDescriptors ?? [],
+          grantedNames === null ? null : [...grantedNames],
+        );
     const delegationDescriptor =
       isDelegatingLayer
         ? {

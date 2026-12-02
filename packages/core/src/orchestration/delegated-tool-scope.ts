@@ -17,3 +17,13 @@ export function resolveDelegatedToolScope(input: {
   }
   return input.hierarchyLevel >= 3 ? [...input.readonlyToolNames] : [];
 }
+
+/** 只保留白名单内的工具描述符；未列出的工具不会暴露给 Worker。 */
+export function filterToolDescriptorsByAllowedNames<T extends { readonly name: string }>(
+  descriptors: ReadonlyArray<T>,
+  allowedToolNames: ReadonlyArray<string> | null,
+): ReadonlyArray<T> {
+  if (allowedToolNames === null) return descriptors;
+  const allowed = new Set(allowedToolNames);
+  return descriptors.filter((descriptor) => allowed.has(descriptor.name));
+}
