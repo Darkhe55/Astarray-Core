@@ -51,11 +51,13 @@ import {
 } from "../execution/execution-contract.js";
 
 import type { ArtifactManifestStore } from "../orchestration/artifact-manifest-store.js";
+import type { EnvironmentProposalStore } from "../orchestration/environment-proposal-store.js";
 
 export interface BuiltinToolExecutionContext {
   workspaceBoundary: WorkspaceBoundary;
   /** A3（2026-12-03）：文档产物清单存储；未装配时登记工具明确失败。 */
   artifactManifestStore?: ArtifactManifestStore | null;
+  environmentProposalStore?: EnvironmentProposalStore | null;
   projectIdentifier?: string;
   missionIdentifier?: string;
   temporaryDirectoryPath: string;
@@ -412,6 +414,45 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
           ],
         },
       },
+    },
+  },
+  {
+    name: "proposeEnvironment",
+    summary: "由 Agent 提交环境安装提案；只登记，不安装、不推荐版本",
+    category: "restricted",
+    mutationKind: "none",
+    backupPolicy: "not-required",
+    authorizationPolicy: "standard",
+    supportedTaskTypes: ["data", "doc", "code"],
+    isIdempotent: false,
+    inputSchema: {
+      type: "object",
+      properties: {
+        capability: { type: "string" },
+        disclaimer: { type: "string" },
+        recommendedOptionId: { type: "string" },
+        options: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              optionId: { type: "string" },
+              summary: { type: "string" },
+              whyNow: { type: "string" },
+              packageManager: { type: "string" },
+              commands: { type: "array", items: { type: "string" } },
+              requestedVersion: { type: "string" },
+              sourceUrls: { type: "array", items: { type: "string" } },
+              license: { type: "string" },
+              downloadBytes: { type: "number" },
+              risks: { type: "array", items: { type: "string" } },
+              rollback: { type: "string" },
+            },
+            required: ["optionId", "summary", "commands", "sourceUrls"],
+          },
+        },
+      },
+      required: ["capability", "disclaimer", "options"],
     },
   },
   {
@@ -1002,6 +1043,9 @@ export async function executeBuiltinTool(
     case "registerArtifactManifest": {
       return await executeRegisterArtifactManifest(args, executionContext);
     }
+    case "proposeEnvironment": {
+      return await executeProposeEnvironment(args, executionContext);
+    }
     case "processExecution": {
       return await executeProcessExecution(args, executionContext);
     }
@@ -1072,6 +1116,43 @@ async function executeRegisterArtifactManifest(
     sourceMissionIdentifier: executionContext.missionIdentifier ?? null,
   });
   return { outputText: JSON.stringify(manifest), isSideEffectFree: false };
+}
+
+async function executeProposeEnvironment(
+  args: Record<string, unknown>,
+  executionContext: BuiltinToolExecutionContext,
+): Promise<{ outputText: string; isSideEffectFree: boolean }> {
+  const store = executionContext.environmentProposalStore ?? null;
+  if (store === null) {
+    throw new Error("proposeEnvironment 不可用：环境提案存储未装配");
+  }
+  const capability = args["capability"];
+  const disclaimer = args["disclaimer"];
+  const options = args["options"];
+  if (typeof capability !== "string" || capability.trim() === "") {
+    throw new Error("proposeEnvironment 参数 capability 缺失或非法");
+  }
+  if (typeof disclaimer !== "string" || disclaimer.trim() === "") {
+    throw new Error("proposeEnvironment 参数 disclaimer 缺失");
+  }
+  if (!Array.isArray(options)) {
+    throw new Error("proposeEnvironment 参数 options 非法");
+  }
+  const proposal = {
+    proposalIdentifier: "proposal-" + Math.random().toString(36).slice(2, 10),
+    capability: capability.trim(),
+    options: options as never,
+    recommendedOptionId:
+      typeof args["recommendedOptionId"] === "string" ? args["recommendedOptionId"] : null,
+    isAppRecommendation: false as const,
+    disclaimer: disclaimer.trim(),
+    createdAtIso: new Date().toISOString(),
+  };
+  const record = await store.propose({
+    proposal,
+    projectIdentifier: executionContext.projectIdentifier ?? "workspace",
+  });
+  return { outputText: JSON.stringify(record), isSideEffectFree: false };
 }
 
 async function executeProcessExecution(

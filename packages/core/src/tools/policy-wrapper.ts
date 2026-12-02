@@ -18,6 +18,7 @@ import type { ToolRegistry } from "./registry.js";
 import type { WorkspaceBoundary } from "./workspace-boundary.js";
 import type { BackupDeletionAuthorizationController, BackupVault } from "./backup-vault.js";
 import type { ArtifactManifestStore } from "../orchestration/artifact-manifest-store.js";
+import type { EnvironmentProposalStore } from "../orchestration/environment-proposal-store.js";
 import type { ProtectedStoragePolicy } from "./protected-storage-policy.js";
 import type { SensitiveContentAccessPolicy } from "./sensitive-content-access-policy.js";
 import type { ReadSuppressionLedger } from "./read-suppression-ledger.js";
@@ -127,6 +128,7 @@ export interface PolicyWrapperOptions {
   processExecutionOwnership?: ProcessExecutionOwnership | null;
   /** A3：文档清单登记工具需要的存储与归属。 */
   artifactManifestStore?: ArtifactManifestStore | null;
+  environmentProposalStore?: EnvironmentProposalStore | null;
   projectIdentifier?: string;
   missionIdentifier?: string;
   /** GUI-03-06：工具成功产生结构化产物时的接收器（身份由装配层捕获）。 */
@@ -508,6 +510,7 @@ export class PolicyWrapper implements ToolPort {
           processExecutionOwnership:
             this.options.processExecutionOwnership ?? null,
           artifactManifestStore: this.options.artifactManifestStore ?? null,
+          environmentProposalStore: this.options.environmentProposalStore ?? null,
           ...(this.options.projectIdentifier === undefined
             ? {}
             : { projectIdentifier: this.options.projectIdentifier }),

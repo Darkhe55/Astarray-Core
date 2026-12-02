@@ -5,6 +5,7 @@
 import { AssemblySectionChurnTracker } from "../orchestration/context-assembly-churn-tracker.js";
 import { buildProjectOverview } from "../orchestration/project-overview.js";
 import { ArtifactManifestStore, evaluateDocumentArtifactManifestGuard } from "../orchestration/artifact-manifest-store.js";
+import { EnvironmentProposalStore } from "../orchestration/environment-proposal-store.js";
 import { HistorySegmentLabelStore } from "../orchestration/history-segment-label-store.js";
 import { InMemoryRecallIntentStore } from "../orchestration/in-memory-recall-intent-store.js";
 import { buildRecalledBlocksForNodes } from "../orchestration/context-recall-intent-blocks.js";
@@ -3856,6 +3857,7 @@ export async function createApplicationRuntime(
       taskSequenceStatusController: sequenceStatusController,
       collaborationInboxReadPort,
       artifactManifestStore: new ArtifactManifestStore({ stateDirectory }),
+      environmentProposalStore: new EnvironmentProposalStore({ stateDirectory }),
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),

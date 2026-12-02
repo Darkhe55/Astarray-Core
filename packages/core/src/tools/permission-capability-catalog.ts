@@ -119,6 +119,8 @@ const DEFAULT_TOOL_CAPABILITY_MAPPINGS: Record<string, string[]> = {
   listDirectory: ["project.read"],
   /** A3（2026-12-03）：登记文档清单只读取文件做 hash，不产生项目正文写入。 */
   registerArtifactManifest: ["project.read"],
+  /** C2：环境提案只登记，不安装；归入只读/提案登记。 */
+  proposeEnvironment: ["project.read"],
   writeFileTemporary: ["project.create"],
   // 仅新建（不覆盖）：Assist 下 project.create 默认 ask，需显式授权
   createProjectFile: ["project.create"],
