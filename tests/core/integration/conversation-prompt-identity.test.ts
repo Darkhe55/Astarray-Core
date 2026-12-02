@@ -14,6 +14,7 @@ import {
   createOpenAiCompatibleProviderRegistration,
 } from "../../../packages/core/src/runtime/openai-compatible-provider-registration.js";
 import { ProviderRuntimeRegistry } from "../../../packages/core/src/runtime/provider-runtime-registry.js";
+import { AgentCreationRegistry } from "../../../packages/core/src/orchestration/agent-parent-binding-store.js";
 
 let stateDirectory = "";
 let server: http.Server;
@@ -101,6 +102,77 @@ describe("对话模式提示词身份", () => {
         .map((message) => message.content ?? "")
         .join("\n");
       expect(systemText).toContain("项目内的 Agent");
+      expect(systemText).not.toContain("三级执行 Agent（Worker）");
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
+
+  it("按真实 Agent 身份注入显示名、层级与上级", async () => {
+    const address = server.address() as { port: number };
+    const endpoint = "http://127.0.0.1:" + address.port + "/v1";
+    const registry = new ProviderRuntimeRegistry({
+      protectedCredentialStore: {
+        doesReferenceExist: async () => true,
+        readCredential: async () => ({ baseUrl: endpoint, apiKey: "fake-key" }),
+      },
+    });
+    registry.register(createOpenAiCompatibleProviderRegistration());
+    const creationRegistry = new AgentCreationRegistry({ stateDirectory });
+    await creationRegistry.registerCreatedAgent({
+      agentInstanceId: "agent-longmao",
+      createdByAgentInstanceId: null,
+    });
+    const facade = await AstarrayApplicationFacade.create({
+      stateDirectory,
+      mode: "assist",
+      runtime: "provider",
+      isConversationMode: true,
+      useFeedbackProcess: false,
+      providerRuntimeRegistry: registry,
+      provider: {
+        providerId: OPENAI_COMPATIBLE_PROVIDER_ID,
+        modelIdentifier: "fake-model",
+        allowedModelIdentifiers: ["fake-model"],
+        requiredCapabilities: ["streaming"],
+        baseUrl: endpoint,
+        protectedCredentialReferenceId: "cred-1",
+        requestTimeoutMilliseconds: 5_000,
+      },
+    });
+    try {
+      facade.createSession({ sessionId: "session-identity", mode: "assist" });
+      await facade.submitTask({
+        sessionId: "session-identity",
+        taskIdentifier: "task-identity",
+        prompt: "你能干什么",
+        targetAgentInstanceIdentifier: "agent-longmao",
+        targetAgentDisplayName: "龙猫",
+        targetAgentHierarchyLevel: 1,
+        targetAgentParentIdentifier: null,
+      });
+      const deadline = Date.now() + 20_000;
+      let status = "accepted";
+      while (!["done", "failed", "blocked", "cancelled"].includes(status) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        status = (
+          await facade.queryTask({
+            sessionId: "session-identity",
+            taskIdentifier: "task-identity",
+          })
+        ).status;
+      }
+      expect(status).toBe("done");
+      const payload = JSON.parse(requests[0] ?? "{}") as {
+        messages?: Array<{ role?: string; content?: string }>;
+      };
+      const systemText = (payload.messages ?? [])
+        .filter((message) => message.role === "system")
+        .map((message) => message.content ?? "")
+        .join("\n");
+      expect(systemText).toContain("龙猫");
+      expect(systemText).toContain("主 Agent");
+      expect(systemText).toContain("层级 L1");
       expect(systemText).not.toContain("三级执行 Agent（Worker）");
     } finally {
       await facade.shutdown().catch(() => undefined);

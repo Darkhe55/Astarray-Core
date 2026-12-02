@@ -4116,6 +4116,16 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         },
         submitPromptToController: async (input) => {
           try {
+            const agentIdentityProfile =
+              input.targetAgentInstanceIdentifier === undefined
+                ? undefined
+                : {
+                    agentInstanceIdentifier: input.targetAgentInstanceIdentifier,
+                    displayName: input.targetAgentDisplayName ?? null,
+                    hierarchyLevel: input.targetAgentHierarchyLevel ?? 1,
+                    parentAgentInstanceIdentifier: input.targetAgentParentIdentifier ?? null,
+                    isUserCreated: (input.targetAgentParentIdentifier ?? null) === null,
+                  };
             return await this.runtime.controller.handleUserMessage(input.prompt, {
               sessionIdentifier: input.sessionId,
               ...(input.projectIdentifier === undefined
@@ -4133,6 +4143,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               ...(input.goalIdentifier === undefined
                 ? {}
                 : { goalIdentifier: input.goalIdentifier }),
+              ...(agentIdentityProfile === undefined ? {} : { agentIdentityProfile }),
             });
           } catch (error) {
             throw new PublicApplicationError(
@@ -5459,6 +5470,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      * 必须是核心登记里**存在且未回收**的 Agent；否则 fail-closed。
      */
     targetAgentInstanceIdentifier?: string;
+    /** 2026-12-02：GUI 已知的 Agent 显示名/层级/上级（仅用于对话提示词）。 */
+    targetAgentDisplayName?: string;
+    targetAgentHierarchyLevel?: number;
+    targetAgentParentIdentifier?: string | null;
     /**
      * R81（2026-10-31）：本次 mission **归属的目标**（创建时绑定）。
      *

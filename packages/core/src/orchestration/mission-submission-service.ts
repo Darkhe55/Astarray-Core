@@ -51,6 +51,10 @@ export interface MissionSubmissionInputData {
   projectIdentifier?: string;
   workspaceRootPath?: string;
   targetAgentInstanceIdentifier?: string;
+  /** 2026-12-02：GUI 已知的 Agent 身份（用于对话提示词；缺省由核心按 id 推导）。 */
+  targetAgentDisplayName?: string;
+  targetAgentHierarchyLevel?: number;
+  targetAgentParentIdentifier?: string | null;
   goalIdentifier?: string;
 }
 
@@ -79,6 +83,9 @@ export interface MissionSubmissionServicePorts {
     projectIdentifier?: string;
     workspaceRootPath?: string;
     targetAgentInstanceIdentifier?: string;
+    targetAgentDisplayName?: string;
+    targetAgentHierarchyLevel?: number;
+    targetAgentParentIdentifier?: string | null;
     goalIdentifier?: string;
   }): Promise<string>;
   registerTaskRecord(taskIdentifier: string, record: MissionTaskRecordData): void;
@@ -248,6 +255,15 @@ export class MissionSubmissionService {
       ...(input.targetAgentInstanceIdentifier === undefined
         ? {}
         : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
+      ...(input.targetAgentDisplayName === undefined
+        ? {}
+        : { targetAgentDisplayName: input.targetAgentDisplayName }),
+      ...(input.targetAgentHierarchyLevel === undefined
+        ? {}
+        : { targetAgentHierarchyLevel: input.targetAgentHierarchyLevel }),
+      ...(input.targetAgentParentIdentifier === undefined
+        ? {}
+        : { targetAgentParentIdentifier: input.targetAgentParentIdentifier }),
       ...(input.goalIdentifier === undefined ? {} : { goalIdentifier: input.goalIdentifier }),
     });
     ports.assertOpen();

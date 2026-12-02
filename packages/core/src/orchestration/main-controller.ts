@@ -5,6 +5,7 @@
  * 权限询问转达用户并记录会话授权。
  */
 import { createHash, randomUUID } from "node:crypto";
+import type { AgentIdentityProfile } from "./agent-identity-profile.js";
 import { bindExactMissionTaskMapping } from "./mission-task-sequence-map-store.js";
 import { decideIndependentReviewAppointment } from "./independent-review-appointment-decision.js";
 import { stampDeclaredSequenceSources } from "./task-sequence-source-stamping.js";
@@ -913,6 +914,8 @@ export class MainController {
   private readonly evidenceSnapshotRevisions = new Map<string, number>();
   /** 任务级目标 Agent（GUI 投递目标）：作为该 mission 工具调用主体。 */
   private readonly missionTargetAgentIdentifiers = new Map<string, string>();
+  /** 2026-12-02：本次 mission 的对话身份（提示词用）。 */
+  private readonly missionAgentIdentityProfiles = new Map<string, AgentIdentityProfile>();
 
   /** GUI-03-02：按 mission 解析所属项目（只读；未知返回 null）。 */
   getMissionProjectIdentifier(missionId: string): string | null {
@@ -1309,6 +1312,8 @@ export class MainController {
       readonly workspaceRootPath?: string;
       /** 可选：指定执行该任务的 Agent 实例。 */
       readonly targetAgentInstanceIdentifier?: string;
+      /** 2026-12-02：对话身份（显示名/层级/上级）。 */
+      readonly agentIdentityProfile?: AgentIdentityProfile;
       readonly sessionIdentifier?: string;
       /**
        * ALIGN-01-01：显式指定的**稳定会话**标识。
@@ -1638,6 +1643,9 @@ export class MainController {
         missionId,
         requestedTargetAgentInstanceIdentifier,
       );
+    }
+    if (options?.agentIdentityProfile !== undefined) {
+      this.missionAgentIdentityProfiles.set(missionId, options.agentIdentityProfile);
     }
     const preparedLease = await this.options.missionRuntimePreparer?.({
       missionId,
@@ -5428,6 +5436,9 @@ export class MainController {
           }),
       concurrency: this.options.concurrency,
       failureThreshold: this.options.failureThreshold,
+      ...(this.missionAgentIdentityProfiles.has(missionId)
+        ? { agentIdentityProfile: this.missionAgentIdentityProfiles.get(missionId) }
+        : {}),
       ...(this.options.lessonDeliveryPorts === undefined
         ? {}
         : {
@@ -5769,6 +5780,9 @@ export class MainController {
           }),
       concurrency: this.options.concurrency,
       failureThreshold: this.options.failureThreshold,
+      ...(this.missionAgentIdentityProfiles.has(missionId)
+        ? { agentIdentityProfile: this.missionAgentIdentityProfiles.get(missionId) }
+        : {}),
       ...(this.options.lessonDeliveryPorts === undefined
         ? {}
         : {

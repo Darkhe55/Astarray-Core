@@ -5,6 +5,7 @@
  * 直到 complete-mission 或取消。全程不阻塞主 Agent 输入循环。
  */
 import { createHash, randomUUID } from "node:crypto";
+import type { AgentIdentityProfile } from "./agent-identity-profile.js";
 import type { CoordinationContextDeliveryPort } from "./coordination-context-delivery.js";
 // G4（第 282 轮）：公开用法生产者 + 完整用法构造 + 注入器类型。
 import { buildToolPublicDocumentation } from "../tools/tool-public-documentation-registry.js";
@@ -333,6 +334,8 @@ export interface MissionOrchestratorOptions {
   }) => GoalGroupKind;
   /** 显式对话模式（GUI 聊天）：无工具/产物时不要求完成控制事件。 */
   isConversationMode?: boolean;
+  /** 2026-12-02：本次 mission 的对话身份（仅对话模式注入提示词）。 */
+  agentIdentityProfile?: AgentIdentityProfile;
   /**
    * 产物对账的工作区根（2026-10-02）：必须与工具实际写入的工作区一致，
    * 缺省由装配方传入（通常 `options.workspaceRootPath ?? process.cwd()`）。
@@ -1368,6 +1371,9 @@ export class MissionOrchestrator {
         this.options.workerFactories.toolDescriptorFactory?.(task) ?? [],
       requireCompletionEvent: this.options.requireCompletionControlEvent ?? false,
       ...(this.options.isConversationMode === true ? { isConversationMode: true } : {}),
+      ...(this.options.agentIdentityProfile === undefined
+        ? {}
+        : { agentIdentityProfile: this.options.agentIdentityProfile }),
       onCompletionGateFailure: (failureReason: string) => {
         try {
           this.options.onMissionGateBlocked?.(failureReason);
