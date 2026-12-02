@@ -12,10 +12,10 @@
 | 主 Agent 把任务拆成多个可并行任务组 | `planTaskDecomposition` 产出节点，但默认单节点；主 Agent 提案自动提交默认关闭 | ❌ 未满足 | `main-controller.ts` 规划路径；`isMainAgentProposalAutoSubmitEnabled` 缺省 false |
 | 主 Agent 不自己执行，只了解工具能力边界 | GUI 提交后直接启动 Worker，Worker 获得完整 `availableToolDescriptors` 并执行 | ❌ 未满足 | `submitTask` → `handleUserMessage` → `launchAssistMission` → `WorkerAgent`；目标 Agent 只作为身份/模型绑定 |
 | 主 Agent 只读工具投影 | 存在 `MainAgentReadonlyToolProjection`，但只装配到控制器，GUI 主回合没有使用 | ⚠️ 机制存在、路径未接 | `application-runtime.ts` 构造投影；`main-controller.ts` 只有 `getMainAgentToolProjection()` getter |
-| 次级 Agent 接收任务、再拆分并创建三级 Agent | “责任次级”是确定性生成的身份标签；三级 Agent 由调度器自动创建，不是次级模型决定 | ❌ 未满足 | `ensureResponsibleSecondaryAgentInstance`、`registerTertiaryAgentInstance` |
+| 次级 Agent 接收任务、再拆分并创建三级 Agent | 主/次级已获得 `agent.delegate` / `agent.spawn` / `agent.manage`；次级可把子任务连同 `allowedToolNames` 交给下级 | ⚠️ 部分：工具通道已存在，尚未强制次级先产出结构化分解 | `mission-orchestrator.ts` 委托工具、`main-controller.ts` 委托端口 |
 | 次级 Agent 默认不亲自工作 | 没有次级 Agent 模型回合；直接是三级 Worker 执行 | ❌ 未满足 | `MissionOrchestrator` 启动 `WorkerAgent`；`secondaryAgentInstanceId` 只作归属 |
-| 次级 Agent 按权限表拥有整套工具与说明 | 权限能力目录存在，但工具派发由任务 `toolNames` 决定，未按次级权限表注入 | ⚠️ 部分 | `permission-capability-catalog.ts`；`buildWorkerAgent` 的 descriptor 来自任务 |
-| 次级 Agent 给三级 Agent 精确工具授权 | 有工具门禁/权限策略，但没有“次级模型按任务授予三级工具集”的控制面 | ⚠️ 部分 | `workWindowGate`、任务工具子集；无 `agent.spawn/delegate` 工具 |
+| 次级 Agent 按权限表拥有整套工具与说明 | 3 级 Agent 按 `allowedToolNames` 白名单收窄；主/次级仅只读 + 委托 | ⚠️ 部分：白名单已生效，权限目录尚未自动生成白名单 | `AgentIdentityProfile.allowedToolNames` |
+| 次级 Agent 给三级 Agent 精确工具授权 | 委托参数可带 `allowedToolNames`，编排器只暴露白名单工具 | ✅ 核心通道已实现 | `agent.delegate` schema + `mission-orchestrator` 过滤 |
 | `agent.spawn` / `agent.delegate` / `agent.manage` | 只在权限能力目录中声明，没有对应运行时工具 | ❌ 未满足 | `permission-capability-catalog.ts` 仅能力条目 |
 | 各层提示词按身份/层级/职责注入 | 2026-12-02 已把显示名/层级/上级注入对话 Worker；但没有主/次级职责提示词，也没有工具边界差异 | ⚠️ 部分 | `AgentIdentityProfile` + `worker-agent.ts` |
 | 设置中按层级配置默认模型表 | 2026-12-02 已新增：设置页“各级默认模型”、创建 Agent 优先预设、跳出预设需显式授权并审计 | ✅ 本轮实现 | `agent-level-model-defaults.ts`、`/settings/agent-level-model-defaults`、创建 Agent 路由 |
