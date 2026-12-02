@@ -319,7 +319,11 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
            *
            * 第二版：**只有非空 id 才采纳**（空串视为"没给"）。真 id 依旧优先。
            */
-          if (toolCallDelta.id !== undefined && toolCallDelta.id !== "") {
+          /**
+           * 2026-12-02 补充：Provider 可能显式发 `"id": null`（LongCat 实测）。
+           * 只接受**非空字符串**；null/空串一律忽略，保留合成标识。
+           */
+          if (typeof toolCallDelta.id === "string" && toolCallDelta.id !== "") {
             currentToolCall.id = toolCallDelta.id;
           }
           if (toolCallDelta.function?.name !== undefined) {

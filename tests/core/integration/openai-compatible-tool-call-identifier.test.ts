@@ -202,4 +202,31 @@ describe("OpenAI 兼容运行时：tool_call 标识", () => {
     expect(toolCallEvent).toBeDefined();
     expect((toolCallEvent as { callId: string }).callId.length).toBeGreaterThan(0);
   });
+
+  it("④ Provider 显式给出 null id（LongCat 实测）时也必须合成非空标识", async () => {
+    const sseText =
+      openAiChunk({
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: null,
+                  function: { name: "createProjectFile", arguments: '{"filePath":"b.md"}' },
+                },
+              ],
+            },
+            finish_reason: null,
+          },
+        ],
+      }) +
+      openAiChunk({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }) +
+      "data: [DONE]\n\n";
+
+    const events = await drainEvents(buildFetch(sseText));
+    const toolCallEvent = events.find((event) => event.kind === "toolCallRequested");
+    expect(toolCallEvent).toBeDefined();
+    expect((toolCallEvent as { callId: string }).callId.length).toBeGreaterThan(0);
+  });
 });
