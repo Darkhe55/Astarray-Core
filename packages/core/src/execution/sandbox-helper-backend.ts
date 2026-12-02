@@ -84,6 +84,8 @@ export class SandboxHelperBackend implements SandboxExecutionBackend {
   private readonly executions = new Map<string, ExecutionEntry>();
   private cachedCapability: SandboxCapabilityProfile | null = null;
   private cachedCapabilityAtMilliseconds = 0;
+  private readonly initializedProfiles = new Set<string>();
+  private readonly profileInitializations = new Map<string, Promise<void>>();
   private executionSequence = 0;
 
   constructor(options: SandboxHelperBackendOptions) {
@@ -246,6 +248,9 @@ export class SandboxHelperBackend implements SandboxExecutionBackend {
       Math.floor(input.resourceLimits.maximumMemoryBytes / (1024 * 1024)),
     );
     const isWeakCapability = capability.backendIdentifier === "sandbox-helper-weak";
+    if (!isWeakCapability) {
+      await this.ensureAppContainerProfile(profileName);
+    }
     const helperProcess = this.startHelper([
       "run",
       "--profile",
@@ -334,6 +339,41 @@ export class SandboxHelperBackend implements SandboxExecutionBackend {
     return entry;
   }
 
+  /**
+   * 2026-12-03（B4）：首次使用某项目的 AppContainer profile 时自动创建。
+   * 只调用 helper 的显式 init 子命令；失败不抛出，让真实 run 给出失败原因。
+   */
+  private async ensureAppContainerProfile(profileName: string): Promise<void> {
+    if (this.initializedProfiles.has(profileName)) return;
+    const pending = this.profileInitializations.get(profileName);
+    if (pending !== undefined) {
+      await pending;
+      return;
+    }
+    const initialization = (async () => {
+      try {
+        const helperProcess = this.startHelper([
+          "init-sandbox",
+          "--profile",
+          profileName,
+          "--confirm-create-profile",
+        ]);
+        let output = "";
+        for await (const chunk of helperProcess.standardOutput) output += chunk;
+        for await (const chunk of helperProcess.standardError) output += chunk;
+        const exitCode = await helperProcess.exited;
+        if (exitCode === 0 && output.includes("profile-created")) {
+          this.initializedProfiles.add(profileName);
+        }
+      } catch {
+        // 初始化失败：保留原失败路径，run 会报 CreateProcess/权限错误。
+      } finally {
+        this.profileInitializations.delete(profileName);
+      }
+    })();
+    this.profileInitializations.set(profileName, initialization);
+    await initialization;
+  }
   private startHelper(argumentsToPass: readonly string[]): SandboxHelperProcess {
     const command = this.options.helperExecutablePath;
     const fullArguments = [...(this.options.helperArguments ?? []), ...argumentsToPass];

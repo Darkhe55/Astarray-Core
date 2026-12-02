@@ -23,7 +23,7 @@ afterEach(async () => {
 });
 
 describe.skipIf(process.platform !== "win32")("强档 AppContainer 执行", () => {
-  it("① project-test 的 AppContainer profile 可真实运行命令", async () => {
+  it("① 新项目首次强档执行会自动创建 profile", async () => {
     const workspace = await mkdtemp(path.join(os.tmpdir(), "astarray-strong-"));
     directories.push(workspace);
     const installDirectory = path.join(process.env["LOCALAPPDATA"] ?? "", "Programs", "Astarray");
@@ -43,7 +43,7 @@ describe.skipIf(process.platform !== "win32")("强档 AppContainer 执行", () =
       isNetworkAllowed: false,
     });
     const controller = new ProcessExecutionController({ environmentRegistry: registry, store: new InMemoryProcessExecutionStore(), sandboxBackend: backend });
-    const ownership: ProcessExecutionOwnership = { projectIdentifier: "project-test", agentInstanceIdentifier: "agent-strong", missionIdentifier: "m", taskIdentifier: "t", attemptNumber: 1, authorizationRevision: 1 };
+    const ownership: ProcessExecutionOwnership = { projectIdentifier: "project-auto-20261203", agentInstanceIdentifier: "agent-strong", missionIdentifier: "m", taskIdentifier: "t", attemptNumber: 1, authorizationRevision: 1 };
     const started = await controller.start({
       ownership,
       request: {
