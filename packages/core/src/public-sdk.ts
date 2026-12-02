@@ -13,6 +13,9 @@ import type { AgentRole } from "./core/types.js";
 import { CollaborationInboxStore } from "./orchestration/collaboration-inbox-store.js";
 import { ArtifactManifestStore } from "./orchestration/artifact-manifest-store.js";
 import { formatConversationContext } from "./orchestration/conversation-context.js";
+import { EnvironmentProposalStore } from "./orchestration/environment-proposal-store.js";
+import { executeApprovedInstallationPlan, type InstallExecutionRecord } from "./orchestration/environment-installation-executor.js";
+import { ProcessExecutionInstallRunner } from "./orchestration/process-execution-install-runner.js";
 import { TaskStore } from "./infra/task-store.js";
 import { DecisionSubmissionStore } from "./orchestration/decision-submission.js";
 import { DecisionWritebackStore } from "./orchestration/decision-writeback.js";
@@ -5636,6 +5639,68 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       summary: message.summary,
       receivedAtIso: message.receivedAtIso,
     }));
+  }
+  /**
+   * C4（2026-12-03）：执行已批准的安装计划。
+   * 只允许 approved 且未过期的计划；命令仍走受控执行控制器。
+   */
+  async executeApprovedEnvironmentInstallation(input: {
+    readonly sessionId: string;
+    readonly projectIdentifier: string;
+    readonly projectRootPath: string;
+    readonly proposalIdentifier: string;
+  }): Promise<InstallExecutionRecord> {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
+    }
+    const store = new EnvironmentProposalStore({ stateDirectory: this.stateDirectory });
+    const record = await store.get(input.proposalIdentifier, input.projectIdentifier);
+    if (record === null) {
+      throw new PublicApplicationError("environment-proposal-missing", "环境提案不存在");
+    }
+    const environmentIdentifier =
+      "install-" + input.proposalIdentifier.replace(/[^A-Za-z0-9._-]/g, "_");
+    const executablePath =
+      process.platform === "win32"
+        ? path.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "cmd.exe")
+        : "/bin/sh";
+    if (!this.runtime.executionEnvironmentRegistry.has(environmentIdentifier)) {
+      this.runtime.executionEnvironmentRegistry.register({
+        environmentIdentifier,
+        toolchainVersion: "agent-install-plan",
+        executableIdentifiers: { installer: executablePath },
+        allowedInputProjectRelativePrefixes: ["."],
+        allowedOutputProjectRelativePrefixes: ["."],
+        resourcePolicy: {
+          maximumCpuMilliseconds: 600_000,
+          maximumMemoryBytes: 512 * 1024 * 1024,
+          maximumProcessCount: 8,
+          maximumDiskBytes: 512 * 1024 * 1024,
+        },
+        isNetworkAllowed: false,
+      });
+    }
+    const runner = new ProcessExecutionInstallRunner({
+      controller: this.runtime.processExecutionController,
+      ownership: {
+        projectIdentifier: input.projectIdentifier,
+        agentInstanceIdentifier: "environment-installer",
+        missionIdentifier: null,
+        taskIdentifier: null,
+        attemptNumber: 1,
+        authorizationRevision: 1,
+      },
+      environmentIdentifier,
+      executableIdentifier: "installer",
+    });
+    return await executeApprovedInstallationPlan({
+      record,
+      projectRootPath: input.projectRootPath,
+      runner,
+      stateDirectory: this.stateDirectory,
+    });
   }
   async getAgentProfile(agentInstanceIdentifier: string): Promise<{
     readonly displayName: string;
