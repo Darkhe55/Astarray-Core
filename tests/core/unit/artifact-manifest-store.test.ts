@@ -101,4 +101,31 @@ describe("ArtifactManifestStore", () => {
     await store.register(input);
     await expect(store.register(input)).rejects.toThrow(/已存在/);
   });
+
+  it("④ 用户预览可读正文；文件被修改后拒绝", async () => {
+    const { root, state } = await createFixture();
+    const store = new ArtifactManifestStore({ stateDirectory: state });
+    const manifest = await store.register({
+      projectIdentifier: "project-a",
+      projectRootPath: root,
+      artifactPath: "reports/review.md",
+      title: "评审",
+      summary: "摘要",
+      keyPoints: ["点"],
+    });
+    const preview = await store.readContent({
+      projectIdentifier: "project-a",
+      projectRootPath: root,
+      artifactIdentifier: manifest.artifactIdentifier,
+    });
+    expect(preview.content).toContain("BODY_SHOULD_NOT_APPEAR");
+    await writeFile(path.join(root, "reports", "review.md"), "CHANGED", "utf8");
+    await expect(
+      store.readContent({
+        projectIdentifier: "project-a",
+        projectRootPath: root,
+        artifactIdentifier: manifest.artifactIdentifier,
+      }),
+    ).rejects.toThrow(/hash/);
+  });
 });

@@ -144,6 +144,48 @@ export class ArtifactManifestStore {
     );
   }
 
+  /**
+   * 2026-12-03（A6）：仅由用户触发的文档预览读取。
+   * 不进入模型上下文；读取时复核路径与 hash，文件被修改即拒绝。
+   */
+  async readContent(input: {
+    readonly projectIdentifier: string;
+    readonly projectRootPath: string;
+    readonly artifactIdentifier: string;
+    readonly maxBytes?: number;
+  }): Promise<{
+    readonly manifest: ArtifactManifest;
+    readonly content: string;
+    readonly isTruncated: boolean;
+  }> {
+    const manifest = await this.get(input.projectIdentifier, input.artifactIdentifier);
+    if (manifest === null) fail("文档产物不存在：" + input.artifactIdentifier);
+    if (!manifest.mimeType.startsWith("text/") && manifest.mimeType !== "application/json") {
+      fail("暂不支持该类型的文本预览：" + manifest.mimeType);
+    }
+    const rootRealPath = await fs.realpath(input.projectRootPath).catch(() => null);
+    if (rootRealPath === null) fail("项目根目录不存在。");
+    const fileRealPath = await fs.realpath(
+      path.resolve(input.projectRootPath, manifest.artifactPath),
+    ).catch(() => null);
+    if (fileRealPath === null) fail("文档文件已不存在：" + manifest.artifactPath);
+    if (!isInsideRoot(rootRealPath, fileRealPath)) {
+      fail("文档文件越出项目根目录：" + manifest.artifactPath);
+    }
+    const stats = await fs.stat(fileRealPath);
+    const currentHash = await hashFile(fileRealPath);
+    if (currentHash !== manifest.contentHash) {
+      fail("文档文件已变更，hash 与 manifest 不一致。");
+    }
+    const maxBytes = Math.max(1, Math.min(input.maxBytes ?? 64 * 1024, 256 * 1024));
+    const content = await fs.readFile(fileRealPath);
+    const isTruncated = content.byteLength > maxBytes;
+    return {
+      manifest,
+      content: content.subarray(0, maxBytes).toString("utf8"),
+      isTruncated,
+    };
+  }
   async register(input: {
     readonly projectIdentifier: string;
     readonly projectRootPath: string;
