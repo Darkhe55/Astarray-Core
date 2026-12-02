@@ -207,13 +207,13 @@ Agent 负责：调研当前生态、选择方案、说明版本/风险、生成�
 - 探测失败时任务不能声称成功；
 - 探测通过也只代表“该命令可用”，不代表质量/兼容性保证。\n- 已实现 `CapabilityProbeStore` 与 facade `probeInstalledEnvironment`：执行 Agent 提供的探测命令，记录退出码/输出，`appVersionAssessment=not-performed`；单测 1/1；\n- GUI 已增加探测命令/包声明输入与“执行探测”，显示退出码并提示软件未做版本评价。
 
-### C6 动态使用与适配
+### C6 动态使用与适配——核心编排已实现 2026-12-03
 
 - 安装后的工具通过通用 `processExecution` 使用；
 - 领域专用封装由 Agent 在项目内生成脚本/配置，不进入 Core；
 - Core 不新增“ffmpeg 工具”“Photoshop 工具”等硬编码工具；
 - 任务结束后可清理环境；
-- 项目可锁定本次使用的命令/版本，便于复现。
+- 项目可锁定本次使用的命令/版本，便于复现。\n- 已实现 `InstalledEnvironmentCommandRunner`：只允许已批准安装目录内运行 Agent 命令，记录退出码/输出/审计；单测 2/2；\n- 尚未作为 Worker/主 Agent 工具暴露。
 
 ### C7 安全、完整性与责任边界
 
