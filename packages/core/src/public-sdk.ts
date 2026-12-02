@@ -15,6 +15,8 @@ import { ArtifactManifestStore } from "./orchestration/artifact-manifest-store.j
 import { formatConversationContext } from "./orchestration/conversation-context.js";
 import { EnvironmentProposalStore } from "./orchestration/environment-proposal-store.js";
 import { executeApprovedInstallationPlan, type InstallExecutionRecord } from "./orchestration/environment-installation-executor.js";
+import { CapabilityProbeStore } from "./orchestration/capability-probe-store.js";
+import type { CapabilityProbeRecord } from "./orchestration/agent-environment-contract.js";
 import { ProcessExecutionInstallRunner } from "./orchestration/process-execution-install-runner.js";
 import { TaskStore } from "./infra/task-store.js";
 import { DecisionSubmissionStore } from "./orchestration/decision-submission.js";
@@ -5700,6 +5702,76 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       projectRootPath: input.projectRootPath,
       runner,
       stateDirectory: this.stateDirectory,
+    });
+  }
+  /** C5（2026-12-03）：执行 Agent 提供的探测命令并记录；不做版本评价。 */
+  async probeInstalledEnvironment(input: {
+    readonly sessionId: string;
+    readonly projectIdentifier: string;
+    readonly projectRootPath: string;
+    readonly proposalIdentifier: string;
+    readonly capability: string;
+    readonly agentDeclaredPackage: string;
+    readonly probeCommand: string;
+  }): Promise<CapabilityProbeRecord> {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
+    }
+    const store = new EnvironmentProposalStore({ stateDirectory: this.stateDirectory });
+    const record = await store.get(input.proposalIdentifier, input.projectIdentifier);
+    if (record === null || record.installationPlan === null) {
+      throw new PublicApplicationError("environment-plan-missing", "安装计划不存在");
+    }
+    const environmentIdentifier =
+      "probe-" + input.proposalIdentifier.replace(/[^A-Za-z0-9._-]/g, "_");
+    const executablePath =
+      process.platform === "win32"
+        ? path.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "cmd.exe")
+        : "/bin/sh";
+    if (!this.runtime.executionEnvironmentRegistry.has(environmentIdentifier)) {
+      this.runtime.executionEnvironmentRegistry.register({
+        environmentIdentifier,
+        toolchainVersion: "agent-probe",
+        executableIdentifiers: { probe: executablePath },
+        allowedInputProjectRelativePrefixes: ["."],
+        allowedOutputProjectRelativePrefixes: ["."],
+        resourcePolicy: {
+          maximumCpuMilliseconds: 120_000,
+          maximumMemoryBytes: 256 * 1024 * 1024,
+          maximumProcessCount: 4,
+          maximumDiskBytes: 64 * 1024 * 1024,
+        },
+        isNetworkAllowed: false,
+      });
+    }
+    const runner = new ProcessExecutionInstallRunner({
+      controller: this.runtime.processExecutionController,
+      ownership: {
+        projectIdentifier: input.projectIdentifier,
+        agentInstanceIdentifier: "environment-prober",
+        missionIdentifier: null,
+        taskIdentifier: null,
+        attemptNumber: 1,
+        authorizationRevision: 1,
+      },
+      environmentIdentifier,
+      executableIdentifier: "probe",
+    });
+    const result = await runner.run({
+      command: input.probeCommand,
+      workingDirectory: record.installationPlan.installRoot,
+      timeoutMilliseconds: 120_000,
+    });
+    return await new CapabilityProbeStore({ stateDirectory: this.stateDirectory }).record({
+      proposalIdentifier: input.proposalIdentifier,
+      capability: input.capability,
+      agentDeclaredPackage: input.agentDeclaredPackage,
+      probeCommand: input.probeCommand,
+      probeExitCode: result.exitCode,
+      probeOutputSummary: (result.stdout + "\n" + result.stderr).trim(),
+      installedAtIso: new Date().toISOString(),
     });
   }
   async getAgentProfile(agentInstanceIdentifier: string): Promise<{
