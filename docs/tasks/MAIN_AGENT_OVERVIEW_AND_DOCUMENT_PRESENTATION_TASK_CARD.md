@@ -138,7 +138,7 @@ presentArtifact
 - 主 Agent 只读 manifest；
 - 单测：越界路径拒绝、摘要超长拒绝、hash 不一致拒绝、重复 artifactId 拒绝。\n- 已实现 `artifact-manifest-store.ts`：真实文件 hash/大小校验、项目根边界、摘要长度、关键点、章节 anchor、重复 ID；\n- 单测 3/3；manifest 不含文件正文。
 
-### A3 下级文档产出协议——工具已实现 2026-12-03
+### A3 下级文档产出协议——已完成 2026-12-03
 
 - 三级 Agent 的文档任务必须输出：
   - 文档文件；
@@ -146,7 +146,7 @@ presentArtifact
   - 一段“给主 Agent 的摘要”，不超过预算；
 - 不允许把全文塞进 `model-note`；
 - 如果模型只返回全文而没有 manifest，核心必须拒绝并提示重做；
-- 已实现 Worker 工具 `registerArtifactManifest`：真实文件 hash/大小校验后登记；返回 manifest，不返回正文；\n- 工具单测 2/2；未登记时拒绝“已完成”的强制协议留待 A5。\n- 集成测试：子任务生成 markdown + manifest，主上下文只出现摘要。
+- 已实现 Worker 工具 `registerArtifactManifest`：真实文件 hash/大小校验后登记；返回 manifest，不返回正文；\n- 工具单测 2/2；\n- 完成门禁 `evaluateDocumentArtifactManifestGuard`：文档产物必须有同 mission manifest，否则 block；单测覆盖通过/缺失/非文档。\n- 集成测试：子任务生成 markdown + manifest，主上下文只出现摘要。
 
 ### A4 主 Agent 总览/呈现工具——工具已实现 2026-12-03
 
@@ -176,7 +176,7 @@ presentArtifact
   - 主 Agent 上下文只包含摘要；
   - 主 Agent 仍能调用 `presentArtifact`。\n- 已实现 `conversation-context.ts`：子任务有 manifest 只注入摘要/关键点/章节/artifactId；无 manifest 只注入 400 字符短摘要；主轮次保留；总量 7000 字符硬上限；\n- 单测 3/3。
 
-### A6 GUI 文档卡片与按需展开
+### A6 GUI 文档卡片与按需展开——已实现 2026-12-03
 
 - 收到 `presentArtifact` 事件后，聊天中显示：
   - 标题；
@@ -186,7 +186,7 @@ presentArtifact
   - “打开文档”按钮；
 - 展开章节时按需加载文件内容，不进入模型上下文；
 - 文档不存在/被修改时显式报错；
-- GUI 测试：卡片渲染、章节展开、hash 不匹配提示。
+- GUI 测试：卡片渲染、章节展开、hash 不匹配提示。\n- 已实现会话中的 artifact 卡片、按需 `/projects/artifact-preview`、hash 复核；源测试 1/1；\n- 安装版真实点击展开验收待补。
 
 ### A7 端到端验收
 

@@ -297,3 +297,47 @@ export class ArtifactManifestStore {
     return manifest;
   }
 }
+const DOCUMENT_ARTIFACT_EXTENSIONS = new Set([
+  ".md",
+  ".markdown",
+  ".txt",
+  ".rst",
+  ".html",
+  ".htm",
+  ".pdf",
+  ".docx",
+  ".pptx",
+  ".xlsx",
+]);
+
+export function isDocumentArtifactPath(artifactPath: string): boolean {
+  return DOCUMENT_ARTIFACT_EXTENSIONS.has(path.extname(artifactPath).toLowerCase());
+}
+
+/**
+ * A3 完成门禁：文档类产物必须有同一 mission 的 manifest。
+ * 非文档产物（脚本/图片等）不触发本门禁。
+ */
+export async function evaluateDocumentArtifactManifestGuard(input: {
+  readonly store: ArtifactManifestStore;
+  readonly projectIdentifier: string;
+  readonly sourceMissionIdentifier: string;
+  readonly artifactPaths: ReadonlyArray<string>;
+}): Promise<{ readonly isAllowed: boolean; readonly reason: string | null }> {
+  const documentPaths = input.artifactPaths
+    .map((artifactPath) => artifactPath.split(path.sep).join("/"))
+    .filter((artifactPath) => isDocumentArtifactPath(artifactPath));
+  if (documentPaths.length === 0) return { isAllowed: true, reason: null };
+  const manifests = await input.store.list(input.projectIdentifier);
+  const coveredPaths = new Set(
+    manifests
+      .filter((manifest) => manifest.sourceMissionIdentifier === input.sourceMissionIdentifier)
+      .map((manifest) => manifest.artifactPath),
+  );
+  const missing = documentPaths.filter((artifactPath) => !coveredPaths.has(artifactPath));
+  if (missing.length === 0) return { isAllowed: true, reason: null };
+  return {
+    isAllowed: false,
+    reason: "文档任务缺少 manifest：" + missing.join(", "),
+  };
+}

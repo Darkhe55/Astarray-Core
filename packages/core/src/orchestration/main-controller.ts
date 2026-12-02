@@ -266,6 +266,12 @@ export interface MainControllerOptions {
   resolveToolDescriptors?: (task: TaskDependencyNode) => ToolDescriptor[];
   /** T07D-R2-03：Provider 运行时强制要求本地完成控制事件。 */
   requireCompletionControlEvent?: boolean;
+  /** A3（2026-12-03）：文档产物 manifest 完成门禁。 */
+  documentManifestGuard?: (input: {
+    readonly missionIdentifier: string;
+    readonly taskIdentifier: string;
+    readonly artifactPaths: ReadonlyArray<string>;
+  }) => Promise<{ readonly isAllowed: boolean; readonly reason: string | null }>;
   /**
    * ALIGN-03-03（2026-10-28）：是否要求 **Worker 完成收据** 才判 `done`（缺省 false）。
    * 打开后：`success` 但收据缺失/矛盾 ⇒ 任务置 blocked 并升级，**不伪造 done**。
@@ -4416,6 +4422,9 @@ export class MainController {
           (await this.options.missionManager.getMissionStatus(identifier)).taskChain?.tasks ?? [],
         isCompletionReceiptRequired: this.options.isCompletionReceiptRequired === true,
         requireCompletionControlEvent: this.options.requireCompletionControlEvent === true,
+      ...(this.options.documentManifestGuard === undefined
+        ? {}
+        : { documentManifestGuard: this.options.documentManifestGuard }),
         ...(receiptReader === undefined ? {} : { readReceipt: receiptReader }),
         ...(verdictReader === undefined
           ? {}
@@ -5884,6 +5893,9 @@ export class MainController {
           }),
       gitIntegration: this.completeGitIntegrationOrchestrationOptions(missionId),
       requireCompletionControlEvent: this.options.requireCompletionControlEvent ?? false,
+      ...(this.options.documentManifestGuard === undefined
+        ? {}
+        : { documentManifestGuard: this.options.documentManifestGuard }),
       /** ALIGN-03-03：完成收据门禁（缺省关；开启后 success 无收据不判 done）。 */
       ...(this.options.isCompletionReceiptRequired === true
         ? { isCompletionReceiptRequired: true }
@@ -6202,6 +6214,9 @@ export class MainController {
       ...this.buildIndependentReviewOrchestrationOptions(),
       gitIntegration: this.completeGitIntegrationOrchestrationOptions(missionId),
       requireCompletionControlEvent: this.options.requireCompletionControlEvent ?? false,
+      ...(this.options.documentManifestGuard === undefined
+        ? {}
+        : { documentManifestGuard: this.options.documentManifestGuard }),
       /** ALIGN-03-03：完成收据门禁（缺省关；开启后 success 无收据不判 done）。 */
       ...(this.options.isCompletionReceiptRequired === true
         ? { isCompletionReceiptRequired: true }

@@ -4,7 +4,7 @@
  */
 import { AssemblySectionChurnTracker } from "../orchestration/context-assembly-churn-tracker.js";
 import { buildProjectOverview } from "../orchestration/project-overview.js";
-import { ArtifactManifestStore } from "../orchestration/artifact-manifest-store.js";
+import { ArtifactManifestStore, evaluateDocumentArtifactManifestGuard } from "../orchestration/artifact-manifest-store.js";
 import { HistorySegmentLabelStore } from "../orchestration/history-segment-label-store.js";
 import { InMemoryRecallIntentStore } from "../orchestration/in-memory-recall-intent-store.js";
 import { buildRecalledBlocksForNodes } from "../orchestration/context-recall-intent-blocks.js";
@@ -5401,6 +5401,15 @@ const controller = new MainController({
       return descriptors;
     },
     requireCompletionControlEvent: options.requireCompletionControlEvent ?? false,
+    documentManifestGuard: async (input) => {
+      const projectIdentifier = registeredProjectRoots[0]?.projectIdentifier ?? "workspace";
+      return await evaluateDocumentArtifactManifestGuard({
+        store: new ArtifactManifestStore({ stateDirectory }),
+        projectIdentifier,
+        sourceMissionIdentifier: input.missionIdentifier,
+        artifactPaths: input.artifactPaths,
+      });
+    },
     isConversationMode: options.isConversationMode === true,
     // 产物对账必须使用与工具写入一致的工作区根（2026-10-02）。
     artifactWorkspaceRootPath: registeredProjectRoots[0]?.rootPath ?? process.cwd(),

@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { ArtifactManifestStore } from "../../../packages/core/src/orchestration/artifact-manifest-store.js";
+import { ArtifactManifestStore, evaluateDocumentArtifactManifestGuard } from "../../../packages/core/src/orchestration/artifact-manifest-store.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -127,5 +127,41 @@ describe("ArtifactManifestStore", () => {
         artifactIdentifier: manifest.artifactIdentifier,
       }),
     ).rejects.toThrow(/hash/);
+  });
+
+  it("⑤ 文档产物必须有同 mission 的 manifest 才能完成", async () => {
+    const { root, state } = await createFixture();
+    const store = new ArtifactManifestStore({ stateDirectory: state });
+    const input = {
+      projectIdentifier: "project-a",
+      projectRootPath: root,
+      artifactPath: "reports/review.md",
+      title: "评审",
+      summary: "摘要",
+      keyPoints: ["点"],
+      sourceMissionIdentifier: "mission-a",
+    };
+    const missing = await evaluateDocumentArtifactManifestGuard({
+      store,
+      projectIdentifier: "project-a",
+      sourceMissionIdentifier: "mission-a",
+      artifactPaths: ["reports/review.md"],
+    });
+    expect(missing.isAllowed).toBe(false);
+    await store.register(input);
+    const covered = await evaluateDocumentArtifactManifestGuard({
+      store,
+      projectIdentifier: "project-a",
+      sourceMissionIdentifier: "mission-a",
+      artifactPaths: ["reports/review.md"],
+    });
+    expect(covered.isAllowed).toBe(true);
+    const script = await evaluateDocumentArtifactManifestGuard({
+      store,
+      projectIdentifier: "project-a",
+      sourceMissionIdentifier: "mission-a",
+      artifactPaths: ["scripts/run.js"],
+    });
+    expect(script.isAllowed).toBe(true);
   });
 });

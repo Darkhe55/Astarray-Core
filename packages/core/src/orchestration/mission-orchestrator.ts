@@ -256,6 +256,12 @@ export interface MissionOrchestratorOptions {
   workerFactories: OrchestratorWorkerFactories;
   /** T07D-R2-03：Provider 运行时是否强制要求本地完成控制事件。 */
   requireCompletionControlEvent?: boolean;
+  /** A3（2026-12-03）：文档产物必须有 manifest 才允许完成。 */
+  documentManifestGuard?: (input: {
+    readonly missionIdentifier: string;
+    readonly taskIdentifier: string;
+    readonly artifactPaths: ReadonlyArray<string>;
+  }) => Promise<{ readonly isAllowed: boolean; readonly reason: string | null }>;
   /** 完成门禁失败时由宿主如实迁移 mission 状态（不结束 mission，保留续跑/重试）。 */
   onMissionGateBlocked?: (failureReason: string) => void;
   /**
