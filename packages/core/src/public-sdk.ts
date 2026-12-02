@@ -8,6 +8,7 @@
 import type { ToolPublicDocumentationRegistryEntry } from "./tools/tool-public-documentation-registry.js";
 import { promises as fs } from "node:fs";
 import { AgentCreationRegistry } from "./orchestration/agent-parent-binding-store.js";
+import { AgentProfileRegistry } from "./orchestration/agent-profile-registry.js";
 import type { AgentRole } from "./core/types.js";
 import { CollaborationInboxStore } from "./orchestration/collaboration-inbox-store.js";
 import { TaskStore } from "./infra/task-store.js";
@@ -5449,7 +5450,56 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   async queryMissionRawStatus(missionIdentifier: string): Promise<string> {
     return await this.createMissionFacet().queryMissionRawStatus(missionIdentifier);
   }
-  /**
+    /** 2026-12-02（S4）：登记核心侧 Agent 层级档案（GUI 创建 Agent 时调用）。 */
+  async registerAgentProfile(input: {
+    readonly agentInstanceIdentifier: string;
+    readonly projectIdentifier?: string | null;
+    readonly displayName: string;
+    readonly hierarchyLevel: number;
+    readonly parentAgentInstanceIdentifier?: string | null;
+    readonly modelIdentifier?: string | null;
+  }): Promise<void> {
+    this.assertOpen();
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
+    }
+    await new AgentProfileRegistry({ stateDirectory: this.stateDirectory }).register({
+      agentInstanceIdentifier: input.agentInstanceIdentifier,
+      projectIdentifier: input.projectIdentifier ?? null,
+      displayName: input.displayName,
+      hierarchyLevel: input.hierarchyLevel,
+      parentAgentInstanceIdentifier: input.parentAgentInstanceIdentifier ?? null,
+      modelIdentifier: input.modelIdentifier ?? null,
+    });
+  }
+
+  async getAgentProfile(agentInstanceIdentifier: string): Promise<{
+    readonly displayName: string;
+    readonly hierarchyLevel: number;
+    readonly parentAgentInstanceIdentifier: string | null;
+    readonly projectIdentifier: string | null;
+  } | null> {
+    if (this.stateDirectory === null) return null;
+    return await new AgentProfileRegistry({ stateDirectory: this.stateDirectory }).get(
+      agentInstanceIdentifier,
+    );
+  }
+
+  async listAgentProfiles(projectIdentifier?: string): Promise<
+    ReadonlyArray<{
+      readonly agentInstanceIdentifier: string;
+      readonly displayName: string;
+      readonly hierarchyLevel: number;
+      readonly parentAgentInstanceIdentifier: string | null;
+    }>
+  > {
+    if (this.stateDirectory === null) return [];
+    return await new AgentProfileRegistry({ stateDirectory: this.stateDirectory }).list(
+      projectIdentifier,
+    );
+  }
+
+/**
    * 2026-12-02（S2/S3）：主 Agent 的纯回答落成一条已完成 mission。
    *
    * 不启动 Worker、不调用任何工具；只写 summary + 一条 model-note，
@@ -5704,7 +5754,21 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     goalIdentifier?: string;
   }): Promise<PublicTaskResult> {
     /** MISSION-WRITE-01 切片 3/4：编排已迁到 MissionSubmissionService（状态经端口注入）。 */
-    return await this.getMissionSubmissionService().submitTask(input);
+    let resolvedInput = input;
+    if (input.targetAgentInstanceIdentifier !== undefined && this.stateDirectory !== null) {
+      const profile = await new AgentProfileRegistry({ stateDirectory: this.stateDirectory })
+        .get(input.targetAgentInstanceIdentifier)
+        .catch(() => null);
+      if (profile !== null) {
+        resolvedInput = {
+          ...input,
+          targetAgentDisplayName: profile.displayName,
+          targetAgentHierarchyLevel: profile.hierarchyLevel,
+          targetAgentParentIdentifier: profile.parentAgentInstanceIdentifier,
+        };
+      }
+    }
+    return await this.getMissionSubmissionService().submitTask(resolvedInput);
   }
 
   /**

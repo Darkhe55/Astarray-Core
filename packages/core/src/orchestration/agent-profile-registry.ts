@@ -1,0 +1,85 @@
+/**
+ * 2026-12-02（S4）：核心侧 Agent 层级档案。
+ *
+ * GUI 的项目 Agent 清单只是界面投影；控制流必须能在核心里按 agentInstanceId
+ * 解析显示名、层级、上级与默认模型，不能依赖 UI 传入的身份声明。
+ *
+ * 文件：`<state>/agent-profiles.json`（原子写）。
+ */
+import path from "node:path";
+
+import { readJsonWithBackupRecovery, writeAtomicJson } from "../infra/atomic-json.js";
+
+export const AGENT_PROFILE_REGISTRY_SCHEMA_VERSION = 1;
+
+export interface AgentProfileRecord {
+  readonly agentInstanceIdentifier: string;
+  readonly projectIdentifier: string | null;
+  readonly displayName: string;
+  readonly hierarchyLevel: number;
+  readonly parentAgentInstanceIdentifier: string | null;
+  readonly modelIdentifier: string | null;
+  readonly registeredAtIso: string;
+}
+
+export interface AgentProfileRegistryOptions {
+  readonly stateDirectory: string;
+}
+
+export class AgentProfileRegistry {
+  private readonly filePath: string;
+  private readonly backupPath: string;
+
+  constructor(options: AgentProfileRegistryOptions) {
+    this.filePath = path.join(options.stateDirectory, "agent-profiles.json");
+    this.backupPath = this.filePath + ".bak";
+  }
+
+  private async readAll(): Promise<ReadonlyArray<AgentProfileRecord>> {
+    const recovery = await readJsonWithBackupRecovery(this.filePath, this.backupPath);
+    if (recovery === null) return [];
+    const parsed = recovery.content as Record<string, unknown> | null;
+    if (
+      parsed === null ||
+      typeof parsed !== "object" ||
+      parsed["schemaVersion"] !== AGENT_PROFILE_REGISTRY_SCHEMA_VERSION ||
+      !Array.isArray(parsed["profiles"])
+    ) {
+      throw new Error("Agent 档案文件结构不合法；拒绝覆盖。");
+    }
+    return parsed["profiles"] as ReadonlyArray<AgentProfileRecord>;
+  }
+
+  async get(agentInstanceIdentifier: string): Promise<AgentProfileRecord | null> {
+    const profiles = await this.readAll();
+    return (
+      profiles.find((profile) => profile.agentInstanceIdentifier === agentInstanceIdentifier) ??
+      null
+    );
+  }
+
+  async list(projectIdentifier?: string): Promise<ReadonlyArray<AgentProfileRecord>> {
+    const profiles = await this.readAll();
+    return projectIdentifier === undefined
+      ? profiles
+      : profiles.filter((profile) => profile.projectIdentifier === projectIdentifier);
+  }
+
+  async register(input: Omit<AgentProfileRecord, "registeredAtIso">): Promise<AgentProfileRecord> {
+    const profiles = [...(await this.readAll())];
+    const record: AgentProfileRecord = {
+      ...input,
+      registeredAtIso: new Date().toISOString(),
+    };
+    const index = profiles.findIndex(
+      (profile) => profile.agentInstanceIdentifier === record.agentInstanceIdentifier,
+    );
+    if (index >= 0) profiles[index] = record;
+    else profiles.push(record);
+    await writeAtomicJson(this.filePath, {
+      schemaVersion: AGENT_PROFILE_REGISTRY_SCHEMA_VERSION,
+      profiles,
+    });
+    return record;
+  }
+}
