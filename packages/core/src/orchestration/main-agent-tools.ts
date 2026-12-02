@@ -25,6 +25,18 @@ export interface MainAgentToolPorts {
     readonly hierarchyLevel: number;
   }>;
   readonly removeAgent: (agentInstanceIdentifier: string) => Promise<void>;
+  readonly sendMessage?: (input: {
+    readonly toAgentInstanceIdentifier: string;
+    readonly text: string;
+  }) => Promise<{ readonly messageIdentifier: string }>;
+  readonly readInbox?: () => Promise<
+    ReadonlyArray<{
+      readonly messageIdentifier: string;
+      readonly senderAgentInstanceIdentifier: string;
+      readonly summary: string;
+      readonly receivedAtIso: string;
+    }>
+  >;
 }
 
 const delegateToolDescriptor = (
@@ -70,6 +82,22 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
         required: ["agentInstanceIdentifier"],
       },
     ),
+    delegateToolDescriptor(
+      "sendAgentMessage",
+      "向项目内的另一个 Agent 发送一条消息。",
+      {
+        type: "object",
+        properties: {
+          toAgentInstanceIdentifier: { type: "string" },
+          text: { type: "string" },
+        },
+        required: ["toAgentInstanceIdentifier", "text"],
+      },
+    ),
+    delegateToolDescriptor("readAgentInbox", "读取当前 Agent 的收件箱消息。", {
+      type: "object",
+      properties: {},
+    }),
   ];
 }
 
@@ -113,6 +141,27 @@ export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
               : {}),
           });
           return success(callId, JSON.stringify(created));
+        }
+        if (toolName === "sendAgentMessage") {
+          if (ports.sendMessage === undefined) {
+            return failure(callId, "messaging-unavailable", "通信端口未装配。");
+          }
+          const toAgentInstanceIdentifier =
+            typeof parsed["toAgentInstanceIdentifier"] === "string"
+              ? parsed["toAgentInstanceIdentifier"].trim()
+              : "";
+          const text = typeof parsed["text"] === "string" ? parsed["text"].trim() : "";
+          if (toAgentInstanceIdentifier === "" || text === "") {
+            return failure(callId, "message-invalid", "收件人和消息正文不能为空。");
+          }
+          const sent = await ports.sendMessage({ toAgentInstanceIdentifier, text });
+          return success(callId, JSON.stringify(sent));
+        }
+        if (toolName === "readAgentInbox") {
+          if (ports.readInbox === undefined) {
+            return failure(callId, "messaging-unavailable", "通信端口未装配。");
+          }
+          return success(callId, JSON.stringify(await ports.readInbox()));
         }
         if (toolName === "removeSecondaryAgent") {
           const identifier =

@@ -11,6 +11,8 @@ describe("主 Agent 控制面工具", () => {
       "listProjectAgents",
       "createSecondaryAgent",
       "removeSecondaryAgent",
+      "sendAgentMessage",
+      "readAgentInbox",
     ]);
   });
 
@@ -68,5 +70,39 @@ describe("主 Agent 控制面工具", () => {
     expect(empty.kind).toBe("error");
     const unknown = await port.execute("writeFile", "{}", "call-5", new AbortController().signal);
     expect(unknown.kind).toBe("error");
+  });
+
+  it("④ 通信工具可发送并读取收件箱", async () => {
+    const sent: string[] = [];
+    const port = createMainAgentToolPort({
+      listAgents: async () => [],
+      createSecondaryAgent: async () => {
+        throw new Error("unused");
+      },
+      removeAgent: async () => undefined,
+      sendMessage: async (input) => {
+        sent.push(input.toAgentInstanceIdentifier + ":" + input.text);
+        return { messageIdentifier: "msg-1" };
+      },
+      readInbox: async () => [
+        {
+          messageIdentifier: "msg-1",
+          senderAgentInstanceIdentifier: "agent-a",
+          summary: "你好",
+          receivedAtIso: "2026-12-03T00:00:00.000Z",
+        },
+      ],
+    });
+    const send = await port.execute(
+      "sendAgentMessage",
+      JSON.stringify({ toAgentInstanceIdentifier: "agent-b", text: "你好" }),
+      "call-6",
+      new AbortController().signal,
+    );
+    expect(send.kind).toBe("success");
+    expect(sent).toEqual(["agent-b:你好"]);
+    const inbox = await port.execute("readAgentInbox", "{}", "call-7", new AbortController().signal);
+    expect(inbox.kind).toBe("success");
+    if (inbox.kind === "success") expect(inbox.outputText).toContain("msg-1");
   });
 });

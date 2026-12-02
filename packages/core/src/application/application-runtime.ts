@@ -4862,6 +4862,57 @@ const controller = new MainController({
         await agentProfileRegistry.remove(agentInstanceIdentifier);
         await agentCreationRegistry.markRecycled(agentInstanceIdentifier);
       },
+      sendMessage: async (input) => {
+        const store = new CollaborationInboxStore({ baseDirectory: stateDirectory });
+        const current = await store.read(input.toAgentInstanceIdentifier);
+        if (current.kind === "invalid") {
+          throw new Error("收件箱损坏，拒绝写入：" + current.reason);
+        }
+        const messages = current.kind === "valid" ? current.snapshot.messages : [];
+        const messageIdentifier = "agent-message-" + randomUUID().slice(0, 8);
+        const nowIso = new Date().toISOString();
+        await store.save(input.toAgentInstanceIdentifier, {
+          expectedRevision: current.kind === "valid" ? current.snapshot.revision : 0,
+          updatedAtIso: nowIso,
+          messages: [
+            ...messages,
+            {
+              messageIdentifier,
+              correlationIdentifier: messageIdentifier,
+              recipientAgentInstanceId: input.toAgentInstanceIdentifier,
+              senderAgentInstanceId: input.fromAgentInstanceIdentifier,
+              originalSourceAgentInstanceId: input.fromAgentInstanceIdentifier,
+              isRelayedRequest: false,
+              taskIdentifier: "agent-message-" + messageIdentifier,
+              missionIdentifier: null,
+              replyToMessageIdentifier: null,
+              artifactReferenceStatus: "not-provided",
+              summary: input.text,
+              receivedAtIso: nowIso,
+              authorizationEpoch: 0,
+              state: "received",
+              deliveryAttemptCount: 0,
+              lastFailureAtIso: null,
+              deliveredAtIso: null,
+              processedAtIso: null,
+              completedAtIso: null,
+              duplicateDeliveryCount: 0,
+            },
+          ],
+        });
+        return { messageIdentifier };
+      },
+      readInbox: async (input) => {
+        const store = new CollaborationInboxStore({ baseDirectory: stateDirectory });
+        const current = await store.read(input.agentInstanceIdentifier);
+        if (current.kind !== "valid") return [];
+        return current.snapshot.messages.map((message) => ({
+          messageIdentifier: message.messageIdentifier,
+          senderAgentInstanceIdentifier: message.senderAgentInstanceId,
+          summary: message.summary,
+          receivedAtIso: message.receivedAtIso,
+        }));
+      },
     },
     sessionElevationStore,
     sessionElevationController,
