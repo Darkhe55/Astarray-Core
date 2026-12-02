@@ -5542,10 +5542,15 @@ export class MainController {
                 : message.match(/移除|删除|移出/gi) !== null &&
                     message.match(/agent|次级/gi) !== null
                   ? { toolChoice: { type: "function" as const, function: { name: "removeSecondaryAgent" } } }
-                  : message.match(/列出|查看|哪些/gi) !== null &&
-                      message.match(/agent|次级/gi) !== null
-                    ? { toolChoice: { type: "function" as const, function: { name: "listProjectAgents" } } }
-                    : {}),
+                  : message.match(/发送|发给/gi) !== null &&
+                      message.match(/agent|次级|消息/gi) !== null
+                    ? { toolChoice: { type: "function" as const, function: { name: "sendAgentMessage" } } }
+                    : message.match(/收件箱|读取消息/gi) !== null
+                      ? { toolChoice: { type: "function" as const, function: { name: "readAgentInbox" } } }
+                      : message.match(/列出|查看|哪些/gi) !== null &&
+                          message.match(/agent|次级/gi) !== null
+                        ? { toolChoice: { type: "function" as const, function: { name: "listProjectAgents" } } }
+                        : {}),
             },
           }),
     });
