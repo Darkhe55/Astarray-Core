@@ -412,3 +412,63 @@ export function buildUserFacingAuthorizationSummary(input: {
     status,
   };
 }
+/**
+ * 2026-12-03（T2）：主 Agent 直接可用的非技术摘要文本。
+ * 不含命令、包名、版本、日志。
+ */
+export function formatUserFacingAuthorizationSummary(
+  summary: UserFacingAuthorizationSummary,
+): string {
+  const lines = [
+    summary.title,
+    "",
+    "为什么：",
+    summary.why,
+    "",
+    "会改变什么：",
+    ...summary.changes.map((change) => "- " + change),
+    "",
+    "会访问什么：",
+    ...summary.access.map((item) => "- " + item),
+    "",
+    "规模：" + summary.scale,
+    "风险：" + summary.risk,
+    "可撤销：" + (summary.isReversible ? "是" : "否"),
+    "撤销方式：" + summary.rollback,
+  ];
+  if (summary.requiresAdministrator) {
+    lines.push("管理员权限：需要");
+  }
+  if (summary.sourceDomains.length > 0) {
+    lines.push("来源：" + summary.sourceDomains.join("、"));
+  }
+  lines.push(
+    "",
+    summary.status === "ready"
+      ? "可以继续。"
+      : summary.status === "needs-user-decision"
+        ? "需要你确认后才能继续。"
+        : "当前方案被阻断，未执行。",
+  );
+  return lines.join("\n");
+}
+
+/** 给主 Agent 的结构化摘要；只保留展示所需字段。 */
+export function toMainAgentAuthorizationSummary(
+  summary: UserFacingAuthorizationSummary,
+): UserFacingAuthorizationSummary {
+  return {
+    title: summary.title,
+    purpose: summary.purpose,
+    why: summary.why,
+    changes: [...summary.changes],
+    access: [...summary.access],
+    scale: summary.scale,
+    risk: summary.risk,
+    isReversible: summary.isReversible,
+    rollback: summary.rollback,
+    requiresAdministrator: summary.requiresAdministrator,
+    sourceDomains: [...summary.sourceDomains],
+    status: summary.status,
+  };
+}

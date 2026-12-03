@@ -59,7 +59,7 @@
   - 指纹不一致；
   - 回执偏离。
 
-### T2 主 Agent 摘要卡
+### T2 主 Agent 摘要卡\n\n- 已实现 `formatUserFacingAuthorizationSummary` / `toMainAgentAuthorizationSummary`；\n- 默认不含命令/包名/版本/日志；\n- GUI 卡片仍待接。
 
 - 主 Agent 只拿 `UserFacingAuthorizationSummary`；
 - 卡片字段：
@@ -73,7 +73,7 @@
 - 默认不展示命令；
 - “详情”只给来源、安装位置、谁批准，不默认给 shell。
 
-### T3 二级 Agent 监管与升级
+### T3 二级 Agent 监管与升级\n\n- 已实现 `TieredAuthorizationStore` 与 `TieredAuthorizationCoordinator`；\n- 信封、请求、决定、回执落盘；\n- 越界/升级/指纹不一致/假成功均有状态与拒绝；\n- 真实 Agent 调用接线待做。
 
 - L2 接收 L3 请求；
 - 在信封内批准/拒绝/升级；
@@ -88,7 +88,7 @@
   - 高风险或多次修复失败。
 - L2 决定必须有结构化理由与绑定指纹。
 
-### T4 三级 Agent 执行与回执
+### T4 三级 Agent 执行与回执\n\n- 回执校验已实现：指纹、偏离、退出码、产物证据；\n- 真实执行与命令 hash 绑定待接。
 
 - L3 请求包含：
   - 命令、来源、安装根、网络端点、预算、风险、回滚、证据要求；
@@ -156,9 +156,9 @@
 ## 4. 验收
 
 - [x] T1 协议与单测（`tiered-authorization.ts`，5/5）
-- [ ] T2 主 Agent 摘要卡
-- [ ] T3 L2 监管/升级
-- [ ] T4 指纹执行/回执
+- [~] T2 主 Agent 摘要卡（核心文本/结构完成，GUI 卡待接）
+- [~] T3 L2 监管/升级（状态机完成，Agent 接线待做）
+- [~] T4 指纹执行/回执（校验/持久化完成，真实执行接线待做）
 - [ ] T5 简单/高级视图
 - [ ] T6 审计与旅程测试
 - [ ] 核心/UI 全量测试

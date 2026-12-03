@@ -6,6 +6,7 @@ import {
   evaluateExecutionRequestAgainstEnvelope,
   validateExecutionAuthorizationReceipt,
   validateSupervisorAuthorizationDecision,
+  formatUserFacingAuthorizationSummary,
   type ExecutionAuthorizationReceipt,
   type ExecutionAuthorizationRequest,
   type SupervisorAuthorizationDecision,
@@ -190,5 +191,23 @@ describe("分层授权协议", () => {
       approvedDecision: approved,
     });
     expect(badFingerprint.join("；")).toContain("回执指纹与请求不一致");
+  });
+
+  it("⑥ 主 Agent 摘要文本只讲影响，不泄露命令/版本", () => {
+    const evaluation = evaluateExecutionRequestAgainstEnvelope({
+      envelope: envelope(),
+      request: request(),
+      nowIso: "2026-12-03T00:00:00.000Z",
+    });
+    const summary = buildUserFacingAuthorizationSummary({
+      envelope: envelope(),
+      request: request(),
+      evaluation,
+    });
+    const text = formatUserFacingAuthorizationSummary(summary);
+    expect(text).toContain("会改变什么");
+    expect(text).toContain("可撤销：是");
+    expect(text).not.toContain("ffmpeg");
+    expect(text).not.toContain("version");
   });
 });
