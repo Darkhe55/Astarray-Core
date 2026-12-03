@@ -136,6 +136,13 @@ function failIfEmpty(reasons: string[], value: string, fieldName: string): void 
   if (value.trim() === "") reasons.push(fieldName + " 不能为空");
 }
 
+export function buildAuthorizationCommandHash(
+  commands: ReadonlyArray<string>,
+): string {
+  return "sha256:" + createHash("sha256").update(commands.join("\
+"), "utf8").digest("hex");
+}
+
 export function buildAuthorizationRequestFingerprint(
   request: ExecutionAuthorizationRequest,
 ): string {
@@ -351,6 +358,9 @@ export function validateExecutionAuthorizationReceipt(input: {
   }
   if (input.approvedDecision.decision !== "approved") {
     issues.push("没有已批准的监管决定");
+  }
+  if (input.receipt.actualCommandHash !== buildAuthorizationCommandHash(input.request.commands)) {
+    issues.push("实际命令与批准命令指纹不一致");
   }
   if (input.receipt.deviations.length > 0) {
     issues.push("执行发生偏离：" + input.receipt.deviations.join("；"));

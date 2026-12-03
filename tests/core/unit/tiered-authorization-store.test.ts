@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { TieredAuthorizationCoordinator, TieredAuthorizationStore } from "../../../packages/core/src/orchestration/tiered-authorization-store.js";
 import {
+  buildAuthorizationCommandHash,
   buildAuthorizationRequestFingerprint,
   type ExecutionAuthorizationReceipt,
   type ExecutionAuthorizationRequest,
@@ -83,7 +84,7 @@ function receipt(requestValue: ExecutionAuthorizationRequest): ExecutionAuthoriz
     requestIdentifier: requestValue.requestIdentifier,
     requestFingerprint: buildAuthorizationRequestFingerprint(requestValue),
     status: "succeeded",
-    actualCommandHash: "sha256:actual",
+    actualCommandHash: buildAuthorizationCommandHash(requestValue.commands),
     exitCode: 0,
     artifacts: ["out.mp4"],
     deviations: [],
