@@ -496,3 +496,72 @@ export function toMainAgentAuthorizationSummary(
     status: summary.status,
   };
 }
+/**
+ * 2026-12-03（T3）：二级 Agent 的确定性决定。
+ *
+ * 只按信封/风险/用户确认生成批准、拒绝或升级；不是模型自由裁量。
+ */
+export function buildSupervisorAuthorizationDecision(input: {
+  readonly envelope: UserAuthorizationEnvelope;
+  readonly request: ExecutionAuthorizationRequest;
+  readonly userDecision: UserAuthorizationDecision | null;
+  readonly nowIso?: string;
+  readonly reason?: string;
+}): SupervisorAuthorizationDecision {
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  const evaluation = evaluateExecutionRequestAgainstEnvelope({
+    envelope: input.envelope,
+    request: input.request,
+    nowIso,
+  });
+  const fingerprint = buildAuthorizationRequestFingerprint(input.request);
+  if (evaluation.issues.length > 0) {
+    return {
+      decision: "denied",
+      requestIdentifier: input.request.requestIdentifier,
+      requestFingerprint: fingerprint,
+      approvedWriteRoots: [],
+      approvedNetworkEndpoints: [],
+      approvedMaximumBytes: 0,
+      approvedMaximumDurationSeconds: 0,
+      reason: input.reason ?? evaluation.issues.join("；"),
+      decidedAtIso: nowIso,
+      expiresAtIso: input.envelope.expiresAtIso,
+    };
+  }
+  if (
+    evaluation.requiresUserEscalation &&
+    input.userDecision?.decision !== "approved"
+  ) {
+    return {
+      decision: "escalated",
+      requestIdentifier: input.request.requestIdentifier,
+      requestFingerprint: fingerprint,
+      approvedWriteRoots: [],
+      approvedNetworkEndpoints: [],
+      approvedMaximumBytes: 0,
+      approvedMaximumDurationSeconds: 0,
+      reason: input.reason ?? evaluation.escalationReasons.join("；"),
+      decidedAtIso: nowIso,
+      expiresAtIso: input.envelope.expiresAtIso,
+    };
+  }
+  return {
+    decision: "approved",
+    requestIdentifier: input.request.requestIdentifier,
+    requestFingerprint: fingerprint,
+    approvedWriteRoots: [input.request.installRoot],
+    approvedNetworkEndpoints: [...input.request.networkEndpoints],
+    approvedMaximumBytes: Math.min(
+      input.request.estimatedBytes,
+      input.envelope.maximumInstallBytes,
+    ),
+    approvedMaximumDurationSeconds: Math.min(
+      input.request.estimatedDurationSeconds,
+      input.envelope.maximumDurationSeconds,
+    ),
+    reason: input.reason ?? "在用户授权信封内",
+    decidedAtIso: nowIso,
+    expiresAtIso: input.envelope.expiresAtIso,
+  };
+}

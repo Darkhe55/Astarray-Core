@@ -167,4 +167,35 @@ describe("分层授权状态机", () => {
     expect(rejected.issues.join("；")).toContain("偏离");
     expect(rejected.issues.join("；")).toContain("没有产物证据");
   });
+
+  it("⑤ 二级 Agent 自动决定：普通批准，高风险先升级、用户确认后批准", async () => {
+    const coordinator = await createCoordinator();
+    await coordinator.createEnvelope(envelope());
+    await coordinator.submitRequest(request());
+    const approved = await coordinator.decideAutomatically("exec-1");
+    expect(approved.status).toBe("approved");
+    expect(approved.issues).toEqual([]);
+
+    const highCoordinator = await createCoordinator();
+    await highCoordinator.createEnvelope(
+      envelope({ authorizationIdentifier: "auth-high", maximumRisk: "high", isIrreversibleAllowed: true }),
+    );
+    const highRequest = request({
+      authorizationIdentifier: "auth-high",
+      requestIdentifier: "exec-high",
+      risk: "high",
+      isReversible: false,
+    });
+    await highCoordinator.submitRequest(highRequest);
+    const escalated = await highCoordinator.decideAutomatically("exec-high");
+    expect(escalated.status).toBe("needs-user-decision");
+    await highCoordinator.recordUserDecision({
+      requestIdentifier: "exec-high",
+      authorizationIdentifier: "auth-high",
+      decision: "approved",
+      decidedAtIso: "2026-12-03T00:01:00.000Z",
+    });
+    const after = await highCoordinator.decideAutomatically("exec-high");
+    expect(after.status).toBe("approved");
+  });
 });

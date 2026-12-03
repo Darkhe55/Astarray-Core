@@ -21,8 +21,8 @@ export interface TieredCommandRunnerResult {
   readonly stderr: string;
   readonly artifacts?: ReadonlyArray<string>;
   readonly evidence?: ReadonlyArray<string>;
-  /** 执行器实际执行的命令 hash；缺失时按请求本身计算。 */
-  readonly executedCommandHash?: string;
+  /** 执行器实际执行的命令；缺失时按批准命令计算 hash。 */
+  readonly executedCommand?: string;
 }
 
 export interface TieredCommandRunner {
@@ -109,7 +109,7 @@ export class TieredAuthorizationExecutor {
     const evidence = new Set<string>();
     const deviations: string[] = [];
     let exitCode: number | null = 0;
-    let executedHash: string | null = null;
+    const executedCommands: string[] = [];
     for (let index = 0; index < request.commands.length; index += 1) {
       const result = await this.runner.run({
         command: request.commands[index] as string,
@@ -120,12 +120,10 @@ export class TieredAuthorizationExecutor {
       stderr += result.stderr;
       for (const artifact of result.artifacts ?? []) artifacts.push(artifact);
       for (const item of result.evidence ?? []) evidence.add(item);
-      if (result.executedCommandHash !== undefined) {
-        if (executedHash === null) {
-          executedHash = result.executedCommandHash;
-        } else if (executedHash !== result.executedCommandHash) {
-          deviations.push("连续命令的实际 hash 不一致");
-        }
+      const executedCommand = result.executedCommand ?? (request.commands[index] as string);
+      executedCommands.push(executedCommand);
+      if (executedCommand !== request.commands[index]) {
+        deviations.push("实际执行命令与批准命令不一致");
       }
       exitCode = result.exitCode;
       if (result.exitCode !== 0) break;
@@ -135,7 +133,7 @@ export class TieredAuthorizationExecutor {
       requestIdentifier: request.requestIdentifier,
       requestFingerprint: buildAuthorizationRequestFingerprint(request),
       status: exitCode === 0 ? "succeeded" : "failed",
-      actualCommandHash: executedHash ?? buildAuthorizationCommandHash(request.commands),
+      actualCommandHash: buildAuthorizationCommandHash(executedCommands),
       exitCode,
       artifacts,
       deviations,

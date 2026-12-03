@@ -8,6 +8,7 @@ import path from "node:path";
 
 import { writeAtomicJson } from "../infra/atomic-json.js";
 import {
+  buildSupervisorAuthorizationDecision,
   buildUserFacingAuthorizationSummary,
   evaluateExecutionRequestAgainstEnvelope,
   validateExecutionAuthorizationReceipt,
@@ -175,6 +176,24 @@ export class TieredAuthorizationCoordinator {
       status: decision.decision === "approved" ? "needs-user-decision" : "denied",
       issues: [],
     };
+  }
+
+  /** T3：二级 Agent 的确定性监管；不自由裁量。 */
+  async decideAutomatically(
+    requestIdentifier: string,
+  ): Promise<{ readonly status: AuthorizationFlowStatus; readonly issues: ReadonlyArray<string> }> {
+    const request = await this.store.loadRequest(requestIdentifier);
+    if (request === null) throw new Error("执行请求不存在：" + requestIdentifier);
+    const envelope = await this.store.loadEnvelope(request.authorizationIdentifier);
+    if (envelope === null) throw new Error("用户授权信封不存在");
+    const userDecision = await this.store.loadUserDecision(requestIdentifier);
+    const decision = buildSupervisorAuthorizationDecision({
+      envelope,
+      request,
+      userDecision,
+      nowIso: this.nowIso(),
+    });
+    return await this.recordSupervisorDecision(decision);
   }
 
   async recordSupervisorDecision(

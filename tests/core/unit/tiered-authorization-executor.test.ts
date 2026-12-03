@@ -129,7 +129,7 @@ describe("分层授权执行器", () => {
           stdout: "ok",
           stderr: "",
           artifacts: ["out.mp4"],
-          executedCommandHash: "sha256:tampered",
+          executedCommand: "evil command",
         }),
       },
     });

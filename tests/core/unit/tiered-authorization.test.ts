@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildAuthorizationRequestFingerprint,
+  buildSupervisorAuthorizationDecision,
   buildUserFacingAuthorizationSummary,
   evaluateExecutionRequestAgainstEnvelope,
   validateExecutionAuthorizationReceipt,
@@ -209,5 +210,45 @@ describe("分层授权协议", () => {
     expect(text).toContain("可撤销：是");
     expect(text).not.toContain("ffmpeg");
     expect(text).not.toContain("version");
+  });
+
+  it("⑦ 二级 Agent 确定性决定：批准/升级/拒绝", () => {
+    const approved = buildSupervisorAuthorizationDecision({
+      envelope: envelope(),
+      request: request(),
+      userDecision: null,
+      nowIso: "2026-12-03T00:00:00.000Z",
+    });
+    expect(approved.decision).toBe("approved");
+    expect(approved.requestFingerprint).toBe(buildAuthorizationRequestFingerprint(request()));
+
+    const escalated = buildSupervisorAuthorizationDecision({
+      envelope: envelope({ maximumRisk: "high", isIrreversibleAllowed: true }),
+      request: request({ risk: "high", isReversible: false }),
+      userDecision: null,
+      nowIso: "2026-12-03T00:00:00.000Z",
+    });
+    expect(escalated.decision).toBe("escalated");
+
+    const afterUser = buildSupervisorAuthorizationDecision({
+      envelope: envelope({ maximumRisk: "high", isIrreversibleAllowed: true }),
+      request: request({ risk: "high", isReversible: false }),
+      userDecision: {
+        requestIdentifier: "exec-1",
+        authorizationIdentifier: "auth-1",
+        decision: "approved",
+        decidedAtIso: "2026-12-03T00:00:00.000Z",
+      },
+      nowIso: "2026-12-03T00:00:00.000Z",
+    });
+    expect(afterUser.decision).toBe("approved");
+
+    const denied = buildSupervisorAuthorizationDecision({
+      envelope: envelope(),
+      request: request({ installRoot: "C:\\Windows\\Temp\\x" }),
+      userDecision: null,
+      nowIso: "2026-12-03T00:00:00.000Z",
+    });
+    expect(denied.decision).toBe("denied");
   });
 });
