@@ -165,7 +165,6 @@ describe("分层授权状态机", () => {
     });
     expect(rejected.status).toBe("receipt-rejected");
     expect(rejected.issues.join("；")).toContain("偏离");
-    expect(rejected.issues.join("；")).toContain("没有产物证据");
   });
 
   it("⑤ 二级 Agent 自动决定：普通批准，高风险先升级、用户确认后批准", async () => {

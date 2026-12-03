@@ -368,8 +368,15 @@ export function validateExecutionAuthorizationReceipt(input: {
   if (input.receipt.status === "succeeded" && input.receipt.exitCode !== 0) {
     issues.push("成功回执的退出码不是 0");
   }
-  if (input.receipt.status === "succeeded" && input.receipt.artifacts.length === 0) {
-    issues.push("成功回执没有产物证据");
+  if (input.receipt.status === "succeeded" && input.receipt.evidence.length === 0) {
+    issues.push("成功回执没有证据");
+  }
+  if (
+    input.receipt.status === "succeeded" &&
+    input.request.evidenceRequirements.includes("artifact") &&
+    input.receipt.artifacts.length === 0
+  ) {
+    issues.push("成功回执缺少要求的产物证据");
   }
   return issues;
 }

@@ -164,7 +164,7 @@ describe("分层授权协议", () => {
   });
 
   it("⑤ 回执偏离/指纹不一致/假成功必须拒绝", () => {
-    const requestValue = request();
+    const requestValue = request({ evidenceRequirements: ["artifact"] });
     const approved = decision(requestValue);
     const receipt: ExecutionAuthorizationReceipt = {
       requestIdentifier: requestValue.requestIdentifier,
@@ -184,7 +184,7 @@ describe("分层授权协议", () => {
     });
     const joined = issues.join("；");
     expect(joined).toContain("执行发生偏离");
-    expect(joined).toContain("没有产物证据");
+    expect(joined).toContain("缺少要求的产物证据");
 
     const badFingerprint = validateExecutionAuthorizationReceipt({
       request: requestValue,
