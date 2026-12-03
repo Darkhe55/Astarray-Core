@@ -140,6 +140,16 @@ describe("分层授权状态机", () => {
     const approved = await coordinator.recordSupervisorDecision(decision(highRisk));
     expect(approved.status).toBe("blocked");
     expect(approved.issues.join("；")).toContain("必须升级给用户");
+    const userApproved = await coordinator.recordUserDecision({
+      requestIdentifier: highRisk.requestIdentifier,
+      authorizationIdentifier: highRisk.authorizationIdentifier,
+      decision: "approved",
+      decidedAtIso: "2026-12-03T00:01:00.000Z",
+    });
+    expect(userApproved.issues).toEqual([]);
+    const afterUser = await coordinator.recordSupervisorDecision(decision(highRisk));
+    expect(afterUser.issues).toEqual([]);
+    expect(afterUser.status).toBe("approved");
   });
 
   it("④ 回执偏离/无产物拒绝完成", async () => {

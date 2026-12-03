@@ -92,7 +92,16 @@ export interface AuthorizationEvaluation {
   readonly escalationReasons: ReadonlyArray<string>;
 }
 
+export interface UserAuthorizationDecision {
+  readonly requestIdentifier: string;
+  readonly authorizationIdentifier: string;
+  readonly decision: "approved" | "rejected";
+  readonly decidedAtIso: string;
+}
+
 export interface UserFacingAuthorizationSummary {
+  readonly authorizationIdentifier: string;
+  readonly requestIdentifier: string;
   readonly title: string;
   readonly purpose: string;
   readonly why: string;
@@ -282,6 +291,7 @@ export function validateSupervisorAuthorizationDecision(input: {
   readonly envelope: UserAuthorizationEnvelope;
   readonly request: ExecutionAuthorizationRequest;
   readonly decision: SupervisorAuthorizationDecision;
+  readonly isUserApproved?: boolean;
 }): ReadonlyArray<string> {
   const issues: string[] = [];
   const evaluation = evaluateExecutionRequestAgainstEnvelope({
@@ -298,7 +308,7 @@ export function validateSupervisorAuthorizationDecision(input: {
     issues.push("监管决定绑定的命令指纹与当前请求不一致");
   }
   if (input.decision.decision === "approved") {
-    if (evaluation.requiresUserEscalation) {
+    if (evaluation.requiresUserEscalation && input.isUserApproved !== true) {
       issues.push("存在必须升级给用户的理由，二级 Agent 不能直接批准");
     }
     if (
@@ -388,6 +398,8 @@ export function buildUserFacingAuthorizationSummary(input: {
       : "网络：" + input.request.networkEndpoints.join("、"),
   ];
   return {
+    authorizationIdentifier: input.envelope.authorizationIdentifier,
+    requestIdentifier: input.request.requestIdentifier,
     title: input.request.intentSummary,
     purpose: input.envelope.intentSummary,
     why: "完成当前任务需要这项能力；来源由执行 Agent 核对。",
@@ -458,6 +470,8 @@ export function toMainAgentAuthorizationSummary(
   summary: UserFacingAuthorizationSummary,
 ): UserFacingAuthorizationSummary {
   return {
+    authorizationIdentifier: summary.authorizationIdentifier,
+    requestIdentifier: summary.requestIdentifier,
     title: summary.title,
     purpose: summary.purpose,
     why: summary.why,

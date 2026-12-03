@@ -149,6 +149,8 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
           summary: {
             type: "object",
             properties: {
+              authorizationIdentifier: { type: "string" },
+              requestIdentifier: { type: "string" },
               title: { type: "string" },
               purpose: { type: "string" },
               why: { type: "string" },

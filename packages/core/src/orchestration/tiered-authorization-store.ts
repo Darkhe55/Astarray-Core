@@ -17,6 +17,7 @@ import {
   type ExecutionAuthorizationReceipt,
   type ExecutionAuthorizationRequest,
   type SupervisorAuthorizationDecision,
+  type UserAuthorizationDecision,
   type UserAuthorizationEnvelope,
   type UserFacingAuthorizationSummary,
 } from "./tiered-authorization.js";
@@ -66,6 +67,19 @@ export class TieredAuthorizationStore {
   async loadDecision(requestIdentifier: string): Promise<SupervisorAuthorizationDecision | null> {
     return await this.readJson<SupervisorAuthorizationDecision>(
       this.pathFor("decisions", requestIdentifier),
+    );
+  }
+
+  async saveUserDecision(value: UserAuthorizationDecision): Promise<void> {
+    await writeAtomicJson(
+      this.pathFor("user-decisions", value.requestIdentifier),
+      value,
+    );
+  }
+
+  async loadUserDecision(requestIdentifier: string): Promise<UserAuthorizationDecision | null> {
+    return await this.readJson<UserAuthorizationDecision>(
+      this.pathFor("user-decisions", requestIdentifier),
     );
   }
 
@@ -148,6 +162,21 @@ export class TieredAuthorizationCoordinator {
     };
   }
 
+  async recordUserDecision(
+    decision: UserAuthorizationDecision,
+  ): Promise<{ readonly status: AuthorizationFlowStatus; readonly issues: ReadonlyArray<string> }> {
+    const request = await this.store.loadRequest(decision.requestIdentifier);
+    if (request === null) throw new Error("执行请求不存在：" + decision.requestIdentifier);
+    if (request.authorizationIdentifier !== decision.authorizationIdentifier) {
+      return { status: "blocked", issues: ["用户决定与请求授权标识不一致"] };
+    }
+    await this.store.saveUserDecision(decision);
+    return {
+      status: decision.decision === "approved" ? "needs-user-decision" : "denied",
+      issues: [],
+    };
+  }
+
   async recordSupervisorDecision(
     decision: SupervisorAuthorizationDecision,
   ): Promise<{ readonly status: AuthorizationFlowStatus; readonly issues: ReadonlyArray<string> }> {
@@ -155,7 +184,13 @@ export class TieredAuthorizationCoordinator {
     if (request === null) throw new Error("执行请求不存在：" + decision.requestIdentifier);
     const envelope = await this.store.loadEnvelope(request.authorizationIdentifier);
     if (envelope === null) throw new Error("用户授权信封不存在");
-    const issues = validateSupervisorAuthorizationDecision({ envelope, request, decision });
+    const userDecision = await this.store.loadUserDecision(decision.requestIdentifier);
+    const issues = validateSupervisorAuthorizationDecision({
+      envelope,
+      request,
+      decision,
+      isUserApproved: userDecision?.decision === "approved",
+    });
     if (issues.length === 0) {
       await this.store.saveDecision(decision);
     }
