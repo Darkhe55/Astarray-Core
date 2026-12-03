@@ -633,6 +633,9 @@ export interface MainControllerOptions {
     getProjectOverview?(input: {
       projectIdentifier?: string;
     }): Promise<unknown>;
+    getExecutionSummary?(input: {
+      requestIdentifier: string;
+    }): Promise<unknown>;
     createAuthorizationEnvelope?(input: {
       projectIdentifier?: string;
       intentSummary: string;
@@ -5638,6 +5641,12 @@ export class MainController {
                     await tooling.getProjectOverview!({
                       ...(projectIdentifier === undefined ? {} : { projectIdentifier }),
                     }),
+                }),
+            ...(tooling.getExecutionSummary === undefined
+              ? {}
+              : {
+                  getExecutionSummary: async (requestIdentifier) =>
+                    await tooling.getExecutionSummary!({ requestIdentifier }),
                 }),
             ...(tooling.readConversationHistory === undefined
               ? {}

@@ -20,6 +20,7 @@ import {
   type SupervisorAuthorizationDecision,
   type UserAuthorizationDecision,
   type UserAuthorizationEnvelope,
+  type UserFacingExecutionSummary,
   type UserFacingAuthorizationSummary,
 } from "./tiered-authorization.js";
 
@@ -91,6 +92,21 @@ export class TieredAuthorizationStore {
   async loadReceipt(requestIdentifier: string): Promise<ExecutionAuthorizationReceipt | null> {
     return await this.readJson<ExecutionAuthorizationReceipt>(
       this.pathFor("receipts", requestIdentifier),
+    );
+  }
+
+  async saveExecutionSummary(value: UserFacingExecutionSummary): Promise<void> {
+    await writeAtomicJson(
+      this.pathFor("execution-summaries", value.requestIdentifier),
+      value,
+    );
+  }
+
+  async loadExecutionSummary(
+    requestIdentifier: string,
+  ): Promise<UserFacingExecutionSummary | null> {
+    return await this.readJson<UserFacingExecutionSummary>(
+      this.pathFor("execution-summaries", requestIdentifier),
     );
   }
 

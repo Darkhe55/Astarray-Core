@@ -48,6 +48,7 @@ export interface MainAgentToolPorts {
     readonly isIrreversibleAllowed: boolean;
     readonly isAdministratorAllowed: boolean;
   }) => Promise<unknown>;
+  readonly getExecutionSummary?: (requestIdentifier: string) => Promise<unknown>;
   readonly presentArtifact?: (input: {
     readonly artifactId: string;
     readonly sectionAnchor?: string;
@@ -205,6 +206,15 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
           },
         },
         required: ["summary"],
+      },
+    ),
+    delegateToolDescriptor(
+      "getExecutionSummary",
+      "读取已落盘的用户可读执行结果摘要（不含命令/日志）。",
+      {
+        type: "object",
+        properties: { requestIdentifier: { type: "string" } },
+        required: ["requestIdentifier"],
       },
     ),
     delegateToolDescriptor(
@@ -402,6 +412,20 @@ export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
             return failure(callId, "tool-arguments-invalid", "summary.status 非法");
           }
           return success(callId, JSON.stringify({ kind: "authorization-summary", summary: record }));
+        }
+        if (toolName === "getExecutionSummary") {
+          if (ports.getExecutionSummary === undefined) {
+            return failure(callId, "execution-summary-unavailable", "执行摘要端口未装配。");
+          }
+          const requestIdentifier = parsed["requestIdentifier"];
+          if (typeof requestIdentifier !== "string" || requestIdentifier.trim() === "") {
+            return failure(callId, "tool-arguments-invalid", "requestIdentifier 不能为空");
+          }
+          const summary = await ports.getExecutionSummary(requestIdentifier);
+          if (summary === null) {
+            return failure(callId, "execution-summary-missing", "执行摘要不存在");
+          }
+          return success(callId, JSON.stringify(summary));
         }
         if (toolName === "presentExecutionSummary") {
           const summary = parsed["summary"];

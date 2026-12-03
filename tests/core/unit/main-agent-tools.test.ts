@@ -19,6 +19,7 @@ describe("主 Agent 控制面工具", () => {
       "presentArtifact",
       "createAuthorizationEnvelope",
       "presentAuthorizationSummary",
+      "getExecutionSummary",
       "presentExecutionSummary",
       "readConversationHistory",
       "requestCrossProjectCommunication",
@@ -215,5 +216,26 @@ describe("主 Agent 控制面工具", () => {
     );
     expect(result.kind).toBe("success");
     if (result.kind === "success") expect(result.outputText).toContain("execution-summary");
+  });
+
+  it("①-e 读取执行摘要走注入端口", async () => {
+    const port = createMainAgentToolPort({
+      listAgents: async () => [],
+      createSecondaryAgent: async () => { throw new Error("no"); },
+      removeAgent: async () => undefined,
+      getExecutionSummary: async (requestIdentifier) => ({
+        requestIdentifier,
+        outcome: "completed",
+        message: "已完成。",
+      }),
+    });
+    const result = await port.execute(
+      "getExecutionSummary",
+      JSON.stringify({ requestIdentifier: "exec-1" }),
+      "call-summary",
+      new AbortController().signal,
+    );
+    expect(result.kind).toBe("success");
+    if (result.kind === "success") expect(result.outputText).toContain("已完成");
   });
 });

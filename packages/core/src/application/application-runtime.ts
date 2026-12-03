@@ -5052,7 +5052,12 @@ const controller = new MainController({
           throw new Error("授权信封非法：" + issues.join("；"));
         }
         return { authorizationIdentifier, projectIdentifier: project.projectIdentifier };
-      },      listAgents: async (input) => {
+      },
+      getExecutionSummary: async (input) => {
+        const store = new TieredAuthorizationStore({ stateDirectory });
+        return await store.loadExecutionSummary(input.requestIdentifier);
+      },
+      listAgents: async (input) => {
         const profiles = await agentProfileRegistry.list(input.projectIdentifier);
         return profiles.map((profile) => ({
           agentInstanceIdentifier: profile.agentInstanceIdentifier,
