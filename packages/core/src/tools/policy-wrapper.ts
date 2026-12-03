@@ -15,6 +15,7 @@ import type {
   ToolPort,
 } from "../core/types.js";
 import type { ToolRegistry } from "./registry.js";
+import type { BuiltinToolExecutionContext } from "./builtins.js";
 import type { WorkspaceBoundary } from "./workspace-boundary.js";
 import type { BackupDeletionAuthorizationController, BackupVault } from "./backup-vault.js";
 import type { ArtifactManifestStore } from "../orchestration/artifact-manifest-store.js";
@@ -129,6 +130,7 @@ export interface PolicyWrapperOptions {
   /** A3：文档清单登记工具需要的存储与归属。 */
   artifactManifestStore?: ArtifactManifestStore | null;
   environmentProposalStore?: EnvironmentProposalStore | null;
+  submitTieredAuthorizationRequest?: BuiltinToolExecutionContext["submitTieredAuthorizationRequest"];
   runInstalledEnvironmentCommand?: (input: {
     readonly proposalIdentifier: string;
     readonly command: string;
@@ -516,6 +518,9 @@ export class PolicyWrapper implements ToolPort {
             this.options.processExecutionOwnership ?? null,
           artifactManifestStore: this.options.artifactManifestStore ?? null,
           environmentProposalStore: this.options.environmentProposalStore ?? null,
+      ...(this.options.submitTieredAuthorizationRequest === undefined
+        ? {}
+        : { submitTieredAuthorizationRequest: this.options.submitTieredAuthorizationRequest }),
           ...(this.options.runInstalledEnvironmentCommand === undefined
             ? {}
             : { runInstalledEnvironmentCommand: this.options.runInstalledEnvironmentCommand }),

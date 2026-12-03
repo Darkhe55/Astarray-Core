@@ -81,4 +81,40 @@ describe("proposeEnvironment 工具", () => {
     );
     expect(result.outputText).toContain("ran");
   });
+
+  it("③ submitTieredAuthorizationRequest 只提交请求，不执行", async () => {
+    let received: Record<string, unknown> | null = null;
+    const context = {
+      workspaceBoundary: new WorkspaceBoundary(os.tmpdir()),
+      requestingAgentInstanceId: "worker-l3",
+      projectIdentifier: "project-a",
+      submitTieredAuthorizationRequest: async (input: Record<string, unknown>) => {
+        received = input;
+        return { status: "ready-for-supervisor", summary: { title: "准备工具" } };
+      },
+    } as unknown as BuiltinToolExecutionContext;
+    const result = await executeBuiltinTool(
+      "submitTieredAuthorizationRequest",
+      JSON.stringify({
+        authorizationIdentifier: "auth-1",
+        capability: "video.transcode",
+        intentSummary: "转换视频",
+        commands: ["run tool"],
+        sources: ["https://example.com"],
+        installRoot: ".astarray/envs/video",
+        networkEndpoints: [],
+        estimatedBytes: 10,
+        estimatedDurationSeconds: 20,
+        risk: "low",
+        isReversible: true,
+        requiresAdministrator: false,
+        rollback: "remove",
+        evidenceRequirements: ["exit-code"],
+      }),
+      context,
+    );
+    expect(result.outputText).toContain("ready-for-supervisor");
+    expect(received).not.toBeNull();
+    expect((received as { commands?: unknown } | null)?.commands).toEqual(["run tool"]);
+  });
 });

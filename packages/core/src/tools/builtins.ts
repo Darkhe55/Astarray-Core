@@ -58,6 +58,22 @@ export interface BuiltinToolExecutionContext {
   /** A3（2026-12-03）：文档产物清单存储；未装配时登记工具明确失败。 */
   artifactManifestStore?: ArtifactManifestStore | null;
   environmentProposalStore?: EnvironmentProposalStore | null;
+  submitTieredAuthorizationRequest?: (input: {
+    readonly authorizationIdentifier: string;
+    readonly capability: string;
+    readonly intentSummary: string;
+    readonly commands: ReadonlyArray<string>;
+    readonly sources: ReadonlyArray<string>;
+    readonly installRoot: string;
+    readonly networkEndpoints: ReadonlyArray<string>;
+    readonly estimatedBytes: number;
+    readonly estimatedDurationSeconds: number;
+    readonly risk: "low" | "medium" | "high";
+    readonly isReversible: boolean;
+    readonly requiresAdministrator: boolean;
+    readonly rollback: string;
+    readonly evidenceRequirements: ReadonlyArray<string>;
+  }) => Promise<unknown>;
   runInstalledEnvironmentCommand?: (input: {
     readonly proposalIdentifier: string;
     readonly command: string;
@@ -1047,6 +1063,43 @@ export async function executeBuiltinTool(
     }
     case "registerArtifactManifest": {
       return await executeRegisterArtifactManifest(args, executionContext);
+    }
+    case "submitTieredAuthorizationRequest": {
+      const submit = executionContext.submitTieredAuthorizationRequest;
+      if (submit === undefined) {
+        throw new Error("submitTieredAuthorizationRequest 不可用：授权端口未装配");
+      }
+      const requiredString = (key: string): string => {
+        const value = args[key];
+        if (typeof value !== "string" || value.trim() === "") {
+          throw new Error("submitTieredAuthorizationRequest 参数非法：" + key);
+        }
+        return value;
+      };
+      const stringArray = (key: string): string[] => {
+        const value = args[key];
+        if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+          throw new Error("submitTieredAuthorizationRequest 参数非法：" + key);
+        }
+        return value as string[];
+      };
+      const result = await submit({
+        authorizationIdentifier: requiredString("authorizationIdentifier"),
+        capability: requiredString("capability"),
+        intentSummary: requiredString("intentSummary"),
+        commands: stringArray("commands"),
+        sources: stringArray("sources"),
+        installRoot: requiredString("installRoot"),
+        networkEndpoints: stringArray("networkEndpoints"),
+        estimatedBytes: Number(args["estimatedBytes"]),
+        estimatedDurationSeconds: Number(args["estimatedDurationSeconds"]),
+        risk: requiredString("risk") as "low" | "medium" | "high",
+        isReversible: args["isReversible"] === true,
+        requiresAdministrator: args["requiresAdministrator"] === true,
+        rollback: requiredString("rollback"),
+        evidenceRequirements: stringArray("evidenceRequirements"),
+      });
+      return { outputText: JSON.stringify(result), isSideEffectFree: false };
     }
     case "runInstalledEnvironmentCommand": {
       const run = executionContext.runInstalledEnvironmentCommand;

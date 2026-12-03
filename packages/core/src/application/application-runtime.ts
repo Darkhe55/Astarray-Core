@@ -6,6 +6,7 @@ import { AssemblySectionChurnTracker } from "../orchestration/context-assembly-c
 import { buildProjectOverview } from "../orchestration/project-overview.js";
 import { ArtifactManifestStore, evaluateDocumentArtifactManifestGuard } from "../orchestration/artifact-manifest-store.js";
 import { EnvironmentProposalStore } from "../orchestration/environment-proposal-store.js";
+import { TieredAuthorizationCoordinator, TieredAuthorizationStore } from "../orchestration/tiered-authorization-store.js";
 import { buildPermissionExplanation } from "../orchestration/permission-explanation.js";
 import { InstalledEnvironmentCommandRunner } from "../orchestration/installed-environment-command-runner.js";
 import { ProcessExecutionInstallRunner } from "../orchestration/process-execution-install-runner.js";
@@ -3861,6 +3862,30 @@ export async function createApplicationRuntime(
       collaborationInboxReadPort,
       artifactManifestStore: new ArtifactManifestStore({ stateDirectory }),
       environmentProposalStore: new EnvironmentProposalStore({ stateDirectory }),
+      submitTieredAuthorizationRequest: async (tieredInput: {
+        authorizationIdentifier: string;
+        capability: string;
+        intentSummary: string;
+        commands: readonly string[];
+        sources: readonly string[];
+        installRoot: string;
+        networkEndpoints: readonly string[];
+        estimatedBytes: number;
+        estimatedDurationSeconds: number;
+        risk: "low" | "medium" | "high";
+        isReversible: boolean;
+        requiresAdministrator: boolean;
+        rollback: string;
+        evidenceRequirements: readonly string[];
+      }) => {
+        const store = new TieredAuthorizationStore({ stateDirectory });
+        const coordinator = new TieredAuthorizationCoordinator({ store });
+        return await coordinator.submitRequest({
+          ...tieredInput,
+          requestIdentifier: "tiered-" + randomUUID(),
+          requestingAgentInstanceIdentifier: input.agentInstanceId ?? "worker-l3",
+        });
+      },
       runInstalledEnvironmentCommand: async (commandInput) => {
         const proposalStore = new EnvironmentProposalStore({ stateDirectory });
         const record = await proposalStore.get(
