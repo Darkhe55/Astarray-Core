@@ -19,6 +19,7 @@ describe("主 Agent 控制面工具", () => {
       "presentArtifact",
       "createAuthorizationEnvelope",
       "presentAuthorizationSummary",
+      "presentExecutionSummary",
       "readConversationHistory",
       "requestCrossProjectCommunication",
     ]);
@@ -198,5 +199,21 @@ describe("主 Agent 控制面工具", () => {
     expect(result.kind).toBe("success");
     if (result.kind === "success") expect(result.outputText).toContain("auth-new");
     expect((received as { intentSummary?: unknown } | null)?.intentSummary).toBe("转换视频");
+  });
+
+  it("①-d 执行结果工具只返回展示结构", async () => {
+    const port = createMainAgentToolPort({
+      listAgents: async () => [],
+      createSecondaryAgent: async () => { throw new Error("no"); },
+      removeAgent: async () => undefined,
+    });
+    const result = await port.execute(
+      "presentExecutionSummary",
+      JSON.stringify({ summary: { title: "转换视频", outcome: "completed", message: "已完成。" } }),
+      "call-exec",
+      new AbortController().signal,
+    );
+    expect(result.kind).toBe("success");
+    if (result.kind === "success") expect(result.outputText).toContain("execution-summary");
   });
 });

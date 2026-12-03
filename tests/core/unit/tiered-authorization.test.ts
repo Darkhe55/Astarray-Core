@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildAuthorizationRequestFingerprint,
   buildSupervisorAuthorizationDecision,
+  buildAuthorizationCommandHash,
+  buildUserFacingExecutionSummary,
+  buildAuthorizationAuditTrail,
   buildUserFacingAuthorizationSummary,
   evaluateExecutionRequestAgainstEnvelope,
   validateExecutionAuthorizationReceipt,
@@ -250,5 +253,46 @@ describe("分层授权协议", () => {
       nowIso: "2026-12-03T00:00:00.000Z",
     });
     expect(denied.decision).toBe("denied");
+  });
+
+  it("⑧ 执行结果摘要不泄露命令，审计保留技术链", () => {
+    const requestValue = request();
+    const receipt: ExecutionAuthorizationReceipt = {
+      requestIdentifier: "exec-1",
+      requestFingerprint: buildAuthorizationRequestFingerprint(requestValue),
+      status: "succeeded",
+      actualCommandHash: buildAuthorizationCommandHash(requestValue.commands),
+      exitCode: 0,
+      artifacts: ["out.mp4"],
+      deviations: [],
+      evidence: ["exit-code", "artifact:out.mp4"],
+      completedAtIso: "2026-12-03T00:02:00.000Z",
+    };
+    const summary = buildUserFacingExecutionSummary({
+      request: requestValue,
+      receipt,
+      issues: [],
+    });
+    expect(summary.outcome).toBe("completed");
+    expect(JSON.stringify(summary)).not.toContain("ffmpeg");
+    expect(summary.evidence).toContain("exit-code");
+
+    const failed = buildUserFacingExecutionSummary({
+      request: requestValue,
+      receipt: { ...receipt, status: "failed", exitCode: 3 },
+      issues: [],
+    });
+    expect(failed.outcome).toBe("failed");
+    expect(failed.message).toContain("未成功");
+
+    const audit = buildAuthorizationAuditTrail({
+      envelope: envelope(),
+      request: requestValue,
+      userDecision: null,
+      decision: decision(requestValue),
+      receipt,
+    });
+    expect(audit.map((event) => event.actor)).toEqual(["user", "supervisor", "executor"]);
+    expect(audit[2]?.technicalDetail).toContain("exit=0");
   });
 });

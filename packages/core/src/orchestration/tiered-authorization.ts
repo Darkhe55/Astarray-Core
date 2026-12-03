@@ -572,3 +572,129 @@ export function buildSupervisorAuthorizationDecision(input: {
     expiresAtIso: input.envelope.expiresAtIso,
   };
 }
+/** 主 Agent 可安全展示的执行结果摘要；不含命令/日志。 */
+export interface UserFacingExecutionSummary {
+  readonly requestIdentifier: string;
+  readonly title: string;
+  readonly outcome: "completed" | "failed" | "blocked";
+  readonly message: string;
+  readonly changes: ReadonlyArray<string>;
+  readonly evidence: ReadonlyArray<string>;
+  readonly nextStep: string;
+}
+
+export interface AuthorizationAuditEvent {
+  readonly atIso: string;
+  readonly actor: "user" | "supervisor" | "executor";
+  readonly action: string;
+  readonly summary: string;
+  /** 仅审计/高级视图使用；不进入主 Agent 摘要。 */
+  readonly technicalDetail: string | null;
+}
+
+export function buildUserFacingExecutionSummary(input: {
+  readonly request: ExecutionAuthorizationRequest;
+  readonly receipt: ExecutionAuthorizationReceipt | null;
+  readonly issues: ReadonlyArray<string>;
+}): UserFacingExecutionSummary {
+  const issues = input.issues;
+  const receipt = input.receipt;
+  if (receipt === null || issues.length > 0) {
+    return {
+      requestIdentifier: input.request.requestIdentifier,
+      title: input.request.intentSummary,
+      outcome: "blocked",
+      message: "这次准备没有完成，未执行成功。",
+      changes: [],
+      evidence: issues.length === 0 ? [] : ["未满足授权条件"],
+      nextStep: "可以让主 Agent 换一种方案，或先检查权限/体积/网络限制。",
+    };
+  }
+  if (receipt.status !== "succeeded") {
+    return {
+      requestIdentifier: input.request.requestIdentifier,
+      title: input.request.intentSummary,
+      outcome: "failed",
+      message: "执行未成功，已停止。",
+      changes: [],
+      evidence: ["退出码：" + String(receipt.exitCode ?? "未知")],
+      nextStep: "可以让主 Agent 查看失败原因并决定是否重试。",
+    };
+  }
+  return {
+    requestIdentifier: input.request.requestIdentifier,
+    title: input.request.intentSummary,
+    outcome: "completed",
+    message: "已完成。",
+    changes: ["安装目录：" + input.request.installRoot],
+    evidence: receipt.evidence,
+    nextStep: "可以继续原任务。",
+  };
+}
+
+export function formatUserFacingExecutionSummary(
+  summary: UserFacingExecutionSummary,
+): string {
+  return [
+    summary.title,
+    "",
+    summary.message,
+    ...summary.changes.map((change) => "- " + change),
+    ...(summary.evidence.length === 0 ? [] : ["证据：" + summary.evidence.join("、")]),
+    "",
+    summary.nextStep,
+  ].join("\n");
+}
+
+/** 审计用完整链路；命令只在审计视图出现。 */
+export function buildAuthorizationAuditTrail(input: {
+  readonly envelope: UserAuthorizationEnvelope;
+  readonly request: ExecutionAuthorizationRequest;
+  readonly userDecision: UserAuthorizationDecision | null;
+  readonly decision: SupervisorAuthorizationDecision | null;
+  readonly receipt: ExecutionAuthorizationReceipt | null;
+}): ReadonlyArray<AuthorizationAuditEvent> {
+  const events: AuthorizationAuditEvent[] = [
+    {
+      atIso: input.envelope.expiresAtIso,
+      actor: "user",
+      action: "信封已建立",
+      summary: input.envelope.intentSummary,
+      technicalDetail: null,
+    },
+  ];
+  if (input.userDecision !== null) {
+    events.push({
+      atIso: input.userDecision.decidedAtIso,
+      actor: "user",
+      action: input.userDecision.decision === "approved" ? "用户确认" : "用户取消",
+      summary: input.envelope.intentSummary,
+      technicalDetail: null,
+    });
+  }
+  if (input.decision !== null) {
+    events.push({
+      atIso: input.decision.decidedAtIso,
+      actor: "supervisor",
+      action:
+        input.decision.decision === "approved"
+          ? "二级批准"
+          : input.decision.decision === "denied"
+            ? "二级拒绝"
+            : "二级升级",
+      summary: input.decision.reason,
+      technicalDetail: input.decision.requestFingerprint,
+    });
+  }
+  if (input.receipt !== null) {
+    events.push({
+      atIso: input.receipt.completedAtIso,
+      actor: "executor",
+      action: input.receipt.status === "succeeded" ? "执行成功" : "执行失败",
+      summary: input.receipt.status === "succeeded" ? "已产生本地回执" : "未完成",
+      technicalDetail:
+        input.receipt.actualCommandHash + " / exit=" + String(input.receipt.exitCode),
+    });
+  }
+  return events;
+}

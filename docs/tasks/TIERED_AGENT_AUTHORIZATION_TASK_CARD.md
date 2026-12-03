@@ -88,7 +88,7 @@
   - 高风险或多次修复失败。
 - L2 决定必须有结构化理由与绑定指纹。
 
-### T4 三级 Agent 执行与回执\n\n- `submitTieredAuthorizationRequest` 工具：L3 只提交请求，不执行；\n- 运行时生成 requestIdentifier 并调用协调器；\n- 请求返回 `ready-for-supervisor` / `needs-user-decision` / `blocked`。\n\n- 真实沙箱端到端测试：信封→请求→监管决定→`echo tiered-ok`→回执 completed；\n- 证据规则：成功必须有证据；仅当请求要求 artifact 时才要求产物。\n\n- `TieredSandboxCommandRunner` 把执行器接到沙箱命令端口；\n- 工作目录、超时、产物、证据由端口提供；\n- 端到端 Agent 接线待做。\n\n- 已实现 `TieredAuthorizationExecutor`：复核信封/监管决定/用户确认/指纹后执行；\n- 实际命令 hash 与批准命令不一致 ⇒ 拒绝回执；\n- 非零退出码不伪装成功；\n- 回执落盘；沙箱命令适配待接。\n\n- 回执校验已实现：指纹、偏离、退出码、产物证据；\n- 真实执行与命令 hash 绑定待接。
+### T4 三级 Agent 执行与回执\n\n- `buildUserFacingExecutionSummary`：主 Agent 只拿结果/证据/下一步，不含命令；\n- `buildAuthorizationAuditTrail`：审计链保留 actor/时间/指纹。\n\n- `submitTieredAuthorizationRequest` 工具：L3 只提交请求，不执行；\n- 运行时生成 requestIdentifier 并调用协调器；\n- 请求返回 `ready-for-supervisor` / `needs-user-decision` / `blocked`。\n\n- 真实沙箱端到端测试：信封→请求→监管决定→`echo tiered-ok`→回执 completed；\n- 证据规则：成功必须有证据；仅当请求要求 artifact 时才要求产物。\n\n- `TieredSandboxCommandRunner` 把执行器接到沙箱命令端口；\n- 工作目录、超时、产物、证据由端口提供；\n- 端到端 Agent 接线待做。\n\n- 已实现 `TieredAuthorizationExecutor`：复核信封/监管决定/用户确认/指纹后执行；\n- 实际命令 hash 与批准命令不一致 ⇒ 拒绝回执；\n- 非零退出码不伪装成功；\n- 回执落盘；沙箱命令适配待接。\n\n- 回执校验已实现：指纹、偏离、退出码、产物证据；\n- 真实执行与命令 hash 绑定待接。
 
 - L3 请求包含：
   - 命令、来源、安装根、网络端点、预算、风险、回滚、证据要求；
@@ -158,8 +158,8 @@
 - [x] T1 协议与单测（`tiered-authorization.ts`，5/5）
 - [~] T2 主 Agent 摘要卡（摘要/确认/审批/执行/路由测试 + 主 Agent 创建信封完成）
 - [~] T3 L2 监管/升级（确定性自动决定 + 用户确认解锁完成；真实 Agent 提示待接）
-- [~] T4 指纹执行/回执（真实沙箱 + facade + 三级请求工具完成；回归/审计待做）
+- [~] T4 指纹执行/回执（真实沙箱 + facade + 三级请求 + 用户结果摘要 + 审计链完成）
 - [ ] T5 简单/高级视图
-- [ ] T6 审计与旅程测试
+- [~] T6 审计与旅程测试（核心审计链完成；GUI 审计视图/全量旅程待做）
 - [ ] 核心/UI 全量测试
 - [ ] 桌面构建与体积门禁

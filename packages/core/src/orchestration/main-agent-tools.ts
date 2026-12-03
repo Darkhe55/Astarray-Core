@@ -208,6 +208,29 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
       },
     ),
     delegateToolDescriptor(
+      "presentExecutionSummary",
+      "向用户展示执行结果摘要（不含命令/日志）。",
+      {
+        type: "object",
+        properties: {
+          summary: {
+            type: "object",
+            properties: {
+              requestIdentifier: { type: "string" },
+              title: { type: "string" },
+              outcome: { type: "string", enum: ["completed", "failed", "blocked"] },
+              message: { type: "string" },
+              changes: { type: "array", items: { type: "string" } },
+              evidence: { type: "array", items: { type: "string" } },
+              nextStep: { type: "string" },
+            },
+            required: ["title", "outcome", "message"],
+          },
+        },
+        required: ["summary"],
+      },
+    ),
+    delegateToolDescriptor(
       "readConversationHistory",
       "读取当前会话最近的用户/Agent 轮次（只读）。",
       {
@@ -379,6 +402,20 @@ export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
             return failure(callId, "tool-arguments-invalid", "summary.status 非法");
           }
           return success(callId, JSON.stringify({ kind: "authorization-summary", summary: record }));
+        }
+        if (toolName === "presentExecutionSummary") {
+          const summary = parsed["summary"];
+          if (summary === null || typeof summary !== "object" || Array.isArray(summary)) {
+            return failure(callId, "tool-arguments-invalid", "summary 必须是对象");
+          }
+          const record = summary as Record<string, unknown>;
+          if (typeof record["title"] !== "string" || typeof record["message"] !== "string") {
+            return failure(callId, "tool-arguments-invalid", "summary 缺少 title/message");
+          }
+          if (record["outcome"] !== "completed" && record["outcome"] !== "failed" && record["outcome"] !== "blocked") {
+            return failure(callId, "tool-arguments-invalid", "summary.outcome 非法");
+          }
+          return success(callId, JSON.stringify({ kind: "execution-summary", summary: record }));
         }
         if (toolName === "readConversationHistory") {
           if (ports.readConversationHistory === undefined) {
