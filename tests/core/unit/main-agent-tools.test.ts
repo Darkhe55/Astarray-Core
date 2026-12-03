@@ -17,9 +17,29 @@ describe("主 Agent 控制面工具", () => {
       "listProjectArtifacts",
       "getArtifactSummary",
       "presentArtifact",
+      "presentAuthorizationSummary",
       "readConversationHistory",
       "requestCrossProjectCommunication",
     ]);
+  });
+
+  it("①-b 授权摘要工具只返回展示结构", async () => {
+    const port = createMainAgentToolPort({
+      listAgents: async () => [],
+      createSecondaryAgent: async () => { throw new Error("no"); },
+      removeAgent: async () => undefined,
+    });
+    const result = await port.execute(
+      "presentAuthorizationSummary",
+      JSON.stringify({ summary: { title: "准备视频工具", purpose: "转格式", status: "ready" } }),
+      "call-auth",
+      new AbortController().signal,
+    );
+    expect(result.kind).toBe("success");
+    if (result.kind === "success") {
+      expect(result.outputText).toContain("authorization-summary");
+      expect(result.outputText).not.toContain("ffmpeg");
+    }
   });
 
   it("② 工具端口真实调用注入的持久化端口", async () => {

@@ -141,6 +141,34 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
       required: ["artifactId"],
     }),
     delegateToolDescriptor(
+      "presentAuthorizationSummary",
+      "向用户展示任务级授权摘要（不含命令/版本/日志）。",
+      {
+        type: "object",
+        properties: {
+          summary: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              purpose: { type: "string" },
+              why: { type: "string" },
+              changes: { type: "array", items: { type: "string" } },
+              access: { type: "array", items: { type: "string" } },
+              scale: { type: "string" },
+              risk: { type: "string" },
+              isReversible: { type: "boolean" },
+              rollback: { type: "string" },
+              requiresAdministrator: { type: "boolean" },
+              sourceDomains: { type: "array", items: { type: "string" } },
+              status: { type: "string", enum: ["ready", "needs-user-decision", "blocked"] },
+            },
+            required: ["title", "purpose", "status"],
+          },
+        },
+        required: ["summary"],
+      },
+    ),
+    delegateToolDescriptor(
       "readConversationHistory",
       "读取当前会话最近的用户/Agent 轮次（只读）。",
       {
@@ -264,6 +292,21 @@ export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
             return failure(callId, "overview-unavailable", "项目总览端口未装配。");
           }
           return success(callId, JSON.stringify(await ports.getProjectOverview()));
+        }
+        if (toolName === "presentAuthorizationSummary") {
+          const summary = parsed["summary"];
+          if (summary === null || typeof summary !== "object" || Array.isArray(summary)) {
+            return failure(callId, "tool-arguments-invalid", "summary 必须是对象");
+          }
+          const record = summary as Record<string, unknown>;
+          if (typeof record["title"] !== "string" || typeof record["purpose"] !== "string") {
+            return failure(callId, "tool-arguments-invalid", "summary 缺少 title/purpose");
+          }
+          const status = record["status"];
+          if (status !== "ready" && status !== "needs-user-decision" && status !== "blocked") {
+            return failure(callId, "tool-arguments-invalid", "summary.status 非法");
+          }
+          return success(callId, JSON.stringify({ kind: "authorization-summary", summary: record }));
         }
         if (toolName === "readConversationHistory") {
           if (ports.readConversationHistory === undefined) {
