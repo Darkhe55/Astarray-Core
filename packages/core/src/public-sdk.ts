@@ -14,6 +14,9 @@ import { CollaborationInboxStore } from "./orchestration/collaboration-inbox-sto
 import { ArtifactManifestStore } from "./orchestration/artifact-manifest-store.js";
 import { formatConversationContext } from "./orchestration/conversation-context.js";
 import { EnvironmentProposalStore } from "./orchestration/environment-proposal-store.js";
+import { TieredAuthorizationStore } from "./orchestration/tiered-authorization-store.js";
+import { TieredAuthorizationExecutor, type TieredAuthorizationExecutionResult } from "./orchestration/tiered-authorization-executor.js";
+import { TieredSandboxCommandRunner } from "./orchestration/tiered-sandbox-command-runner.js";
 import { executeApprovedInstallationPlan, type InstallExecutionRecord } from "./orchestration/environment-installation-executor.js";
 import { CapabilityProbeStore } from "./orchestration/capability-probe-store.js";
 import type { CapabilityProbeRecord } from "./orchestration/agent-environment-contract.js";
@@ -5795,6 +5798,89 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       probeOutputSummary: (result.stdout + "\n" + result.stderr).trim(),
       installedAtIso: new Date().toISOString(),
     });
+  }
+  /**
+   * T4（2026-12-03）：执行已获用户确认 + 二级批准的分层授权请求。
+   * 只执行一次；命令仍走受控执行控制器。
+   */
+  async executeTieredAuthorization(input: {
+    readonly sessionId: string;
+    readonly requestIdentifier: string;
+  }): Promise<TieredAuthorizationExecutionResult> {
+    this.assertOpen();
+    this.requireSession(input.sessionId);
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
+    }
+    const store = new TieredAuthorizationStore({ stateDirectory: this.stateDirectory });
+    const request = await store.loadRequest(input.requestIdentifier);
+    if (request === null) {
+      throw new PublicApplicationError("authorization-request-missing", "授权请求不存在");
+    }
+    const envelope = await store.loadEnvelope(request.authorizationIdentifier);
+    if (envelope === null) {
+      throw new PublicApplicationError("authorization-envelope-missing", "用户授权信封不存在");
+    }
+    const installRoot = path.resolve(envelope.projectRootPath, request.installRoot);
+    await fs.mkdir(installRoot, { recursive: true });
+    const environmentIdentifier =
+      "tiered-" + input.requestIdentifier.replace(/[^A-Za-z0-9._-]/g, "_");
+    const executablePath =
+      process.platform === "win32"
+        ? path.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "cmd.exe")
+        : "/bin/sh";
+    if (!this.runtime.executionEnvironmentRegistry.has(environmentIdentifier)) {
+      this.runtime.executionEnvironmentRegistry.register({
+        environmentIdentifier,
+        toolchainVersion: "tiered-authorization",
+        executableIdentifiers: { executor: executablePath },
+        allowedInputProjectRelativePrefixes: ["."],
+        allowedOutputProjectRelativePrefixes: ["."],
+        allowedAbsoluteWorkingDirectories: [installRoot],
+        resourcePolicy: {
+          maximumCpuMilliseconds: 600_000,
+          maximumMemoryBytes: 768 * 1024 * 1024,
+          maximumProcessCount: 8,
+          maximumDiskBytes: 1024 * 1024 * 1024,
+        },
+        isNetworkAllowed: false,
+      });
+    }
+    const processRunner = new ProcessExecutionInstallRunner({
+      controller: this.runtime.processExecutionController,
+      ownership: {
+        projectIdentifier: envelope.projectIdentifier,
+        agentInstanceIdentifier: "tiered-authorization-executor",
+        missionIdentifier: request.requestIdentifier,
+        taskIdentifier: request.requestIdentifier,
+        attemptNumber: 1,
+        authorizationRevision: 1,
+      },
+      environmentIdentifier,
+      executableIdentifier: "executor",
+    });
+    const sandboxRunner = new TieredSandboxCommandRunner({
+      workingDirectory: installRoot,
+      port: {
+        execute: async (commandInput) => {
+          const result = await processRunner.run({
+            command: commandInput.command,
+            workingDirectory: commandInput.workingDirectory,
+            timeoutMilliseconds: commandInput.timeoutMilliseconds,
+          });
+          return {
+            exitCode: result.exitCode,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            evidence: ["exit-code"],
+          };
+        },
+      },
+    });
+    return await new TieredAuthorizationExecutor({
+      store,
+      runner: sandboxRunner,
+    }).execute(input.requestIdentifier);
   }
   async getAgentProfile(agentInstanceIdentifier: string): Promise<{
     readonly displayName: string;
