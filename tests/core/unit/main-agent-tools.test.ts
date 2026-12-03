@@ -17,6 +17,7 @@ describe("主 Agent 控制面工具", () => {
       "listProjectArtifacts",
       "getArtifactSummary",
       "presentArtifact",
+      "createAuthorizationEnvelope",
       "presentAuthorizationSummary",
       "readConversationHistory",
       "requestCrossProjectCommunication",
@@ -167,5 +168,35 @@ describe("主 Agent 控制面工具", () => {
     );
     expect(presented.kind).toBe("success");
     if (presented.kind === "success") expect(presented.outputText).toContain("\"presented\":true");
+  });
+
+  it("①-c 主 Agent 创建任务信封只返回标识", async () => {
+    let received: Record<string, unknown> | null = null;
+    const port = createMainAgentToolPort({
+      listAgents: async () => [],
+      createSecondaryAgent: async () => { throw new Error("no"); },
+      removeAgent: async () => undefined,
+      createAuthorizationEnvelope: async (input) => {
+        received = input as Record<string, unknown>;
+        return { authorizationIdentifier: "auth-new" };
+      },
+    });
+    const result = await port.execute(
+      "createAuthorizationEnvelope",
+      JSON.stringify({
+        intentSummary: "转换视频",
+        allowedCapabilities: ["video.transcode"],
+        allowedWriteRoots: ["."],
+        allowedNetworkEndpoints: [],
+        maximumInstallBytes: 100,
+        maximumDurationSeconds: 60,
+        maximumRisk: "low",
+      }),
+      "call-envelope",
+      new AbortController().signal,
+    );
+    expect(result.kind).toBe("success");
+    if (result.kind === "success") expect(result.outputText).toContain("auth-new");
+    expect((received as { intentSummary?: unknown } | null)?.intentSummary).toBe("转换视频");
   });
 });

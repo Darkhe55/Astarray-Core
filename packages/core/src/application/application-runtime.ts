@@ -5018,7 +5018,41 @@ const controller = new MainController({
           ...(input.sectionAnchor === undefined ? {} : { sectionAnchor: input.sectionAnchor }),
         };
       },
-      listAgents: async (input) => {
+      createAuthorizationEnvelope: async (input) => {
+        const project =
+          registeredProjectRoots.find(
+            (candidate) =>
+              input.projectIdentifier === undefined ||
+              candidate.projectIdentifier === input.projectIdentifier,
+          ) ?? registeredProjectRoots[0];
+        if (project === undefined) {
+          throw new Error("没有可用项目根，无法创建授权信封。");
+        }
+        const authorizationIdentifier = "auth-" + randomUUID();
+        const coordinator = new TieredAuthorizationCoordinator({
+          store: new TieredAuthorizationStore({ stateDirectory }),
+        });
+        const issues = await coordinator.createEnvelope({
+          authorizationIdentifier,
+          projectIdentifier: project.projectIdentifier,
+          taskIdentifier: "task-" + randomUUID(),
+          projectRootPath: project.rootPath,
+          intentSummary: input.intentSummary,
+          allowedCapabilities: input.allowedCapabilities,
+          allowedWriteRoots: input.allowedWriteRoots,
+          allowedNetworkEndpoints: input.allowedNetworkEndpoints,
+          maximumInstallBytes: input.maximumInstallBytes,
+          maximumDurationSeconds: input.maximumDurationSeconds,
+          maximumRisk: input.maximumRisk,
+          isIrreversibleAllowed: input.isIrreversibleAllowed,
+          isAdministratorAllowed: input.isAdministratorAllowed,
+          expiresAtIso: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        });
+        if (issues.length > 0) {
+          throw new Error("授权信封非法：" + issues.join("；"));
+        }
+        return { authorizationIdentifier, projectIdentifier: project.projectIdentifier };
+      },      listAgents: async (input) => {
         const profiles = await agentProfileRegistry.list(input.projectIdentifier);
         return profiles.map((profile) => ({
           agentInstanceIdentifier: profile.agentInstanceIdentifier,

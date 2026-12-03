@@ -633,6 +633,18 @@ export interface MainControllerOptions {
     getProjectOverview?(input: {
       projectIdentifier?: string;
     }): Promise<unknown>;
+    createAuthorizationEnvelope?(input: {
+      projectIdentifier?: string;
+      intentSummary: string;
+      allowedCapabilities: ReadonlyArray<string>;
+      allowedWriteRoots: ReadonlyArray<string>;
+      allowedNetworkEndpoints: ReadonlyArray<string>;
+      maximumInstallBytes: number;
+      maximumDurationSeconds: number;
+      maximumRisk: "low" | "medium" | "high";
+      isIrreversibleAllowed: boolean;
+      isAdministratorAllowed: boolean;
+    }): Promise<unknown>;
     listArtifacts?(input: { projectIdentifier?: string }): Promise<unknown>;
     getArtifactSummary?(input: {
       projectIdentifier?: string;
@@ -5585,7 +5597,15 @@ export class MainController {
             ...(tooling.listArtifacts === undefined
               ? {}
               : {
-                  listArtifacts: async () =>
+                  createAuthorizationEnvelope:
+              tooling.createAuthorizationEnvelope === undefined
+                ? undefined
+                : async (toolInput) =>
+                    await tooling.createAuthorizationEnvelope!({
+                      ...(projectIdentifier === undefined ? {} : { projectIdentifier }),
+                      ...toolInput,
+                    }),
+            listArtifacts: async () =>
                     await tooling.listArtifacts!({
                       ...(projectIdentifier === undefined ? {} : { projectIdentifier }),
                     }),

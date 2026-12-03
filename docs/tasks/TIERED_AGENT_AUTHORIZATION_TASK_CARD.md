@@ -59,7 +59,7 @@
   - 指纹不一致；
   - 回执偏离。
 
-### T2 主 Agent 摘要卡\n\n- 已实现 `formatUserFacingAuthorizationSummary` / `toMainAgentAuthorizationSummary`；\n- 默认不含命令/包名/版本/日志；\n- GUI 卡片仍待接。
+### T2 主 Agent 摘要卡\n\n- 主 Agent 工具 `createAuthorizationEnvelope`：只创建任务信封，不执行；\n- 运行时生成 `auth-*`，绑定项目根，24h 过期。\n\n- 已实现 `formatUserFacingAuthorizationSummary` / `toMainAgentAuthorizationSummary`；\n- 默认不含命令/包名/版本/日志；\n- GUI 卡片仍待接。
 
 - 主 Agent 只拿 `UserFacingAuthorizationSummary`；
 - 卡片字段：
@@ -156,7 +156,7 @@
 ## 4. 验收
 
 - [x] T1 协议与单测（`tiered-authorization.ts`，5/5）
-- [~] T2 主 Agent 摘要卡（核心文本/结构 + GUI 卡 + 用户确认 + 二级审批 + 执行结果 + 路由集成测试完成）
+- [~] T2 主 Agent 摘要卡（摘要/确认/审批/执行/路由测试 + 主 Agent 创建信封完成）
 - [~] T3 L2 监管/升级（确定性自动决定 + 用户确认解锁完成；真实 Agent 提示待接）
 - [~] T4 指纹执行/回执（真实沙箱 + facade + 三级请求工具完成；回归/审计待做）
 - [ ] T5 简单/高级视图

@@ -37,6 +37,17 @@ export interface MainAgentToolPorts {
   readonly getProjectOverview?: () => Promise<unknown>;
   readonly listArtifacts?: () => Promise<unknown>;
   readonly getArtifactSummary?: (artifactId: string) => Promise<unknown>;
+  readonly createAuthorizationEnvelope?: (input: {
+    readonly intentSummary: string;
+    readonly allowedCapabilities: ReadonlyArray<string>;
+    readonly allowedWriteRoots: ReadonlyArray<string>;
+    readonly allowedNetworkEndpoints: ReadonlyArray<string>;
+    readonly maximumInstallBytes: number;
+    readonly maximumDurationSeconds: number;
+    readonly maximumRisk: "low" | "medium" | "high";
+    readonly isIrreversibleAllowed: boolean;
+    readonly isAdministratorAllowed: boolean;
+  }) => Promise<unknown>;
   readonly presentArtifact?: (input: {
     readonly artifactId: string;
     readonly sectionAnchor?: string;
@@ -140,6 +151,32 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
       },
       required: ["artifactId"],
     }),
+    delegateToolDescriptor(
+      "createAuthorizationEnvelope",
+      "创建用户任务信封（目标/范围/预算/风险），不执行命令。",
+      {
+        type: "object",
+        properties: {
+          intentSummary: { type: "string" },
+          allowedCapabilities: { type: "array", items: { type: "string" } },
+          allowedWriteRoots: { type: "array", items: { type: "string" } },
+          allowedNetworkEndpoints: { type: "array", items: { type: "string" } },
+          maximumInstallBytes: { type: "number" },
+          maximumDurationSeconds: { type: "number" },
+          maximumRisk: { type: "string", enum: ["low", "medium", "high"] },
+          isIrreversibleAllowed: { type: "boolean" },
+          isAdministratorAllowed: { type: "boolean" },
+        },
+        required: [
+          "intentSummary",
+          "allowedCapabilities",
+          "allowedWriteRoots",
+          "maximumInstallBytes",
+          "maximumDurationSeconds",
+          "maximumRisk",
+        ],
+      },
+    ),
     delegateToolDescriptor(
       "presentAuthorizationSummary",
       "向用户展示任务级授权摘要（不含命令/版本/日志）。",
@@ -294,6 +331,39 @@ export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
             return failure(callId, "overview-unavailable", "项目总览端口未装配。");
           }
           return success(callId, JSON.stringify(await ports.getProjectOverview()));
+        }
+        if (toolName === "createAuthorizationEnvelope") {
+          if (ports.createAuthorizationEnvelope === undefined) {
+            return failure(callId, "authorization-envelope-unavailable", "授权信封端口未装配。");
+          }
+          const intentSummary = parsed["intentSummary"];
+          const allowedCapabilities = parsed["allowedCapabilities"];
+          const allowedWriteRoots = parsed["allowedWriteRoots"];
+          const allowedNetworkEndpoints = parsed["allowedNetworkEndpoints"] ?? [];
+          const maximumRisk = parsed["maximumRisk"];
+          if (
+            typeof intentSummary !== "string" ||
+            !Array.isArray(allowedCapabilities) ||
+            !Array.isArray(allowedWriteRoots) ||
+            !Array.isArray(allowedNetworkEndpoints) ||
+            (maximumRisk !== "low" && maximumRisk !== "medium" && maximumRisk !== "high")
+          ) {
+            return failure(callId, "tool-arguments-invalid", "授权信封参数非法");
+          }
+          return success(
+            callId,
+            JSON.stringify(await ports.createAuthorizationEnvelope({
+              intentSummary,
+              allowedCapabilities: allowedCapabilities.map(String),
+              allowedWriteRoots: allowedWriteRoots.map(String),
+              allowedNetworkEndpoints: allowedNetworkEndpoints.map(String),
+              maximumInstallBytes: Number(parsed["maximumInstallBytes"]),
+              maximumDurationSeconds: Number(parsed["maximumDurationSeconds"]),
+              maximumRisk,
+              isIrreversibleAllowed: parsed["isIrreversibleAllowed"] === true,
+              isAdministratorAllowed: parsed["isAdministratorAllowed"] === true,
+            })),
+          );
         }
         if (toolName === "presentAuthorizationSummary") {
           const summary = parsed["summary"];
