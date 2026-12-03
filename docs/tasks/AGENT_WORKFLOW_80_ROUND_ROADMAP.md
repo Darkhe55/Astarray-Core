@@ -130,3 +130,7 @@
 - 80 轮是上限，不是要求凑满；每轮以可验收结果为准。
 - 领域工具包默认外置；Core/UI 只保留执行底座与包管理器。
 - 多模态模型能力与工具包分开配置，避免把模型权重塞进安装包。
+
+## 分层授权（2026-12-03 新增）
+
+- [TIERED_AGENT_AUTHORIZATION_TASK_CARD.md](TIERED_AGENT_AUTHORIZATION_TASK_CARD.md)
