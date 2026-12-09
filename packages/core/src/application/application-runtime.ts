@@ -5189,7 +5189,7 @@ const controller = new MainController({
       readConversationHistory: async (input) => {
         if (input.conversationIdentifier === undefined) return [];
         const missionsDirectory = path.join(stateDirectory, "missions");
-        let missionDirectories: string[] = [];
+        let missionDirectories: string[];
         try {
           missionDirectories = await readdir(missionsDirectory);
         } catch {

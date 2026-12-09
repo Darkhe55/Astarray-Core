@@ -103,7 +103,6 @@ describe("B7 失败矩阵", () => {
       }),
     ).rejects.toThrow(/过期/);
     const outside = approvedRecord("2099-01-01T00:00:00.000Z");
-    outside.installationPlan!.installRoot as string;
     await expect(
       executeApprovedInstallationPlan({
         record: { ...outside, installationPlan: { ...outside.installationPlan!, installRoot: "..\\outside" } },

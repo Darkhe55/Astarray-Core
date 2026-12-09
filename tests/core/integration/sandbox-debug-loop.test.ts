@@ -35,7 +35,7 @@ describe.skipIf(process.platform !== "win32")("debug repeated execution", () => 
     const controller = new ProcessExecutionController({ environmentRegistry: registry, store: new InMemoryProcessExecutionStore(), sandboxBackend: backend });
     const ownership: ProcessExecutionOwnership = { projectIdentifier: "p", agentInstanceIdentifier: "a", missionIdentifier: "m", taskIdentifier: "t", attemptNumber: 1, authorizationRevision: 1 };
     const results = [];
-    for (const [index, args] of [["/c", "exit 1"], ["/c", "echo fixed-content"]].entries()) {
+    for (const args of [["/c", "exit 1"], ["/c", "echo fixed-content"]]) {
       const started = await controller.start({ ownership, request: { environmentIdentifier: "debug-env", executableIdentifier: "cmd", arguments: args as string[], workingDirectory: ".", timeoutMilliseconds: 15000 } });
       let status = await controller.readStatus({ requestingAgentInstanceIdentifier: "a", executionId: started.executionId });
       for (let i = 0; i < 40 && status.status !== "succeeded" && status.status !== "failed"; i += 1) {

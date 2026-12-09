@@ -281,7 +281,7 @@ function failure(callId: string, errorCode: string, errorMessage: string): ToolC
 export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
   return {
     execute: async (toolName, argumentsJson, callId) => {
-      let parsed: Record<string, unknown> = {};
+      let parsed: Record<string, unknown>;
       try {
         parsed = JSON.parse(argumentsJson) as Record<string, unknown>;
       } catch {

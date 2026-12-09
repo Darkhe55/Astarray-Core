@@ -172,7 +172,6 @@ export class ArtifactManifestStore {
     if (!isInsideRoot(rootRealPath, fileRealPath)) {
       fail("文档文件越出项目根目录：" + manifest.artifactPath);
     }
-    const stats = await fs.stat(fileRealPath);
     const currentHash = await hashFile(fileRealPath);
     if (currentHash !== manifest.contentHash) {
       fail("文档文件已变更，hash 与 manifest 不一致。");
