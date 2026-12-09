@@ -2782,6 +2782,49 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   /** 创建会话（冻结状态迁移：idle → closed）。 */
   /**
+   * COMM-01-02（2026-12-09）：**待用户处理项**的读取与处置（UI 徽标/抽屉用）。
+   *
+   * 只读存储 + 只允许"标记已处理"一种写操作；未装配状态目录时显式失败（不伪造空列表）。
+   */
+  async listPendingUserPendingItems(): Promise<ReadonlyArray<UserPendingItem>> {
+    if (this.stateDirectory === null) {
+      throw new Error("状态目录未装配：无法读取待用户处理项。");
+    }
+    const store = new UserPendingItemsStore({ stateDirectory: this.stateDirectory });
+    return await store.listPending();
+  }
+
+  /** 已处理历史（只读；UI "处理历史"面板用）。 */
+  async listUserPendingItemHistory(): Promise<ReadonlyArray<UserPendingItem>> {
+    if (this.stateDirectory === null) {
+      throw new Error("状态目录未装配：无法读取待用户处理项历史。");
+    }
+    const store = new UserPendingItemsStore({ stateDirectory: this.stateDirectory });
+    const all = await store.listAll();
+    return all.filter((item) => item.resolvedAtIso !== null);
+  }
+
+  /** 标记已处理：**必须带备注**（空备注/未知条目 ⇒ 明确失败）。 */
+  async resolveUserPendingItem(input: {
+    itemIdentifier: string;
+    resolutionNote: string;
+    resolvedAtIso?: string;
+  }): Promise<{ updated: boolean }> {
+    if (this.stateDirectory === null) {
+      throw new Error("状态目录未装配：无法处置待用户处理项。");
+    }
+    if (typeof input.resolutionNote !== "string" || input.resolutionNote.trim() === "") {
+      throw new Error("标记已处理必须填写备注。");
+    }
+    const store = new UserPendingItemsStore({ stateDirectory: this.stateDirectory });
+    return await store.markResolved({
+      itemIdentifier: input.itemIdentifier,
+      resolvedAtIso: input.resolvedAtIso ?? new Date().toISOString(),
+      resolutionNote: input.resolutionNote.trim(),
+    });
+  }
+
+  /**
    * SENSITIVE-VIEW-01（2026-12-09）：用户**聚焦**占位符时申请一次性揭示凭证。
    *
    * 模型侧永远拿不到原文；只有持有该凭证的本地调用方能在有效期内取一次原文。
@@ -8057,6 +8100,11 @@ export { FeedbackMessageRejectedError } from "./feedback-process/transport.js";
  * `<state>/user-pending/items.jsonl`（那会把 UI 与核心内部布局耦合）。
  * 读写语义与核心一致：追加幂等、标记已处理保留历史、坏存储 fail-closed。
  */
+import {
+  UserPendingItemsStore,
+  type UserPendingItem,
+} from "./feedback-process/user-pending-items-store.js";
+
 export {
   UserPendingItemsStore,
   type UserPendingItem,
