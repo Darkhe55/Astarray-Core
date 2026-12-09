@@ -13,7 +13,13 @@ import {
 const directories: string[] = [];
 afterEach(async () => {
   await Promise.all(
-    directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
+    directories.splice(0).map((directory) =>
+      /**
+       * 2026-12-09：Linux CI 实测 `ENOTEMPTY` —— 清理时仍有异步写（状态目录）。
+       * 加 maxRetries 让删除重试；**断言不变**（仍要求目录被删除）。
+       */
+      rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
+    ),
   );
 });
 
