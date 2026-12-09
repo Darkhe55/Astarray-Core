@@ -197,6 +197,10 @@ describe("生产装配：敏感内容禁读与重复读取时间锁", () => {
     expect(toolResultPayload).not.toContain(FAKE_SECRET);
     expect(toolResultPayload).toContain("[[SECRET:");
     expect(toolResultPayload).not.toContain("sensitive-content-read-denied");
+    /** 端到端不变量：**发往模型的每一个请求体**都不得包含原文（不只是工具结果那一条）。 */
+    for (const body of server.receivedBodies) {
+      expect(body).not.toContain(FAKE_SECRET);
+    }
 
     /** 用户聚焦：占位符可经凭证揭示原文；模型侧从未见过原文。 */
     const placeholder = toolResultPayload.match(/\[\[SECRET:[^\]\\"]+?\]\]/u)?.[0] ?? null;

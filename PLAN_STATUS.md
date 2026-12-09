@@ -9801,3 +9801,10 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >
 > - public-sdk 导出 `parseSensitivePlaceholders`（文本/占位符片段、规则名、序号），供 TUI/GUI 共用同一解析口径。
 > - 反例 5 条（含"与打码器往返一致"）；typecheck/lint 0。
+
+> **2026-12-09 续：回访路径改为打码（与读取策略对齐）**
+>
+> - `ContextRecallController.maskingVault`：装配保险库 ⇒ 胶囊摘要/证据/片段打码入结果（含 `maskedSensitiveCount`），
+>   未装配 ⇒ 仍"命中即丢弃"；运行时已注入保险库。
+> - 反例 3 条（打码+揭示 / 无库拒绝 / 无胶囊不产占位符）；端到端补"每个 Provider 请求体不含原文"。
+> - 全量 1120 files / 6870+ tests 全过（详见提交记录）。

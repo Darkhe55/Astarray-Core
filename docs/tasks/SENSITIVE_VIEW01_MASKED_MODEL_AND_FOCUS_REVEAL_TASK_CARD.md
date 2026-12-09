@@ -88,3 +88,12 @@
 - public-sdk 新增 `parseSensitivePlaceholders(text)`：把含占位符的文本拆成 `text` / `placeholder` 片段
   （含 `ruleName`/`ordinal`），作为 UI 的**单一解析口径**，避免各端各写一套正则；
 - 5 条反例（正常拆分/无占位符/形似但非法/多占位符/与打码器往返一致）通过。
+
+## 10. 回访路径对齐（2026-12-09 续）
+
+- `ContextRecallController` 新增 `maskingVault`：装配保险库时，回访结果**不再整体丢弃**，
+  而是把胶囊摘要/未决项/证据/有界片段中的敏感片段替换为占位符（原文进保险库，用户聚焦可揭示）；
+  未装配保险库 ⇒ 保持既有"命中即丢弃"（fail-closed）。
+- 结果新增 `maskedSensitiveCount` / `redactionNote`（只含规则名与数量）。
+- 反例 3 条：打码 + 聚焦揭示、无保险库仍拒绝、无胶囊时不产生占位符；全部通过。
+- 端到端：`sensitive-content-production-wiring` 追加不变量——**发往模型的每个请求体**都不含原文。

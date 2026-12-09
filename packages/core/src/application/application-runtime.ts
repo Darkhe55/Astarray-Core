@@ -3258,6 +3258,8 @@ export async function createApplicationRuntime(
         baseDirectory: stateDirectory,
         callerAgentInstanceId,
       }),
+      /** SENSITIVE-VIEW-01：回访结果打码（不再整体丢弃敏感内容）。 */
+      maskingVault: sensitivePlaceholderVault,
     });
   const humanVerificationController = new HumanVerificationController({
     baseDirectory: stateDirectory,

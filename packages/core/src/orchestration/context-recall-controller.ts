@@ -17,6 +17,10 @@ import {
   type ContextRecallRequest,
 } from "./context-closure-schemas.js";
 import type { ContextClosureCapsuleStore } from "./context-closure-capsule-store.js";
+import {
+  maskSensitiveTextWithPlaceholders,
+  type SensitivePlaceholderVault,
+} from "../tools/sensitive-placeholder-masking.js";
 
 export const DEFAULT_RECALL_COOLDOWN_MILLISECONDS = 30_000;
 export const DEFAULT_MAXIMUM_RECALLS_PER_TASK_EXECUTION = 3;
@@ -53,6 +57,13 @@ export interface ContextRecallControllerOptions {
   maximumRecallsPerTaskExecution?: number;
   /** 本地敏感内容判定（DLP/名称策略）；命中即丢弃整个回访结果。 */
   containsSensitiveContent?: (text: string) => boolean;
+  /**
+   * SENSITIVE-VIEW-01（2026-12-09，用户决策）：打码保险库。
+   *
+   * 装配后：回访结果命中敏感内容**不再整体丢弃**，而是把胶囊摘要/证据/片段替换为占位符
+   * （模型只见占位符，原文只进内存保险库，用户聚焦可揭示）。未装配 ⇒ 保持"命中即丢弃"。
+   */
+  maskingVault?: SensitivePlaceholderVault | null;
   nodeIndexProvider?: (
     ownerAgentInstanceId: string,
     contextNodeIdentifier: string,
@@ -85,6 +96,10 @@ export type ContextRecallResult =
       remainingTokenCount: number;
       budgetExhausted: boolean;
       nextTierAvailable: ContextRecallTier | null;
+      /** SENSITIVE-VIEW-01：本次结果中被替换为占位符的片段数（0 表示无）。 */
+      maskedSensitiveCount?: number;
+      /** SENSITIVE-VIEW-01：打码说明（只含规则名与数量，不含原文）。 */
+      redactionNote?: string;
     };
 
 export interface RecallLedgerEntry {
@@ -98,6 +113,7 @@ export class ContextRecallController {
   private readonly recallCooldownMilliseconds: number;
   private readonly maximumRecallsPerTaskExecution: number;
   private readonly containsSensitiveContent: (text: string) => boolean;
+  private readonly maskingVault: SensitivePlaceholderVault | null;
   private readonly nodeIndexProvider: NonNullable<
     ContextRecallControllerOptions["nodeIndexProvider"]
   >;
@@ -118,6 +134,7 @@ export class ContextRecallController {
       options.maximumRecallsPerTaskExecution ?? DEFAULT_MAXIMUM_RECALLS_PER_TASK_EXECUTION;
     this.containsSensitiveContent =
       options.containsSensitiveContent ?? defaultContainsSensitiveContent;
+    this.maskingVault = options.maskingVault ?? null;
     this.nodeIndexProvider = options.nodeIndexProvider ?? (async () => null);
     this.fullFragmentProvider = options.fullFragmentProvider ?? (async () => null);
   }
@@ -212,7 +229,10 @@ export class ContextRecallController {
       capsule?.outputSummary ?? "",
       ...selectedEvidence,
     ];
-    if (candidateTexts.some((candidate) => this.containsSensitiveContent(candidate))) {
+    if (
+      this.maskingVault === null &&
+      candidateTexts.some((candidate) => this.containsSensitiveContent(candidate))
+    ) {
       return {
         status: "refused",
         errorCode: "sensitive-content-read-denied",
@@ -357,6 +377,35 @@ export class ContextRecallController {
     input: { callerAgentInstanceId: string; request: unknown };
   }): Promise<ContextRecallResult> {
     const estimatedTokenCount = input.request.maximumTokenCount - input.remainingTokenCount;
+    /**
+     * SENSITIVE-VIEW-01：装配保险库时对**返回给模型**的文本打码——
+     * 胶囊摘要、证据、有界片段；原文只进保险库，用户聚焦才可揭示。
+     */
+    let maskedCount = 0;
+    const maskedRules = new Set<string>();
+    const maskText = (value: string): string => {
+      const vault = this.maskingVault;
+      if (vault === null || value.length === 0) return value;
+      const masked = maskSensitiveTextWithPlaceholders({ text: value });
+      if (!masked.isMasked) return value;
+      vault.store(masked.entries);
+      maskedCount += masked.entries.length;
+      for (const name of masked.matchedRuleNames) maskedRules.add(name);
+      return masked.maskedText;
+    };
+    const maskedCapsule =
+      input.capsule === null
+        ? null
+        : {
+            ...input.capsule,
+            finalDecisionSummary: maskText(input.capsule.finalDecisionSummary),
+            inputSummary: maskText(input.capsule.inputSummary),
+            outputSummary: maskText(input.capsule.outputSummary),
+            unresolvedItems: input.capsule.unresolvedItems.map(maskText),
+          };
+    const maskedEvidence = input.selectedEvidence.map(maskText);
+    const maskedFragment =
+      input.boundedFullFragment === null ? null : maskText(input.boundedFullFragment);
     this.ledgerByCallerAndNode.set(input.ledgerKey, {
       returnedAtMilliseconds: input.nowMilliseconds,
       tier: input.tier,
@@ -379,13 +428,18 @@ export class ContextRecallController {
       status: "ok",
       tier: input.tier,
       nodeIndex: input.nodeIndex,
-      capsule: input.capsule,
-      selectedEvidence: input.selectedEvidence,
-      boundedFullFragment: input.boundedFullFragment,
+      capsule: maskedCapsule,
+      selectedEvidence: maskedEvidence,
+      boundedFullFragment: maskedFragment,
       estimatedTokenCount,
       remainingTokenCount: input.remainingTokenCount,
       budgetExhausted: input.budgetExhausted,
       nextTierAvailable: input.nextTierAvailable,
+      maskedSensitiveCount: maskedCount,
+      redactionNote:
+        maskedCount === 0
+          ? ""
+          : `已打码 ${String(maskedCount)} 处：${[...maskedRules].join(", ")}`,
     };
   }
 }
