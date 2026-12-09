@@ -1,3 +1,6 @@
+import os from "node:os";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -22,7 +25,8 @@ function envelope(overrides: Partial<UserAuthorizationEnvelope> = {}): UserAutho
     authorizationIdentifier: "auth-1",
     projectIdentifier: "p1",
     taskIdentifier: "t1",
-    projectRootPath: "C:\\projects\\demo",
+    /** 2026-12-09：原写死 Windows 路径 ⇒ Linux CI 上"越界路径"会被当成项目内相对名。改用临时目录，两平台都落在项目根之外。 */
+    projectRootPath: path.join(os.tmpdir(), "astarray-auth-project"),
     intentSummary: "把视频转成 mp4",
     allowedCapabilities: ["video.transcode"],
     allowedWriteRoots: ["."],
@@ -103,7 +107,7 @@ describe("分层授权协议", () => {
       envelope: envelope(),
       request: request({
         capability: "system.admin",
-        installRoot: "C:\\Windows\\Temp\\x",
+        installRoot: path.join(os.tmpdir(), "astarray-outside-install"),
         networkEndpoints: ["https://evil.example.com"],
         estimatedBytes: 999 * 1024 * 1024,
         risk: "high",
@@ -248,7 +252,7 @@ describe("分层授权协议", () => {
 
     const denied = buildSupervisorAuthorizationDecision({
       envelope: envelope(),
-      request: request({ installRoot: "C:\\Windows\\Temp\\x" }),
+      request: request({ installRoot: path.join(os.tmpdir(), "astarray-outside-install") }),
       userDecision: null,
       nowIso: "2026-12-03T00:00:00.000Z",
     });

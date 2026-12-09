@@ -121,7 +121,7 @@ describe("分层授权状态机", () => {
     const coordinator = await createCoordinator();
     await coordinator.createEnvelope(envelope());
     const submitted = await coordinator.submitRequest(
-      request({ installRoot: "C:\\Windows\\Temp\\x" }),
+      request({ installRoot: path.join(os.tmpdir(), "astarray-outside-install") }),
     );
     expect(submitted.status).toBe("blocked");
     expect(submitted.evaluation.issues.join("；")).toContain("安装根");
