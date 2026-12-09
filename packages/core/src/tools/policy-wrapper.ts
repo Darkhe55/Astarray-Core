@@ -22,6 +22,7 @@ import type { ArtifactManifestStore } from "../orchestration/artifact-manifest-s
 import type { EnvironmentProposalStore } from "../orchestration/environment-proposal-store.js";
 import type { ProtectedStoragePolicy } from "./protected-storage-policy.js";
 import type { SensitiveContentAccessPolicy } from "./sensitive-content-access-policy.js";
+import type { SensitivePlaceholderVault } from "./sensitive-placeholder-masking.js";
 import type { ReadSuppressionLedger } from "./read-suppression-ledger.js";
 import type { EvidenceSearchAgentPort } from "./evidence-search-agent-port.js";
 import type { EvidenceQueryGuard } from "./evidence-search-agent-port.js";
@@ -98,6 +99,11 @@ export interface PolicyWrapperOptions {
    * 路径身份 + 内容 DLP 检查；**未装配即放行**，因此生产装配必须注入。
    */
   sensitiveContentAccessPolicy?: SensitiveContentAccessPolicy | null;
+  /**
+   * SENSITIVE-VIEW-01（2026-12-09）：读取类工具的打码保险库。
+   * 装配后命中敏感内容改为"占位符 + 内存保险库"，未装配保持既有命中即拒。
+   */
+  sensitivePlaceholderVault?: SensitivePlaceholderVault | null;
   /**
    * SEC-02-03（2026-10-28）：生产装配必须要求敏感策略存在（缺失即拒绝读取）。
    * 缺省 false 只为兼容既有测试替身。
@@ -499,6 +505,9 @@ export class PolicyWrapper implements ToolPort {
             this.options.collaborationInboxReadPort ?? null,
           sensitiveContentAccessPolicy:
             this.options.sensitiveContentAccessPolicy ?? null,
+          /** SENSITIVE-VIEW-01：打码保险库（未装配 ⇒ 保持命中即拒）。 */
+          sensitivePlaceholderVault:
+            this.options.sensitivePlaceholderVault ?? null,
           /** SEC-02-03：把"生产必须要求策略"透传给内置工具执行上下文。 */
           requireSensitiveContentPolicy:
             this.options.requireSensitiveContentPolicy === true,

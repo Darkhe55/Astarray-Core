@@ -29,6 +29,10 @@ import type { BackupVault } from "./backup-vault.js";
 import type { DiagnosticClusterService } from "../orchestration/diagnostic-cluster-service.js";
 import { executeDiagnosticClusterAction } from "../orchestration/diagnostic-cluster-tools.js";
 import type { ProtectedStoragePolicy } from "./protected-storage-policy.js";
+import {
+  maskSensitiveTextWithPlaceholders,
+  type SensitivePlaceholderVault,
+} from "./sensitive-placeholder-masking.js";
 import type { GenericToolFileOperation } from "./protected-storage-policy.js";
 import type { TaskSequenceStatusController } from "../orchestration/task-sequence-controllers.js";
 import type { CollaborationInboxReadPort } from "../orchestration/collaboration-inbox-read.js";
@@ -147,6 +151,14 @@ export interface BuiltinToolExecutionContext {
    * `policy-wrapper` 透传 `true`。
    */
   requireSensitiveContentPolicy?: boolean;
+  /**
+   * SENSITIVE-VIEW-01（2026-12-09，用户决策）：**读取类工具的打码保险库**。
+   *
+   * 装配后：读取命中敏感内容时**不再整体拒绝**，而是把敏感片段替换为占位符
+   * （模型只见占位符）；原文只进内存保险库，用户聚焦时经 issueFocusToken/
+   * revealWithFocusToken 揭示。未装配 ⇒ 保持既有"命中即拒"。
+   */
+  sensitivePlaceholderVault?: SensitivePlaceholderVault | null;
   /**
    * T07B：反自指读取账本（同源重复读取未变化内容时抑制；
    * 敏感内容禁读优先于时间锁）。
@@ -629,7 +641,13 @@ export async function executeBuiltinTool(
       await resolveAndAssertAccess(executionContext, filePath, "read");
       const resolvedPath = await resolveAndAssertAccess(executionContext, filePath, "read");
       // T06C：全模式敏感内容禁读（读取前 + 内容 DLP 双检）——优先于时间锁与视图
-      await assertSensitiveContentAllowed(executionContext, resolvedPath, null);
+      /**
+       * SENSITIVE-VIEW-01：装配了打码保险库 ⇒ 路径级命中不再提前拒绝（稍后整文件打码）；
+       * 未装配 ⇒ 保持既有"读取前即拒"。
+       */
+      if ((executionContext.sensitivePlaceholderVault ?? null) === null) {
+        await assertSensitiveContentAllowed(executionContext, resolvedPath, null);
+      }
       // READ-FORMAT-05：视图感知参数哈希（路径+范围+视图参数+策略版本，ADR-0042 §7.2）
       const { defaultReadFormatStrategyRegistry } = await import(
         "./read-format/read-format-strategies.js"
@@ -653,7 +671,39 @@ export async function executeBuiltinTool(
         readViewParameterHash,
       );
       const content = await readFile(resolvedPath, "utf8");
-      await assertSensitiveContentAllowed(executionContext, resolvedPath, content);
+      /**
+       * SENSITIVE-VIEW-01：装配了打码保险库 ⇒ **打码代替禁读**（模型只见占位符，
+       * 原文只进内存保险库，用户聚焦才可揭示）；未装配 ⇒ 既有"命中即拒"。
+       */
+      let contentForView = content;
+      let redactionNote = "";
+      const maskingVault = executionContext.sensitivePlaceholderVault ?? null;
+      const readPolicy = resolveSensitiveContentPolicy(executionContext, "读取内容");
+      if (maskingVault !== null && readPolicy !== null) {
+        const evaluation = await readPolicy.evaluateSensitiveRead({
+          canonicalPath: resolvedPath,
+          content,
+        });
+        if (evaluation.kind === "path") {
+          const placeholder = `[[SECRET:file:${evaluation.category}:1]]`;
+          maskingVault.store([{ placeholder, secretText: content }]);
+          contentForView = placeholder;
+          redactionNote = `\n[敏感文件已打码：${evaluation.category}]`;
+        } else if (evaluation.kind === "content") {
+          const masked = maskSensitiveTextWithPlaceholders({ text: content });
+          if (masked.isMasked) {
+            maskingVault.store(masked.entries);
+            contentForView = masked.maskedText;
+            redactionNote = `\n[已打码 ${String(masked.entries.length)} 处：${masked.matchedRuleNames.join(", ")}]`;
+          }
+        } else if (evaluation.kind === "scan-incomplete" || evaluation.kind === "scan-error") {
+          maskingVault.store([{ placeholder: "[[SECRET:unscanned:1]]", secretText: content }]);
+          contentForView = "[[SECRET:unscanned:1]]";
+          redactionNote = `\n[无法判定敏感内容（${evaluation.kind}）：已按打码处理]`;
+        }
+      } else {
+        await assertSensitiveContentAllowed(executionContext, resolvedPath, content);
+      }
       /**
        * READ-FORMAT：敏感检查（完整原文）之后才生成视图；视图不修改源文件。
        * MERGE-01-02：`format: "text"` 强制**原文视图**（逐字节）。
@@ -663,7 +713,7 @@ export async function executeBuiltinTool(
        */
       const readView = defaultReadFormatStrategyRegistry.buildReadView({
         filePath: resolvedPath,
-        sourceText: content,
+        sourceText: contentForView,
         shouldIncludeComments: isForcedPlainTextFormat ? true : shouldIncludeComments,
         shouldIncludeImports: isForcedPlainTextFormat ? true : shouldIncludeImports,
         isSensitiveCheckApplied: true,
@@ -691,7 +741,7 @@ export async function executeBuiltinTool(
         });
       }
       return {
-        outputText: formatReadFileViewOutput(readView),
+        outputText: `${formatReadFileViewOutput(readView)}${redactionNote}`,
         isSideEffectFree: true,
       };
     }

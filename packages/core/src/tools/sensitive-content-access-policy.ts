@@ -309,6 +309,50 @@ export class SensitiveContentAccessPolicy {
   }
 
   /**
+   * SENSITIVE-VIEW-01（2026-12-09）：**只判定、不拒绝**的读取评估。
+   *
+   * 供"打码代替禁读"的新策略使用：调用方拿到判定后自行决定打码/拒绝，
+   * 本方法不抛错（扫描器异常仍会向上抛，由调用方 fail-closed）。
+   */
+  async evaluateSensitiveRead(input: {
+    canonicalPath: string;
+    content?: string;
+  }): Promise<
+    | { kind: "clean" }
+    | { kind: "path"; category: string }
+    | { kind: "content"; categories: ReadonlyArray<string> }
+    | { kind: "scan-incomplete"; reason: string }
+    | { kind: "scan-error"; reason: string }
+  > {
+    const pathMatch = await this.identifySensitiveResource(input.canonicalPath);
+    if (pathMatch !== null) {
+      return { kind: "path", category: pathMatch.category };
+    }
+    if (input.content === undefined) return { kind: "clean" };
+    const detailedResult = await this.dlpScanner.scanTextContentDetailed?.({
+      content: input.content,
+      sourceName: input.canonicalPath,
+    });
+    if (detailedResult === undefined) {
+      const contentMatch = await this.dlpScanner.scanTextContent({
+        content: input.content,
+        sourceName: input.canonicalPath,
+      });
+      return contentMatch.isSensitive
+        ? { kind: "content", categories: [contentMatch.matchedRuleCategory ?? "dlp:unknown"] }
+        : { kind: "clean" };
+    }
+    if (detailedResult.outcome === "clean") return { kind: "clean" };
+    if (detailedResult.outcome === "incomplete") {
+      return { kind: "scan-incomplete", reason: detailedResult.limitReason ?? "dlp:scan-incomplete" };
+    }
+    if (detailedResult.outcome === "error") {
+      return { kind: "scan-error", reason: detailedResult.limitReason ?? "dlp:scan-error" };
+    }
+    return { kind: "content", categories: detailedResult.matchedRuleIdentifiers };
+  }
+
+  /**
    * 读取前强制检查：命中敏感路径或内容疑似凭据（DLP）→ 抛
    * sensitive-content-read-denied。内容未提供时只做路径检查。
    */

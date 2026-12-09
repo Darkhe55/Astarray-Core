@@ -1,0 +1,82 @@
+# SENSITIVE-VIEW-01：敏感信息模型侧打码 + 用户聚焦查看（2026-12-09）
+
+日期：2026-12-09。状态：`implemented-unverified`（2026-12-09 核销：Core 打码器/保险库/聚焦凭证/readFile 接线已完成；UI 聚焦交互待 UI 仓）。
+
+> 本卡由用户直接决定：**产品策略改为"模型侧只可见打码版；用户侧默认占位符，只有用户聚焦时才显示具体内容，
+> 失焦/超时自动回退屏蔽"**，并要求"给读取类工具增加敏感信息用占位符替换的机制"。
+
+## 1. 策略（产品口径，必须一致）
+
+| 侧 | 可见内容 | 默认 | 触发切换 |
+|---|---|---|---|
+| **模型侧**（prompt、工具结果、召回、摘要） | 只有**占位符**（如 `[[SECRET:vcs:github-token-classic:1]]`） | 打码 | 无——模型侧**永不**返回原文 |
+| **用户侧**（TUI/GUI 渲染） | 默认占位符 | 打码 | **用户聚焦**该占位符：显示原文；**失焦 / 超时 / 关闭面板** ⇒ 立即回退占位符 |
+| 本地存储 | 原文仍在本机（读取源文件/执行记录），**不新增明文副本** | — | 仅内存保险库，短 TTL |
+| 日志 / 审计 / 遥测 | **永不**包含原文或占位符→原文映射 | 打码 | 无 |
+
+## 2. 范围
+
+**本轮（Core）**
+1. 打码器：`maskSensitiveText` —— 用既有凭据检测器规则把敏感片段替换为**稳定占位符**，并回报计数与规则标识（不含原文）；
+2. 本地保险库：`SensitivePlaceholderVault` —— 占位符→原文映射**只在内存**、单会话、条目上限、TTL；
+3. 聚焦凭证：`issueFocusToken` / `revealWithFocusToken` —— **只有**持有一次性短时凭证的本地调用方能取原文；
+4. 接线读取类工具：`readFile`、`searchProjectText`、`gitReadonlyView` 的**文本结果**经打码后返回，并附 `redactionSummary`；
+5. fail-closed：扫描 `incomplete`/`error` ⇒ 结果替换为"无法判定，已按打码处理"提示，**不返回原文**。
+
+**后续（私有 UI 仓，另卡）**
+- TUI/GUI 占位符渲染、点击/聚焦切换、失焦与 TTL 回退、桌面端一致；
+- 用户可见的"为什么打码 / 规则说明"提示。
+
+## 3. 非目标
+
+- 不改变执行输出既有的 block 策略（EXEC 仍默认拒绝非 clean 正文）；
+- 不把原文写入任何持久化文件（保险库不落盘）；
+- 不新增"模型侧可解密"能力（模型拿不到凭证，也拿不到映射）。
+
+## 4. 密钥与失效方向
+
+1. 占位符**不可逆推**原文（映射只在保险库存）；
+2. 凭证：单次使用、TTL（缺省 60s）、只对**一个**占位符有效；
+3. 保险库：条目上限（缺省 256）、整体 TTL（缺省 10 分钟）、会话隔离（跨 Agent 不可取）；
+4. 任何参数非法（TTL≤0、上限非正整数、空占位符）⇒ 抛 `DomainError`，不静默降级。
+
+## 5. 反例（先写，必须红）
+
+1. 打码后结果**不含**原文子串；占位符含规则标识与序号；
+2. 同一内容多次打码在同一会话内**序号稳定**（同规则同片段复用同一占位符），不同规则不串号；
+3. `revealWithFocusToken` 无凭证/错占位符/过期/已用过 ⇒ 全部拒绝且不返回原文；
+4. 保险库超上限淘汰最旧；TTL 到期后取不到；
+5. 跨 Agent 会话取不到别的 Agent 的占位符原文；
+6. `readFile` 结果：命中敏感内容时返回占位符 + `redactionSummary`，**原文不出现**；
+7. 扫描 `incomplete`（超预算）⇒ 结果整体替换为打码提示，不返回原文；
+8. 日志/审计路径不含原文（用现有 redaction 测试守住，不新增正文记录）。
+
+## 6. 验收
+
+- 自动：上述 8 条反例 + 既有门禁（typecheck/lint/全量/test:scripts/隐私/解耦）；
+- 人工：TUI/GUI 聚焦显示、失焦回退（UI 仓验收）；
+- 证据：卡内追加"核销结果"段 + 提交哈希 + 双格 CI run。
+
+## 7. 依赖
+
+- 凭据检测器注册表（`tools/credential-detector-registry.ts`）的 `maskingPattern`/`maskingReplacement`：单一来源，不另维护规则；
+- 既有读侧扫描标注（`buildReadSideContentScanLabel`）继续保留，作为"读时检查过"的证据；
+- UI 聚焦交互需要 Core 暴露的 `issueFocusToken`/`revealWithFocusToken`（本轮提供）。
+
+## 8. 核销结果（2026-12-09）
+
+- 新增 `packages/core/src/tools/sensitive-placeholder-masking.ts`：
+  `maskSensitiveTextWithPlaceholders`（**单遍匹配原文**，避免后规则把前占位符再包一层）、
+  `SensitivePlaceholderVault`（内存、单会话、条目上限 256、条目 TTL 10min、聚焦凭证一次性 60s、上限 64）。
+- `sensitive-content-access-policy.ts` 新增 `evaluateSensitiveRead`（只判定不拒绝：clean/path/content/scan-incomplete/scan-error）。
+- `builtins.ts` 的 `readFile`：装配保险库 ⇒ **打码代替禁读**（路径级整文件占位符、内容级逐片段占位符、
+  扫描不完整/出错 ⇒ 整体占位符），未装配 ⇒ 保持"命中即拒"；视图基于打码文本，末尾附打码说明（不含原文）。
+- `policy-wrapper.ts` + `application-runtime.ts` + `public-sdk.ts`：运行时构造保险库并透传；
+  门面暴露 `issueSensitiveFocusToken` / `revealSensitiveText`（凭证一次性、短时；失败返回原因）。
+- 反例：`tests/core/unit/sensitive-view01-placeholder-masking.test.ts`（8 条）+
+  `tests/core/integration/sensitive-view01-readfile-masking.test.ts`（3 条）+
+  生产接线用例改为"只回填占位符 + 聚焦揭示 + 凭证一次性"。
+- 门禁：typecheck/lint 0；全量（排除 12 个本机环境受限文件）**1115 files / 6857 tests 全过**；
+  test:scripts 74/74；隐私/解耦 ok。
+- **未完成**：UI 侧聚焦交互（默认占位符、聚焦显示、失焦/TTL 回退）在私有 UI 仓另卡；
+  搜索类工具（searchProjectText / gitReadonlyView）的打码接线未做（仅 readFile）。

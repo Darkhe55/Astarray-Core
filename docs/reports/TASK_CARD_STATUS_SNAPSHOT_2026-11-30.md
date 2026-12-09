@@ -2,14 +2,14 @@
 
 - 生成方式：`node scripts/report-task-card-status.mjs`（只读扫描 `docs/tasks/*.md`）。
 - 口径：只解析标题附近的“状态：…”，**不改卡**；无法解析的记 `missing`（不猜）。
-- 卡数：68。
+- 卡数：69。
 
 ## 汇总
 
 | 状态桶 | 数量 |
 |---|---|
 | done | 0 |
-| implemented-unverified | 22 |
+| implemented-unverified | 23 |
 | in_progress | 17 |
 | pending | 5 |
 | blocked | 0 |
@@ -76,6 +76,7 @@
 | SEC02_CHANNEL_MATRIX.md | SEC-02-06 类型 × 模型可见通道矩阵 | （未解析到状态行） | missing |
 | SEC02_CREDENTIAL_COVERAGE.md | SEC-02-05 凭据类型覆盖表 | （未解析到状态行） | missing |
 | SEC02_LOCAL_SCAN_COVERAGE.md | SEC-02：本地敏感扫描完整性与外发边界 | in_progress（2026-11-23 对账）：01–07 部分交付 | in_progress |
+| SENSITIVE_VIEW01_MASKED_MODEL_AND_FOCUS_REVEAL_TASK_CARD.md | SENSITIVE-VIEW-01：敏感信息模型侧打码 + 用户聚焦查看（2026-12-09） | implemented-unverified | implemented-unverified |
 | SESSION_SUMMARY_AND_STEERING_TASK_CARDS.md | 长会话摘要与运行中引导：四组任务卡 | in_progress | in_progress |
 | SMART01_INSTRUCTION_WINDOW_AND_DEADLINE.md | SMART01_INSTRUCTION_WINDOW_AND_DEADLINE.md | （未解析到状态行） | missing |
 | SMART01_INSTRUCTION_WINDOW_AND_MAIN_RESPONSIVENESS_TASK_CARD.md | SMART-01：智能指令窗口与主 Agent 响应期限 | in_progress | in_progress |

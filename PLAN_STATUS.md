@@ -9781,3 +9781,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 现状（68 张）：implemented-unverified 22、in_progress 17、pending 5、other 4（非卡文档）、missing 20（非卡文档）。
 > - 未做（如实）：`implemented-unverified` 不改 done；非卡文档不补状态；B6R10「未通过」待你决定重开/归档。
 > - 顺带修复：`lint` 5 条既有错误（行为不变），门禁恢复可绿。
+
+> **2026-12-09 用户决策：敏感信息改为"模型侧只见打码版 + 用户聚焦查看"**
+>
+> - 策略：模型侧永不返回原文；用户侧默认占位符，聚焦才显示、失焦/超时回退。
+> - Core 交付：占位符打码器（单遍、稳定序号）+ 内存保险库（单会话/上限/TTL）+ 一次性聚焦凭证 +
+>   `readFile` 接线（打码代替禁读，未装配保险库保持旧行为）+ 门面 `issueSensitiveFocusToken`/`revealSensitiveText`。
+> - 反例：11 条新用例；生产接线用例改判为"只回填占位符 + 可聚焦揭示 + 凭证一次性"。
+> - 未做：UI 聚焦交互（UI 仓另卡）、searchProjectText/gitReadonlyView 打码接线。
+> - 门禁：typecheck/lint 0；全量 1115 files / 6857 tests 全过（排除 12 个本机环境受限文件）；test:scripts 74/74；隐私/解耦 ok。

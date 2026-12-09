@@ -173,7 +173,11 @@ async function runToTerminal(application: AstarrayApplicationFacade, prompt: str
 }
 
 describe("生产装配：敏感内容禁读与重复读取时间锁", () => {
-  it("ADR-0018：生产路径读取 .env 必须被拒绝且不回填内容", async () => {
+  /**
+   * 2026-12-09 用户决策（SENSITIVE-VIEW-01）：策略从"命中即拒"改为"模型侧只见占位符"——
+   * 生产路径读取 .env 仍**不向模型回填原文**，但结果改为占位符；用户聚焦后可揭示。
+   */
+  it("SENSITIVE-VIEW-01：生产路径读取 .env 只回填占位符，原文可聚焦揭示", async () => {
     const server = await startFakeServer(async (_body, response, requestIndex) => {
       response.writeHead(200, { "content-type": "text/event-stream" });
       if (requestIndex === 0) {
@@ -190,8 +194,20 @@ describe("生产装配：敏感内容禁读与重复读取时间锁", () => {
 
     const toolResultPayload = server.receivedBodies[1] ?? "";
     expect(result.status).toBe("done");
-    expect(toolResultPayload).toContain("sensitive-content-read-denied");
     expect(toolResultPayload).not.toContain(FAKE_SECRET);
+    expect(toolResultPayload).toContain("[[SECRET:");
+    expect(toolResultPayload).not.toContain("sensitive-content-read-denied");
+
+    /** 用户聚焦：占位符可经凭证揭示原文；模型侧从未见过原文。 */
+    const placeholder = toolResultPayload.match(/\[\[SECRET:[^\]\\"]+?\]\]/u)?.[0] ?? null;
+    expect(placeholder).not.toBeNull();
+    const { focusToken } = application.issueSensitiveFocusToken({ placeholder: placeholder! });
+    expect(application.revealSensitiveText({ focusToken, placeholder: placeholder! })).toEqual({
+      isRevealed: true,
+      secretText: "TOKEN=" + FAKE_SECRET + "\n",
+    });
+    /** 凭证一次性：再次揭示失败。 */
+    expect(application.revealSensitiveText({ focusToken, placeholder: placeholder! }).isRevealed).toBe(false);
   });
 
   it("ADR-0017：包装层装配账本后，路径别名重复读取被时间锁拒绝", async () => {

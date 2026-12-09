@@ -125,6 +125,7 @@ import {
 } from "../tools/backup-vault.js";
 import { ProtectedStoragePolicy } from "../tools/protected-storage-policy.js";
 import { SensitiveContentAccessPolicy } from "../tools/sensitive-content-access-policy.js";
+import { SensitivePlaceholderVault } from "../tools/sensitive-placeholder-masking.js";
 import {
   LocalToolPolicyEngine,
   PONDER_READONLY_TOOL_NAMES,
@@ -357,6 +358,13 @@ import {
 } from "../orchestration/context-prompt-assembler.js";
 
 export interface ApplicationRuntime {
+  /**
+   * SENSITIVE-VIEW-01（2026-12-09）：敏感信息打码保险库（**本地、内存**）。
+   *
+   * 模型侧只见占位符；UI 在用户**聚焦**时调 `issueFocusToken` 取一次性凭证，
+   * 再用 `revealWithFocusToken` 取原文；失焦/超时由 UI 自行回退占位符。
+   */
+  sensitivePlaceholderVault?: SensitivePlaceholderVault;
   controller: MainController;
   /**
    * CLUSTER-01（2026-11-11）：诊断聚类服务。**默认关闭**；
@@ -1412,6 +1420,14 @@ export async function createApplicationRuntime(
   // T06C / ADR-0018：敏感内容禁读策略（生产装配必须注入，否则读取守卫放行）
   const sensitiveContentAccessPolicy = new SensitiveContentAccessPolicy({
     fileSystemCaseSensitivity,
+  });
+  /**
+   * SENSITIVE-VIEW-01（2026-12-09，用户决策）：**读取打码保险库**。
+   * 读取类工具命中敏感内容时改为占位符返回；原文只在本进程内存保险库里，
+   * 用户聚焦时经 issueFocusToken/revealWithFocusToken 揭示（不落盘、不进日志）。
+   */
+  const sensitivePlaceholderVault = new SensitivePlaceholderVault({
+    sessionIdentifier: `runtime-${randomUUID()}`,
   });
   // T07B / ADR-0017：重复读取时间锁账本（生产装配必须注入，否则不登记也不抑制）
   const readSuppressionLedger = new ReadSuppressionLedger({
@@ -3976,6 +3992,8 @@ export async function createApplicationRuntime(
       requestingAgentInstanceId: input.agentInstanceId,
       protectedStoragePolicy,
       sensitiveContentAccessPolicy,
+      /** SENSITIVE-VIEW-01：打码保险库（命中敏感内容 ⇒ 占位符，不再整体拒绝）。 */
+      sensitivePlaceholderVault,
       /** SEC-02-03（2026-10-28）：生产装配要求敏感策略存在，缺失即拒绝读取。 */
       requireSensitiveContentPolicy: true,
       readSuppressionLedger,
@@ -6153,6 +6171,7 @@ const runStartupRecovery = async (): Promise<{
     listRegisteredToolNames: () => registry.getFullDescriptors().map((descriptor) => descriptor.name),
     diagnosticClusterService,
     humanWorktreeObserver,
+  sensitivePlaceholderVault,
     coordinationMailboxJournal,
     coordinationMessageConsumer,
     coordinationRetryStore,

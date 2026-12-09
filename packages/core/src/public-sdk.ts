@@ -2781,6 +2781,39 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** 创建会话（冻结状态迁移：idle → closed）。 */
+  /**
+   * SENSITIVE-VIEW-01（2026-12-09）：用户**聚焦**占位符时申请一次性揭示凭证。
+   *
+   * 模型侧永远拿不到原文；只有持有该凭证的本地调用方能在有效期内取一次原文。
+   */
+  issueSensitiveFocusToken(input: { placeholder: string }): {
+    focusToken: string;
+    expiresAtIso: string;
+  } {
+    const vault = this.runtime.sensitivePlaceholderVault ?? null;
+    if (vault === null) {
+      throw new Error("敏感信息打码保险库未装配：无法签发聚焦凭证。");
+    }
+    return vault.issueFocusToken(input);
+  }
+
+  /**
+   * SENSITIVE-VIEW-01：用聚焦凭证取原文（一次性、短时）。
+   * 失败 ⇒ `isRevealed: false` + 原因；UI 必须立即回退到占位符显示。
+   */
+  revealSensitiveText(input: { focusToken: string; placeholder: string }):
+    | { isRevealed: true; secretText: string }
+    | { isRevealed: false; reason: string } {
+    const vault = this.runtime.sensitivePlaceholderVault ?? null;
+    if (vault === null) {
+      throw new Error("敏感信息打码保险库未装配：无法揭示。");
+    }
+    const result = vault.revealWithFocusToken(input);
+    return result.isRevealed
+      ? { isRevealed: true, secretText: result.secretText }
+      : { isRevealed: false, reason: result.reason };
+  }
+
   createSession(input: { sessionId: string; mode: AgentMode }): PublicSessionState {
     this.assertOpen();
     if (this.sessionStates.has(input.sessionId)) {
@@ -8028,6 +8061,21 @@ export {
   UserPendingItemsStore,
   type UserPendingItem,
 } from "./feedback-process/user-pending-items-store.js";
+
+/**
+ * SENSITIVE-VIEW-01（2026-12-09）：敏感信息打码与用户聚焦揭示。
+ *
+ * 模型侧只见占位符；UI 聚焦时用 `issueFocusToken` + `revealWithFocusToken` 取原文，
+ * 失焦/超时回退。映射只在内存保险库，不落盘。
+ */
+export {
+  SensitivePlaceholderVault,
+  maskSensitiveTextWithPlaceholders,
+  SENSITIVE_PLACEHOLDER_PREFIX,
+  type FocusRevealResult,
+  type MaskedSensitiveEntry,
+  type PlaceholderMaskingResult,
+} from "./tools/sensitive-placeholder-masking.js";
 
 /** 2026-11-21：死信的人工处置入口（CLI `feedback-outbox` 与宿主共用）。 */
 export {

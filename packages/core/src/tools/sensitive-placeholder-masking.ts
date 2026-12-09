@@ -1,0 +1,253 @@
+/**
+ * SENSITIVE-VIEW-01（2026-12-09，用户决策）：**敏感信息的占位符打码 + 用户聚焦查看**。
+ *
+ * 产品策略：
+ * - 模型侧只会看到占位符（`[[SECRET:<rule>:<序号>]]`），**永不返回原文**；
+ * - 用户侧默认也显示占位符；只有用户**聚焦**某个占位符时才显示原文，失焦/超时立即回退；
+ * - 原文映射只放**内存保险库**（单会话、条目上限、TTL），不落盘、不进日志/审计/遥测。
+ *
+ * 本模块只提供纯函数与内存状态，不碰 I/O：
+ * - `maskSensitiveTextWithPlaceholders`：按凭据检测器规则把敏感片段替换为稳定占位符；
+ * - `SensitivePlaceholderVault`：占位符→原文（内存），聚焦凭证（一次性、短时、单占位符）。
+ */
+import { DomainError } from "../core/errors.js";
+import { selectCredentialMaskingRules } from "./credential-detector-registry.js";
+
+/** 占位符前缀；UI/日志按此识别（不得携带原文）。 */
+export const SENSITIVE_PLACEHOLDER_PREFIX = "[[SECRET:";
+export const SENSITIVE_PLACEHOLDER_SUFFIX = "]]";
+
+export interface MaskedSensitiveEntry {
+  /** 出现在打码文本中的占位符。 */
+  readonly placeholder: string;
+  /** 命中的规则名（`vendor-anthropic-api-key` 等，来自检测器注册表）。 */
+  readonly ruleName: string;
+  /**
+   * **原文片段**。调用方必须立刻交给保险库并丢弃引用；
+   * 不得写入日志、审计、提示词或任何持久化结构。
+   */
+  readonly secretText: string;
+  /** 该规则在本次打码中的序号（1 起）。 */
+  readonly ordinal: number;
+}
+
+export interface PlaceholderMaskingResult {
+  readonly maskedText: string;
+  readonly entries: ReadonlyArray<MaskedSensitiveEntry>;
+  readonly matchedRuleNames: ReadonlyArray<string>;
+  readonly isMasked: boolean;
+}
+
+/**
+ * 把敏感片段替换为占位符。
+ *
+ * 规则来源单一：`selectCredentialMaskingRules()`（与日志掩码同一目录），不维护第二份列表。
+ * **单遍匹配原文**：所有规则都在**原始文本**上取匹配区间，再按"先到先得 + 不重叠"合并，
+ * 因此不会出现"后一条规则把前一条的占位符再包一层"的双重打码。
+ */
+export function maskSensitiveTextWithPlaceholders(input: {
+  readonly text: string;
+  readonly rules?: ReadonlyArray<{ readonly name: string; readonly pattern: RegExp }>;
+}): PlaceholderMaskingResult {
+  const rules = input.rules ?? selectCredentialMaskingRules();
+  const spans: Array<{ start: number; end: number; ruleName: string }> = [];
+  for (const rule of rules) {
+    const pattern = new RegExp(
+      rule.pattern.source,
+      rule.pattern.flags.includes("g") ? rule.pattern.flags : `${rule.pattern.flags}g`,
+    );
+    for (const match of input.text.matchAll(pattern)) {
+      const startIndex = match.index ?? 0;
+      const endIndex = startIndex + match[0].length;
+      if (endIndex <= startIndex) continue;
+      const overlaps = spans.some((span) => startIndex < span.end && endIndex > span.start);
+      if (!overlaps) spans.push({ start: startIndex, end: endIndex, ruleName: rule.name });
+    }
+  }
+  spans.sort((left, right) => left.start - right.start);
+
+  const entries: MaskedSensitiveEntry[] = [];
+  const ordinalByRule = new Map<string, number>();
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const span of spans) {
+    parts.push(input.text.slice(cursor, span.start));
+    const ordinal = (ordinalByRule.get(span.ruleName) ?? 0) + 1;
+    ordinalByRule.set(span.ruleName, ordinal);
+    const placeholder = `${SENSITIVE_PLACEHOLDER_PREFIX}${span.ruleName}:${String(ordinal)}${SENSITIVE_PLACEHOLDER_SUFFIX}`;
+    entries.push({
+      placeholder,
+      ruleName: span.ruleName,
+      secretText: input.text.slice(span.start, span.end),
+      ordinal,
+    });
+    parts.push(placeholder);
+    cursor = span.end;
+  }
+  parts.push(input.text.slice(cursor));
+  const maskedText = parts.join("");
+  const matchedRuleNames = [...new Set(entries.map((entry) => entry.ruleName))];
+  return {
+    maskedText,
+    entries,
+    matchedRuleNames,
+    isMasked: entries.length > 0,
+  };
+}
+
+export type FocusTokenRejectionReason =
+  | "unknown-placeholder"
+  | "token-unknown"
+  | "token-expired"
+  | "token-used"
+  | "token-mismatch"
+  | "entry-expired";
+
+export type FocusRevealResult =
+  | { readonly isRevealed: true; readonly secretText: string }
+  | { readonly isRevealed: false; readonly reason: FocusTokenRejectionReason };
+
+interface VaultEntry {
+  readonly secretText: string;
+  readonly storedAtMilliseconds: number;
+}
+
+interface FocusTokenRecord {
+  readonly placeholder: string;
+  readonly expiresAtMilliseconds: number;
+  isUsed: boolean;
+}
+
+export const DEFAULT_VAULT_MAXIMUM_ENTRIES = 256;
+export const DEFAULT_VAULT_ENTRY_TTL_MILLISECONDS = 10 * 60 * 1000;
+export const DEFAULT_FOCUS_TOKEN_TTL_MILLISECONDS = 60 * 1000;
+export const DEFAULT_FOCUS_TOKEN_MAXIMUM_COUNT = 64;
+
+/**
+ * **内存**保险库：占位符 → 原文；只在当前会话/Agent 内有效。
+ *
+ * 失效方向：任何不确定（未知占位符、凭证过期/已用/不匹配、条目过期）⇒ 一律**不返回原文**。
+ */
+export class SensitivePlaceholderVault {
+  private readonly sessionIdentifier: string;
+  private readonly maximumEntries: number;
+  private readonly entryTtlMilliseconds: number;
+  private readonly focusTokenTtlMilliseconds: number;
+  private readonly maximumFocusTokens: number;
+  private readonly nowMilliseconds: () => number;
+  private readonly entries = new Map<string, VaultEntry>();
+  private readonly focusTokens = new Map<string, FocusTokenRecord>();
+  private focusTokenCounter = 0;
+
+  constructor(options: {
+    readonly sessionIdentifier: string;
+    readonly maximumEntries?: number;
+    readonly entryTtlMilliseconds?: number;
+    readonly focusTokenTtlMilliseconds?: number;
+    readonly maximumFocusTokens?: number;
+    readonly nowMilliseconds?: () => number;
+  }) {
+    if (typeof options.sessionIdentifier !== "string" || options.sessionIdentifier.trim() === "") {
+      throw new DomainError("invalid-task-chain", "保险库必须绑定会话标识。");
+    }
+    const maximumEntries = options.maximumEntries ?? DEFAULT_VAULT_MAXIMUM_ENTRIES;
+    const entryTtl = options.entryTtlMilliseconds ?? DEFAULT_VAULT_ENTRY_TTL_MILLISECONDS;
+    const tokenTtl = options.focusTokenTtlMilliseconds ?? DEFAULT_FOCUS_TOKEN_TTL_MILLISECONDS;
+    const maxTokens = options.maximumFocusTokens ?? DEFAULT_FOCUS_TOKEN_MAXIMUM_COUNT;
+    for (const value of [maximumEntries, entryTtl, tokenTtl, maxTokens]) {
+      if (!Number.isInteger(value) || value <= 0) {
+        throw new DomainError("invalid-task-chain", "保险库上限/TTL 必须是正整数。");
+      }
+    }
+    this.sessionIdentifier = options.sessionIdentifier;
+    this.maximumEntries = maximumEntries;
+    this.entryTtlMilliseconds = entryTtl;
+    this.focusTokenTtlMilliseconds = tokenTtl;
+    this.maximumFocusTokens = maxTokens;
+    this.nowMilliseconds = options.nowMilliseconds ?? (() => Date.now());
+  }
+
+  get sessionKey(): string {
+    return this.sessionIdentifier;
+  }
+
+  get entryCount(): number {
+    this.prune(this.nowMilliseconds());
+    return this.entries.size;
+  }
+
+  /** 存入映射；超过上限时**淘汰最旧**（不静默丢弃最新）。 */
+  store(entries: ReadonlyArray<Pick<MaskedSensitiveEntry, "placeholder" | "secretText">>): void {
+    const now = this.nowMilliseconds();
+    this.prune(now);
+    for (const entry of entries) {
+      if (typeof entry.placeholder !== "string" || entry.placeholder === "") {
+        throw new DomainError("invalid-task-chain", "占位符为空，拒绝入保险库。");
+      }
+      this.entries.delete(entry.placeholder);
+      this.entries.set(entry.placeholder, { secretText: entry.secretText, storedAtMilliseconds: now });
+    }
+    while (this.entries.size > this.maximumEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.entries.delete(oldestKey);
+    }
+  }
+
+  /** 申请聚焦凭证（一次性、短时、只对指定占位符有效）。 */
+  issueFocusToken(input: { readonly placeholder: string }): { readonly focusToken: string; readonly expiresAtIso: string } {
+    this.prune(this.nowMilliseconds());
+    if (!this.entries.has(input.placeholder)) {
+      throw new DomainError("invalid-task-chain", "未知占位符：不能为不存在的条目签发聚焦凭证。");
+    }
+    const now = this.nowMilliseconds();
+    while (this.focusTokens.size >= this.maximumFocusTokens) {
+      const oldest = this.focusTokens.keys().next().value;
+      if (oldest === undefined) break;
+      this.focusTokens.delete(oldest);
+    }
+    this.focusTokenCounter += 1;
+    const focusToken = `focus-${this.sessionIdentifier}-${String(this.focusTokenCounter)}`;
+    const expiresAtMilliseconds = now + this.focusTokenTtlMilliseconds;
+    this.focusTokens.set(focusToken, {
+      placeholder: input.placeholder,
+      expiresAtMilliseconds,
+      isUsed: false,
+    });
+    return { focusToken, expiresAtIso: new Date(expiresAtMilliseconds).toISOString() };
+  }
+
+  /** 用聚焦凭证取原文；任何异常都不返回原文。 */
+  revealWithFocusToken(input: {
+    readonly focusToken: string;
+    readonly placeholder: string;
+  }): FocusRevealResult {
+    const now = this.nowMilliseconds();
+    this.prune(now);
+    const token = this.focusTokens.get(input.focusToken);
+    if (token === undefined) return { isRevealed: false, reason: "token-unknown" };
+    if (token.isUsed) return { isRevealed: false, reason: "token-used" };
+    if (token.placeholder !== input.placeholder) return { isRevealed: false, reason: "token-mismatch" };
+    if (now > token.expiresAtMilliseconds) return { isRevealed: false, reason: "token-expired" };
+    const entry = this.entries.get(input.placeholder);
+    if (entry === undefined) return { isRevealed: false, reason: "entry-expired" };
+    token.isUsed = true;
+    if (now - entry.storedAtMilliseconds > this.entryTtlMilliseconds) {
+      return { isRevealed: false, reason: "entry-expired" };
+    }
+    return { isRevealed: true, secretText: entry.secretText };
+  }
+
+  /** 清理过期条目与凭证（按时间判定，不依赖 GC）。 */
+  prune(nowMilliseconds: number): void {
+    for (const [placeholder, entry] of this.entries) {
+      if (nowMilliseconds - entry.storedAtMilliseconds > this.entryTtlMilliseconds) {
+        this.entries.delete(placeholder);
+      }
+    }
+    /**
+     * 凭证**不按过期删除**：过期后仍保留记录，才能如实区分 token-expired 与 token-unknown；
+     * 数量由 \`issueFocusToken\` 的上限淘汰（最旧优先）。
+     */
+  }
+}
