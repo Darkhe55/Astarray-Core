@@ -8071,7 +8071,9 @@ export {
 export {
   SensitivePlaceholderVault,
   maskSensitiveTextWithPlaceholders,
+  parseSensitivePlaceholders,
   SENSITIVE_PLACEHOLDER_PREFIX,
+  type SensitivePlaceholderSegment,
   type FocusRevealResult,
   type MaskedSensitiveEntry,
   type PlaceholderMaskingResult,

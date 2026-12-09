@@ -9796,3 +9796,8 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 新增统一入口 `applySensitiveMaskingToReadText`（装配保险库 ⇒ 占位符 + 计数；未装配 ⇒ 原样返回）。
 > - `searchProjectText` 命中行、`gitReadonlyView` 的 status 输出均经该入口打码；未装配保险库保持既有"D​LP 命中即拒"。
 > - 新反例 4 条（搜索命中 / git status / 未装配不改写 / 装配计数）；全量 1116 files / 6861 tests 全过。
+
+> **2026-12-09 续：呈现层占位符解析出口**
+>
+> - public-sdk 导出 `parseSensitivePlaceholders`（文本/占位符片段、规则名、序号），供 TUI/GUI 共用同一解析口径。
+> - 反例 5 条（含"与打码器往返一致"）；typecheck/lint 0。

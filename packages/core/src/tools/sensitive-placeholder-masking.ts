@@ -95,6 +95,46 @@ export function maskSensitiveTextWithPlaceholders(input: {
   };
 }
 
+/** 呈现层片段：纯文本 或 占位符（UI 据此渲染徽标/聚焦揭示）。 */
+export type SensitivePlaceholderSegment =
+  | { readonly kind: "text"; readonly text: string }
+  | {
+      readonly kind: "placeholder";
+      /** 完整占位符（原样传给 `issueFocusToken`/`revealWithFocusToken`）。 */
+      readonly placeholder: string;
+      /** 规则名（用于界面解释"为什么打码"，不含原文）。 */
+      readonly ruleName: string;
+      readonly ordinal: number;
+    };
+
+/**
+ * SENSITIVE-VIEW-01：把含占位符的文本拆成**呈现片段**（UI 单一解析口径）。
+ *
+ * 只识别本模块产出的格式 `[[SECRET:<rule>:<n>]]`；其它形似文本按普通文本保留（不猜）。
+ */
+export function parseSensitivePlaceholders(text: string): ReadonlyArray<SensitivePlaceholderSegment> {
+  const segments: SensitivePlaceholderSegment[] = [];
+  const pattern = /\[\[SECRET:([A-Za-z0-9_.-]+):(\d+)\]\]/gu;
+  let cursor = 0;
+  for (const match of text.matchAll(pattern)) {
+    const startIndex = match.index ?? 0;
+    if (startIndex > cursor) {
+      segments.push({ kind: "text", text: text.slice(cursor, startIndex) });
+    }
+    segments.push({
+      kind: "placeholder",
+      placeholder: match[0],
+      ruleName: match[1] ?? "",
+      ordinal: Number(match[2] ?? "0"),
+    });
+    cursor = startIndex + match[0].length;
+  }
+  if (cursor < text.length) {
+    segments.push({ kind: "text", text: text.slice(cursor) });
+  }
+  return segments;
+}
+
 export type FocusTokenRejectionReason =
   | "unknown-placeholder"
   | "token-unknown"
