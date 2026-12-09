@@ -78,5 +78,7 @@
   生产接线用例改为"只回填占位符 + 聚焦揭示 + 凭证一次性"。
 - 门禁：typecheck/lint 0；全量（排除 12 个本机环境受限文件）**1115 files / 6857 tests 全过**；
   test:scripts 74/74；隐私/解耦 ok。
-- **未完成**：UI 侧聚焦交互（默认占位符、聚焦显示、失焦/TTL 回退）在私有 UI 仓另卡；
-  搜索类工具（searchProjectText / gitReadonlyView）的打码接线未做（仅 readFile）。
+- **补充（同轮续做）**：searchProjectText 与 gitReadonlyView 已接入统一打码入口`applySensitiveMaskingToReadText`；
+  4 条新反例（搜索命中/ git status 输出/未装配不改写/装配计数）通过。
+- **仍未做**：UI 侧聚焦交互（默认占位符、聚焦显示、失焦/TTL 回退）在私有 UI 仓另卡；其余读通道（摘要/记忆等）未接。
+

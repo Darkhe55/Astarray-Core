@@ -9790,3 +9790,9 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 反例：11 条新用例；生产接线用例改判为"只回填占位符 + 可聚焦揭示 + 凭证一次性"。
 > - 未做：UI 聚焦交互（UI 仓另卡）、searchProjectText/gitReadonlyView 打码接线。
 > - 门禁：typecheck/lint 0；全量 1115 files / 6857 tests 全过（排除 12 个本机环境受限文件）；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-09 续：读通道打码扩展到 searchProjectText / gitReadonlyView**
+>
+> - 新增统一入口 `applySensitiveMaskingToReadText`（装配保险库 ⇒ 占位符 + 计数；未装配 ⇒ 原样返回）。
+> - `searchProjectText` 命中行、`gitReadonlyView` 的 status 输出均经该入口打码；未装配保险库保持既有"D​LP 命中即拒"。
+> - 新反例 4 条（搜索命中 / git status / 未装配不改写 / 装配计数）；全量 1116 files / 6861 tests 全过。

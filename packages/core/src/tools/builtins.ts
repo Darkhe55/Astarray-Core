@@ -1061,7 +1061,15 @@ export async function executeBuiltinTool(
         localEngine,
         searchSensitivePolicy,
       );
-      return { outputText: matches, isSideEffectFree: true };
+      /** SENSITIVE-VIEW-01：命中行里的敏感片段打码（模型只见占位符）。 */
+      const maskedMatches = applySensitiveMaskingToReadText({
+        executionContext,
+        text: matches,
+      });
+      return {
+        outputText: `${maskedMatches.text}${maskedMatches.note}`,
+        isSideEffectFree: true,
+      };
     }
     case "gitReadonlyView": {
       const localEngine = executionContext.localToolPolicyEngine;
@@ -1100,6 +1108,18 @@ export async function executeBuiltinTool(
         executionContext,
         "返回 Git 视图输出",
       );
+      /**
+       * SENSITIVE-VIEW-01：装配打码保险库 ⇒ 命中内容改为占位符（不整体拒绝）；
+       * 未装配 ⇒ 保持既有"命中即拒"。
+       */
+      const gitVault = executionContext.sensitivePlaceholderVault ?? null;
+      if (gitVault !== null) {
+        const maskedView = applySensitiveMaskingToReadText({ executionContext, text: outputText });
+        return {
+          outputText: `${maskedView.text}${maskedView.note}`,
+          isSideEffectFree: true,
+        };
+      }
       if (sensitivePolicy !== null) {
         await sensitivePolicy.assertSensitiveContentReadAllowed({
           canonicalPath: repositoryPath,
@@ -1681,6 +1701,32 @@ async function resolveAndAssertAccess(
  * SEC-02-03：策略未装配时的行为见 `resolveSensitiveContentPolicy` ——
  * 生产（`requireSensitiveContentPolicy`）缺失即拒绝，测试替身才回退旧行为。
  */
+/**
+ * SENSITIVE-VIEW-01（2026-12-09）：**读类文本的统一打码入口**（searchProjectText / gitReadonlyView 等）。
+ *
+ * 装配了保险库 ⇒ 把敏感片段替换为占位符并把原文存入保险库；返回的 note 只含规则名与数量。
+ * 未装配 ⇒ 原样返回（调用方继续既有"命中即拒"或策略）。
+ */
+export function applySensitiveMaskingToReadText(input: {
+  readonly executionContext: BuiltinToolExecutionContext;
+  readonly text: string;
+}): { readonly text: string; readonly note: string; readonly maskedCount: number } {
+  const vault = input.executionContext.sensitivePlaceholderVault ?? null;
+  if (vault === null) {
+    return { text: input.text, note: "", maskedCount: 0 };
+  }
+  const masked = maskSensitiveTextWithPlaceholders({ text: input.text });
+  if (!masked.isMasked) {
+    return { text: input.text, note: "", maskedCount: 0 };
+  }
+  vault.store(masked.entries);
+  return {
+    text: masked.maskedText,
+    note: `\n[已打码 ${String(masked.entries.length)} 处：${masked.matchedRuleNames.join(", ")}]`,
+    maskedCount: masked.entries.length,
+  };
+}
+
 async function assertSensitiveContentAllowed(
   executionContext: BuiltinToolExecutionContext,
   canonicalPath: string,
