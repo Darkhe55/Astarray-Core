@@ -1,5 +1,7 @@
 # HARNESS-PROVIDER-01：Core 作为 harness 的假 Provider 黄金场景
 
+状态：`implemented-unverified`（2026-12-09 对账；原状态词不规范）**
+
 - 状态：已交付（2026-11-30）
 - 触发：用户提问「能否搭一个虚拟 API 服务端，固定返回含工具调用的测试文本，验证 Core 真能当 harness」
 

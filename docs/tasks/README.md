@@ -14,7 +14,7 @@
 
 新增 [MERGE-01 / NODECTX-01 任务组](./MERGE01_NODECTX01_TASK_CARDS.md)：指令合并、工具参数级授权、全面禁用有损上下文压缩，以临时/永久节点关闭管理上下文，均 pending。**全部任务卡的计划状态修改均为必须，用户已授权**；并行冲突的独立状态补丁规则见 `IMPLEMENTATION_PLAN.md` §8.4。
 
-2026-10-05 新增 [COMM-01 上层明确寻址与执行层唯一上级](./COMM01_ADDRESSABLE_UPPER_LAYER_AND_SINGLE_PARENT_TASK_CARD.md)：状态 pending；按契约审计 → 路由与关系接线 → 公共入口及 tarball 验收推进。同项目主/次级默认全连接；跨项目按需连接，由目标项目有权主 Agent 或用户授权。三级/四级仅通过唯一直属上级通信；旧的下级通信转交改为上级代理。与在途反馈、SDK、恢复改动串行集成，不将设计图视为实现通过。
+2026-10-05 新增 [COMM-01 上层明确寻址与执行层唯一上级](./archive/COMM01_ADDRESSABLE_UPPER_LAYER_AND_SINGLE_PARENT_TASK_CARD.md)：状态 pending；按契约审计 → 路由与关系接线 → 公共入口及 tarball 验收推进。同项目主/次级默认全连接；跨项目按需连接，由目标项目有权主 Agent 或用户授权。三级/四级仅通过唯一直属上级通信；旧的下级通信转交改为上级代理。与在途反馈、SDK、恢复改动串行集成，不将设计图视为实现通过。
 
 2026-09-13新增 [摘要与运行中引导四组任务卡](./SESSION_SUMMARY_AND_STEERING_TASK_CARDS.md)：SUM-01动态摘要 → SUM-02跨模型预算与可靠性 → GUIDE-01安全点引导 → EVENT-01紧急仲裁恢复。摘要总长度无固定硬上限，单次读取及模型注入预算独立执行；前驱见卡内说明。
 

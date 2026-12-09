@@ -1,10 +1,12 @@
 # COORD-01：任务与反馈统一消费协调及恢复闭环返修
 
+状态：`in_progress`（2026-12-09 对账；原状态词不规范）**
+
 日期：2026-11-11。状态：**01 已交付；02–04 implemented-unverified（2026-11-11）**（无人工验收，不标 done）。性质：现有编排接线返修，非新增 Agent 框架，非实验性能力。
 
 ## 1. 依据与固定范围
 
-复用 [ALIGN-02](ALIGN02_SEQUENCE_AND_DISPATCH.md)、[ALIGN-03](ALIGN03_EXECUTION_REVIEW_FEEDBACK.md)、[COMM-01](COMM01_ADDRESSABLE_UPPER_LAYER_AND_SINGLE_PARENT_TASK_CARD.md)、[SMART 窗口接线](SMART01_INSTRUCTION_WINDOW_AND_DEADLINE.md) 和 [GUIDE/EVENT](SESSION_SUMMARY_AND_STEERING_TASK_CARDS.md)。本卡补齐它们之间的消费契约，不替代各卡全部工作。
+复用 [ALIGN-02](ALIGN02_SEQUENCE_AND_DISPATCH.md)、[ALIGN-03](ALIGN03_EXECUTION_REVIEW_FEEDBACK.md)、[COMM-01](archive/COMM01_ADDRESSABLE_UPPER_LAYER_AND_SINGLE_PARENT_TASK_CARD.md)、[SMART 窗口接线](SMART01_INSTRUCTION_WINDOW_AND_DEADLINE.md) 和 [GUIDE/EVENT](SESSION_SUMMARY_AND_STEERING_TASK_CARDS.md)。本卡补齐它们之间的消费契约，不替代各卡全部工作。
 
 “统一任务消息序列”固定解释为统一身份、路由、幂等消费和状态仲裁规则；任务偏序集与反馈日志仍独立保存。禁止把每条反馈转换成执行任务、另建权威待办、设置全局串行大队列，或让模型担任可靠性协调器。
 

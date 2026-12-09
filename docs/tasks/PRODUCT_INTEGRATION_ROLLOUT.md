@@ -23,7 +23,7 @@
 | 6 | [E2E-01](./E2E01_STANDALONE_WORKFLOW_ACCEPTANCE_TASK_CARD.md) | 独立工作助手纵向验收 |
 | 7 | [BRIDGE-01](accepted/BRIDGE01_EXTERNAL_TOOL_MVP_TASK_CARD.md) | 单一外部协议MVP |
 | 8 | [GUI-01-R](./GUI01_R_PRODUCT_WORKBENCH_TASK_CARD.md) | GUI更新和实际产品接线 |
-| 9 | [WB-00](./WB00_MICRO_EDIT_WORKBENCH_PROTOTYPE_TASK_CARD.md) | 文本/代码细节微淘原型 |
+| 9 | [WB-00](./archive/WB00_MICRO_EDIT_WORKBENCH_PROTOTYPE_TASK_CARD.md) | 文本/代码细节微淘原型 |
 
 编号为推荐单执行者顺序。真实依赖是偏序：
 

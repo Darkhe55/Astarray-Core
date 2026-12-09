@@ -33,5 +33,9 @@ describe("任务卡状态解析", () => {
     assert.equal(classifyTaskCardStatus("done"), "done");
     assert.equal(classifyTaskCardStatus(null), "missing");
     assert.equal(classifyTaskCardStatus("奇怪状态"), "other");
+    /** 2026-12-09：pending 独立成桶（此前被归入 other）。 */
+    assert.equal(classifyTaskCardStatus("pending（待开始）"), "pending");
+    assert.equal(classifyTaskCardStatus("pending"), "pending");
+    assert.equal(classifyTaskCardStatus("re-verifying"), "other");
   });
 });

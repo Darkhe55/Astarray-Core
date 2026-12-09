@@ -1,5 +1,7 @@
 # MISSION-WRITE-01：Mission 写路径真正迁出（submit / cancel）
 
+状态：`implemented-unverified`（2026-12-09 对账；原状态词不规范）**
+
 状态：**切片 1–7 已完成（编排 + 存储 + 指令窗口 + 任务监视器）**（2026-11-29）。基线：`7141e42c`。
 
 ## 0. 背景

@@ -1,5 +1,7 @@
 # 2026-10-01：格式读取、对话设置、工作时段与运行可靠性任务卡
 
+状态：`in_progress`（2026-12-09 对账；卡内对账：RELIABILITY-01 in_progress；DOCVIEW/CONFIGCHAT/WORKWINDOW pending）**
+
 2026-10-10 对账：RELIABILITY-01 为 in_progress，已有审计与部分修复，R4 幂等账目异常/并发/备份仍需返修，故障注入矩阵未齐；DOCVIEW/CONFIGCHAT/WORKWINDOW 本轮未取得完成证据，保持 pending。计划状态修改：必须，继承 IMPLEMENTATION_PLAN §8.4 用户授权。运行态派生节点保持层级 1 或以下。
 
 ## 1. 接入方式与范围

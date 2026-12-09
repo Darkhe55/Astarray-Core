@@ -9772,3 +9772,12 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 顺带修复满载抖动：`feedback-entrypoint` 的 replay 用例三次等待 + 全量扫描，5s 预算偶发不够
 >   ⇒ 显式 20s 预算、等待窗口 2s→8s（**断言未改**）。
 > - 门禁：typecheck/lint 0；**1073 files / 6732 tests 全过**；test:scripts 74/74；隐私/解耦 ok。
+
+> **2026-12-09：任务卡状态修订 + 明确关闭归档**
+>
+> - 归档 6 张（COMM-01 父卡、2026-09-16 增量设计、BATCH6、WB00、B6R-11、GUI-MVP）→ `docs/tasks/archive/`，
+>   关闭依据逐卡写在 `docs/tasks/archive/README.md`；活跃卡里的相对链接已改指向 archive。
+> - 规范 12 张 `other` 状态、补 8 张原 `missing` 状态行；生成器新增 `pending` 桶（+2 条反例）。
+> - 现状（68 张）：implemented-unverified 22、in_progress 17、pending 5、other 4（非卡文档）、missing 20（非卡文档）。
+> - 未做（如实）：`implemented-unverified` 不改 done；非卡文档不补状态；B6R10「未通过」待你决定重开/归档。
+> - 顺带修复：`lint` 5 条既有错误（行为不变），门禁恢复可绿。

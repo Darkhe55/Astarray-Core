@@ -29,7 +29,7 @@ for (const fileName of fileNames) {
   });
 }
 
-const buckets = ["done", "implemented-unverified", "in_progress", "blocked", "superseded", "other", "missing"];
+const buckets = ["done", "implemented-unverified", "in_progress", "pending", "blocked", "superseded", "other", "missing"];
 const lines = [
   "# 任务卡状态快照（2026-11-30，NEXT60 R31）",
   "",

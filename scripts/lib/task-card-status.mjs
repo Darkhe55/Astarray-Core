@@ -50,6 +50,8 @@ export function classifyTaskCardStatus(status) {
   if (status.includes("implemented-unverified")) return "implemented-unverified";
   if (status.includes("in_progress")) return "in_progress";
   if (status.includes("blocked")) return "blocked";
+  /** 2026-12-09：补 `pending` 桶（此前 pending 被归入 other，导致"未开始"不可见）。 */
+  if (status.includes("pending")) return "pending";
   if (status.includes("done")) return "done";
   return "other";
 }
