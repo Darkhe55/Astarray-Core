@@ -15,7 +15,6 @@ import {
   writeAtomicJson,
 } from "../infra/atomic-json.js";
 import {
-  TASK_AGENT_PRESET_SCHEMA_VERSION,
   taskAgentPresetSchema,
   type TaskAgentPreset,
 } from "./task-agent-preset-controller.js";
