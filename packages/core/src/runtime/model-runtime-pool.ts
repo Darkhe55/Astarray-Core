@@ -14,6 +14,11 @@ export interface ModelRuntimeConfiguration {
   readonly configurationKey: string;
   readonly providerId: string;
   readonly modelIdentifier: string;
+  /**
+   * ADR-0026（2026-12-11）：账户/配置唯一标识。
+   * 同协议多账户时用它解析正确的候选配置（allowedModels/maxOutputTokens 等）。
+   */
+  readonly configurationId?: string;
   readonly baseUrl: string;
   readonly protectedCredentialReferenceId: string;
   readonly requestTimeoutMilliseconds: number;

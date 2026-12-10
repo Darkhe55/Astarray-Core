@@ -2030,7 +2030,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     let workerRuntimeFactory:
       | ((agentInstanceId: string, task: TaskDependencyNode) => AgentRuntime)
       | undefined;
-    let modelCandidatesForFacade: Array<{ providerId: string; modelIdentifier: string }> = [];
+    let modelCandidatesForFacade: Array<{
+      providerId: string;
+      modelIdentifier: string;
+      configurationId?: string;
+    }> = [];
     let missionRuntimePreparer:
       | ((input: {
           missionId: string;
@@ -2084,6 +2088,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           {
             providerId: provider.providerId,
             modelIdentifier: provider.modelIdentifier,
+            ...(provider.configurationId === undefined
+              ? {}
+              : { configurationId: provider.configurationId }),
             baseUrl: provider.baseUrl ?? "",
             protectedCredentialReferenceId:
               provider.protectedCredentialReferenceId ?? "",
@@ -2099,7 +2106,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         const candidateKeys = new Set<string>();
         modelCandidatesForFacade = configuredModels
           .filter((candidate) => {
-            const key = candidate.providerId + "|" + candidate.modelIdentifier;
+            /** ADR-0026：同协议同模型的多个账户用 configurationId 区分，不能去重掉。 */
+            const key = [
+              candidate.configurationId ?? "",
+              candidate.providerId,
+              candidate.modelIdentifier,
+            ].join("|");
             if (candidateKeys.has(key)) return false;
             candidateKeys.add(key);
             return true;
@@ -2107,10 +2119,24 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           .map((candidate) => ({
             providerId: candidate.providerId,
             modelIdentifier: candidate.modelIdentifier,
+            ...(candidate.configurationId === undefined
+              ? {}
+              : { configurationId: candidate.configurationId }),
           }));
-        const findModelConfiguration = (providerId: string, modelIdentifier: string) =>
+        const findModelConfiguration = (
+          providerId: string,
+          modelIdentifier: string,
+          configurationId?: string,
+        ) =>
           configuredModels.find(
             (candidate) =>
+              /**
+               * ADR-0026：给了 configurationId 就按账户精确匹配（同协议多账户）；
+               * 否则回退旧的 (providerId, modelIdentifier) 语义。
+               */
+              (configurationId === undefined || configurationId === ""
+                ? true
+                : candidate.configurationId === configurationId) &&
               candidate.providerId === providerId &&
               candidate.modelIdentifier === modelIdentifier,
           );
@@ -2120,6 +2146,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             const candidate = findModelConfiguration(
               configuration.providerId,
               configuration.modelIdentifier,
+              configuration.configurationId,
             );
             return registry.resolveRuntime({
               providerId: configuration.providerId,
@@ -2147,6 +2174,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             const candidate = findModelConfiguration(
               resolvedBinding.binding.providerId,
               resolvedBinding.binding.modelIdentifier,
+              resolvedBinding.binding.configurationId,
             );
             if (candidate === undefined) {
               await modelBindingStore.markFailed({
@@ -2159,6 +2187,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             const lease = await modelRuntimePool.acquire({
               configuration: {
                 configurationKey: [
+                  candidate.configurationId ?? "",
                   candidate.providerId,
                   candidate.modelIdentifier,
                   candidate.baseUrl,
@@ -2166,6 +2195,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
                 ].join("|"),
                 providerId: candidate.providerId,
                 modelIdentifier: candidate.modelIdentifier,
+                ...(candidate.configurationId === undefined
+                  ? {}
+                  : { configurationId: candidate.configurationId }),
                 baseUrl: candidate.baseUrl,
                 protectedCredentialReferenceId: candidate.protectedCredentialReferenceId,
                 requestTimeoutMilliseconds: candidate.requestTimeoutMilliseconds,
@@ -2627,7 +2659,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   /** G1（第 245 轮）：Git 集成配置（null ⇒ 未启用）。 */
   private readonly gitIntegration: { repositoryPath: string; targetBranchName: string } | null;
-  private readonly modelCandidates: Array<{ providerId: string; modelIdentifier: string }>;
+  private readonly modelCandidates: Array<{
+    providerId: string;
+    modelIdentifier: string;
+    configurationId?: string;
+  }>;
 
   constructor(
 
@@ -2645,7 +2681,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       permissionAskDefaultLifetimeSeconds?: number | null;
       /** G1（第 245 轮）：Git 集成配置。 */
       gitIntegration?: { repositoryPath: string; targetBranchName: string };
-      modelCandidates?: Array<{ providerId: string; modelIdentifier: string }>;
+      modelCandidates?: Array<{
+        providerId: string;
+        modelIdentifier: string;
+        configurationId?: string;
+      }>;
   /**
    * G4（2026-11-08 第 281 轮）：**工具公开用法登记**（缺省空 ⇒ 不注入任何说明）。
    *
@@ -3243,7 +3283,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   /** GUI-03 / 方案 A：当前可切换的模型候选（只含 provider/model，不含凭据）。 */
   async queryAgentModelCandidates(): Promise<
-    Array<{ providerId: string; modelIdentifier: string }>
+    Array<{ providerId: string; modelIdentifier: string; configurationId?: string }>
   > {
     this.assertOpen();
     return this.modelCandidates.map((candidate) => ({ ...candidate }));
@@ -3451,6 +3491,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     scopeIdentifier: string;
     providerId: string;
     modelIdentifier: string;
+    configurationId?: string;
     expectedRevision: number;
   }): Promise<ModelBindingDocument> {
     this.assertOpen();

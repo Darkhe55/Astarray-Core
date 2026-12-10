@@ -19,6 +19,13 @@ export type ModelBindingScope = "application" | "project" | "session" | "agent";
 export interface ModelBinding {
   readonly providerId: string;
   readonly modelIdentifier: string;
+  /**
+   * ADR-0026（2026-12-11）：账户/配置唯一标识。
+   *
+   * 同一协议可以登记多个账户（不同 endpoint/凭据）；仅 (providerId, modelIdentifier)
+   * 无法区分 ⇒ 绑定时带上 configurationId 才能精确选中账户。
+   */
+  readonly configurationId?: string;
   readonly updatedAtIso: string;
   readonly updatedByUserId: string;
   readonly appliedAtIso?: string;
@@ -110,6 +117,7 @@ export class AgentModelBindingStore {
     scopeIdentifier: string;
     providerId: string;
     modelIdentifier: string;
+    configurationId?: string;
     expectedRevision: number;
     updatedByUserId: string;
   }): Promise<ModelBindingDocument> {
@@ -136,6 +144,9 @@ export class AgentModelBindingStore {
           [key(input.scope, input.scopeIdentifier)]: {
             providerId: input.providerId,
             modelIdentifier: input.modelIdentifier,
+            ...(input.configurationId === undefined
+              ? {}
+              : { configurationId: input.configurationId }),
             updatedAtIso: new Date(this.nowMilliseconds()).toISOString(),
             updatedByUserId: input.updatedByUserId,
           },

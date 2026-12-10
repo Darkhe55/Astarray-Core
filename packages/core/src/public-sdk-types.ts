@@ -512,6 +512,8 @@ export interface PublicApplicationOptions {
   modelConfigurations?: Array<{
     providerId: string;
     modelIdentifier: string;
+    /** ADR-0026：账户/配置唯一标识（同协议多账户必需；缺省回退 providerId+model）。 */
+    configurationId?: string;
     baseUrl: string;
     protectedCredentialReferenceId: string;
     requestTimeoutMilliseconds: number;
@@ -687,6 +689,14 @@ export interface PublicApplicationOptions {
 export interface PublicProviderConfiguration {
   providerId: string;
   modelIdentifier: string;
+  /**
+   * ADR-0026（2026-12-11）：账户/配置的唯一标识。
+   *
+   * 同一协议（providerId）可以登记多个账户（不同 endpoint/凭据/模型），
+   * 仅靠 (providerId, modelIdentifier) 无法区分 ⇒ 用 configurationId 精确选择。
+   * 缺省时回退旧的 (providerId, modelIdentifier) 语义。
+   */
+  configurationId?: string;
   allowedModelIdentifiers: string[];
   requiredCapabilities?: ProviderRuntimeCapability[];
   baseUrl?: string | null;
