@@ -390,3 +390,8 @@ npm run build:desktop
 - 新增 `central-task-seed.test.ts`：1 passed；
 - `worker-debug-prompt.test.ts` 增加注入断言：3 passed。
 - 未完成：GUI 面板、真实网络/配置事件接线。
+### C8 全量回归（第 13 轮）
+
+- 修复 `replyToTaskPublisher` / `closeCentralTask` 注册失败：二者写中心任务内部状态，不写用户文件，`mutationKind` 改为 `none`，不再被误判为需要文件预像备份的破坏性工具。
+- 核心全量测试：6948 passed / 0 failed。
+- 门禁：typecheck exit 0。
