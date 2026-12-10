@@ -1,6 +1,6 @@
 # 中心任务循环、三态闭合与可恢复重试任务卡
 
-- 状态：**进行中（设计冻结，实施未开始）**
+- 状态：**进行中（C0–C1 完成）**
 - 日期：2026-12-11
 - 设计：[ADR-0209](../adr/0209-central-task-loop-closure-and-retry.md)
 - 目标轮次：40 轮（目标模式上限 40）
@@ -53,8 +53,8 @@
 
 | 阶段 | 轮次预算 | 交付 | 验收 |
 |---|---:|---|---|
-| C0 冻结与对账 | 1–2 | ADR-0209、任务卡、现状映射表 | 文档一致；列出旧状态迁移 |
-| C1 状态模型与 schema | 3–7 | `CentralTaskStatus`、`ClosureMode`、`RetryClass`、闭合/答复/归档 schema | 非法状态/模式/字段拒绝 |
+| C0 冻结与对账 | 1–2 | ADR-0209、任务卡、现状映射表 | ✅ 文档一致；旧状态迁移见 §11 |
+| C1 状态模型与 schema | 3–7 | `CentralTaskStatus`、`ClosureMode`、`RetryClass`、闭合/答复/归档 schema | ✅ 7 条契约测试通过 |
 | C2 序列存储与归档 | 8–13 | 中心任务字段、归档记录、`supersededByTaskId`、revision/CAS、损坏恢复 | 原子归档、重启恢复、历史可追溯 |
 | C3 闭合与答复工具 | 14–19 | `replyToTaskPublisher`、`closeCentralTask`、outbox 原子绑定、权限收口 | 无答复不能闭合；重复幂等；网络失败不回滚 |
 | C4 微调替换 | 20–25 | `adjust` DAG 替换、后继重连、发布者继承、自动抽取新任务 | 后继不丢；发布者不变；替代链正确 |
@@ -249,3 +249,25 @@ npm run build:desktop
 | GUI | 未开始 |
 
 完成标准：C0–C8 全部有真实证据，核心/UI 全量通过，桌面构建通过，任务卡逐项勾选。
+## 11. 进展（2026-12-11）
+
+### C0 现状映射
+
+| 旧语义 | 新中心任务语义 | 迁移规则 |
+|---|---|---|
+| `running` | `active` | 读取时映射；写回保持新字段 |
+| `blocked`（需用户输入） | `deferred` / `blocked` | 有明确条件缺口→deferred；需授权/人工→blocked |
+| 可恢复执行失败 | `retry-wait` | 按 retryClass 分类，不直接终态 |
+| `done` | `completed` → `archived` | 闭合后归档，历史保留 |
+| `cancelled` | `cancelled` → `archived` | 保留取消原因 |
+| 旧完成事件 | 迁移窗口内只读历史 | 新闭合必须绑定答复 outbox |
+
+### C1 契约
+
+- 新增 `packages/core/src/orchestration/central-task-contract.ts`：
+  - 中心任务状态、三态闭合、延后位置、重试类别；
+  - 发布者答复、闭合记录、二次进入上下文 schema；
+  - 重试时间计算与稳定错误分类；
+  - 邻居只读与 `allowedMutationTaskIds` 校验。
+- 新增 `tests/core/unit/central-task-contract.test.ts`：7 passed。
+- `npx tsc --noEmit -p .` exit 0。
