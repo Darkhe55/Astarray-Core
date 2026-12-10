@@ -13,7 +13,10 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { TaskAgentPresetStore } from "../../../packages/core/src/orchestration/task-agent-preset-store.js";
+import {
+  TaskAgentPresetStore,
+  suggestTaskAgentPresets,
+} from "../../../packages/core/src/orchestration/task-agent-preset-store.js";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -93,6 +96,32 @@ describe("任务类型预设持久化（第 5 轮）", () => {
       "utf8",
     );
     await expectRejectsWith(store.read(), /不可读|结构/);
+  });
+
+  it("按任务类型给出建议：自定义优先于内置，未匹配不猜", async () => {
+    const stateDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "astarray-preset-store-"));
+    directories.push(stateDirectory);
+    const store = new TaskAgentPresetStore({ baseDirectory: stateDirectory });
+    await store.set({
+      preset: preset("preset:custom-frontend", "frontend", ["model-a"]),
+      expectedRevision: 0,
+    });
+    const builtinFrontend = preset("preset:builtin-frontend", "frontend", ["model-b"]);
+    const suggestions = await suggestTaskAgentPresets({
+      stateDirectory,
+      taskType: "frontend",
+      builtinPresets: [builtinFrontend],
+    });
+    expect(suggestions.custom.map((item) => item.presetId)).toEqual(["preset:custom-frontend"]);
+    expect(suggestions.builtin.map((item) => item.presetId)).toEqual(["preset:builtin-frontend"]);
+
+    const unknown = await suggestTaskAgentPresets({
+      stateDirectory,
+      taskType: "unknown-task",
+      builtinPresets: [builtinFrontend],
+    });
+    expect(unknown.custom).toEqual([]);
+    expect(unknown.builtin).toEqual([]);
   });
 
   it("非法预设（缺允许列表）被 zod 拒绝，不落盘", async () => {

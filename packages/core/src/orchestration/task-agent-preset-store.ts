@@ -134,3 +134,31 @@ export class TaskAgentPresetStore {
     return next;
   }
 }
+
+
+export interface TaskAgentPresetSuggestions {
+  /** 用户自定义（持久化）匹配项；显式指定时优先。 */
+  readonly custom: ReadonlyArray<TaskAgentPreset>;
+  /** 内置建议匹配项（只建议，不授予权限/能力）。 */
+  readonly builtin: ReadonlyArray<TaskAgentPreset>;
+}
+
+/**
+ * 按任务类型给出预设建议（ADR-0026 §4：自动匹配只建议）。
+ *
+ * 自定义预设与内置建议分开返回；未匹配返回空（不猜）。
+ */
+export async function suggestTaskAgentPresets(input: {
+  readonly stateDirectory: string;
+  readonly taskType: string;
+  readonly builtinPresets?: ReadonlyArray<TaskAgentPreset>;
+}): Promise<TaskAgentPresetSuggestions> {
+  const store = new TaskAgentPresetStore({ baseDirectory: input.stateDirectory });
+  const custom = (await store.read()).presets.filter(
+    (preset) => preset.matchedTaskType === input.taskType,
+  );
+  const builtin = (input.builtinPresets ?? []).filter(
+    (preset) => preset.matchedTaskType === input.taskType,
+  );
+  return { custom, builtin };
+}
