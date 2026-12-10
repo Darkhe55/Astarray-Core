@@ -7,8 +7,9 @@
  * - release() 清理计时器，避免进程关闭后残留。
  */
 import { DomainError } from "../core/errors.js";
+import type {
+  CentralTaskStore} from "./central-task-store.js";
 import {
-  CentralTaskStore,
   type CentralTaskSequenceDocument,
 } from "./central-task-store.js";
 

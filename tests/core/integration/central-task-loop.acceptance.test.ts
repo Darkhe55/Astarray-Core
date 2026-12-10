@@ -47,16 +47,16 @@ describe("中心任务循环验收（C8）", () => {
     });
 
     await store.createSequence({ ownerAgentInstanceId: owner, sequenceId, nowIso: now });
-    let document = await store.addTask({
+    const firstDocument = await store.addTask({
       ownerAgentInstanceId: owner,
       sequenceId,
       expectedRevision: 0,
       task: task("T-0"),
     });
-    document = await store.addTask({
+    await store.addTask({
       ownerAgentInstanceId: owner,
       sequenceId,
-      expectedRevision: document.revision,
+      expectedRevision: firstDocument.revision,
       task: task("T-1", ["T-0"]),
     });
     await ensureCentralTaskSeeded({

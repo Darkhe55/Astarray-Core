@@ -23,7 +23,7 @@ describe("C7 retry 唤醒调度", () => {
     const owner = "agent-worker";
     const sequenceId = "sequence-main";
     await store.createSequence({ ownerAgentInstanceId: owner, sequenceId, nowIso: "2026-12-11T00:00:00.000Z" });
-    let document = await store.addTask({
+    const document = await store.addTask({
       ownerAgentInstanceId: owner,
       sequenceId,
       expectedRevision: 0,
@@ -95,7 +95,7 @@ describe("C7 retry 唤醒调度", () => {
     const owner = "agent-worker";
     const sequenceId = "sequence-main";
     await store.createSequence({ ownerAgentInstanceId: owner, sequenceId, nowIso: "2026-12-11T00:00:00.000Z" });
-    let document = await store.addTask({
+    const document = await store.addTask({
       ownerAgentInstanceId: owner,
       sequenceId,
       expectedRevision: 0,

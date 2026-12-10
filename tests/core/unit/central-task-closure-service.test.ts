@@ -39,7 +39,7 @@ async function setup(): Promise<{
     sequenceId,
     nowIso: "2026-12-11T00:00:00.000Z",
   });
-  let document = await store.addTask({
+  const document = await store.addTask({
     ownerAgentInstanceId: owner,
     sequenceId,
     expectedRevision: 0,

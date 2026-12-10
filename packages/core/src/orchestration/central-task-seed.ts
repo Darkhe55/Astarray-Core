@@ -4,7 +4,7 @@
  * 幂等：序列/任务已存在时不重复创建；pending 任务 claim 为 active；
  * 已闭合/其他 Agent 的任务不重开。
  */
-import { CentralTaskStore } from "./central-task-store.js";
+import type { CentralTaskStore } from "./central-task-store.js";
 
 export interface CentralTaskSeedInput {
   readonly store: CentralTaskStore;

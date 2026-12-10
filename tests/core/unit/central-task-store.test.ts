@@ -78,7 +78,7 @@ function completeClosure(
 describe("中心任务存储 C2", () => {
   it("① 单中心任务：claim 后不能重复 claim；revision 推进", async () => {
     const { store, owner, sequenceId } = await setup();
-    let document = await store.addTask({
+    const document = await store.addTask({
       ownerAgentInstanceId: owner,
       sequenceId,
       expectedRevision: 0,
@@ -153,7 +153,7 @@ describe("中心任务存储 C2", () => {
 
   it("③ 延后闭合：保留节点，不归档", async () => {
     const { store, owner, sequenceId } = await setup();
-    let document = await store.addTask({
+    const document = await store.addTask({
       ownerAgentInstanceId: owner,
       sequenceId,
       expectedRevision: 0,

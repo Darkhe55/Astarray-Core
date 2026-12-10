@@ -15,8 +15,9 @@ import {
   type CloseCentralTaskInput,
   type PublisherReply,
 } from "./central-task-contract.js";
+import type {
+  CentralTaskStore} from "./central-task-store.js";
 import {
-  CentralTaskStore,
   type CentralTaskSequenceDocument,
 } from "./central-task-store.js";
 
