@@ -22,6 +22,8 @@ export type DomainErrorCode =
   | "artifact-manifest-invalid"
   /** C2（2026-12-03）：Agent 环境提案非法/重复/已裁决。 */
   | "environment-proposal-invalid"
+  /** ADR-0026 §5（2026-12-11）：模型切换预算耗尽（有界 fallback，不再回退）。 */
+  | "model-switch-budget-exhausted"
   | "invalid-task-chain"
   | "dag-cycle"
   | "dependency-not-found"
