@@ -395,3 +395,7 @@ npm run build:desktop
 - 修复 `replyToTaskPublisher` / `closeCentralTask` 注册失败：二者写中心任务内部状态，不写用户文件，`mutationKind` 改为 `none`，不再被误判为需要文件预像备份的破坏性工具。
 - 核心全量测试：6948 passed / 0 failed。
 - 门禁：typecheck exit 0。
+### C8 回归记录
+
+- 核心全量：6948 passed / 0 failed（JSON 报告 `.tmp/core-full-report2.json`）。
+- UI 全量仍有失败，来自工作区未跟踪/未提交的文案测试与页面改动（非中心任务改动）；中心任务路由测试与核心测试为绿。
