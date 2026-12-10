@@ -47,6 +47,7 @@ export const publisherReplySchema = z.object({
   reason: z.string().min(1).optional(),
   createdAtIso: z.string().min(1),
   outboxState: z.enum(["pending", "sent", "failed", "unknown"]).default("pending"),
+  consumedByClosureIdentifier: z.string().min(1).nullable().optional(),
   idempotencyKey: z.string().min(1),
 });
 
@@ -68,6 +69,7 @@ export const closeCentralTaskInputSchema = z
     centerTaskId: z.string().min(1),
     expectedRevision: z.number().int().min(0),
     closureMode: closureModeSchema,
+    closureIdentifier: z.string().min(1).optional(),
     summary: z.string().min(1),
     publisherReplyIdentifier: z.string().min(1),
     deferredPosition: deferredPositionSchema.optional(),

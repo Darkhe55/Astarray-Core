@@ -19,8 +19,12 @@ import {
 import {
   centralTaskClosureRecordSchema,
   centralTaskStatusSchema,
+  closeCentralTaskInputSchema,
+  publisherReplySchema,
   type CentralTaskClosureRecord,
   type CentralTaskStatus,
+  type CloseCentralTaskInput,
+  type PublisherReply,
 } from "./central-task-contract.js";
 
 export const CENTRAL_TASK_SCHEMA_VERSION = 1;
@@ -56,6 +60,7 @@ export interface CentralTaskSequenceDocument {
   readonly nodes: ReadonlyArray<CentralTaskNode>;
   readonly archive: ReadonlyArray<CentralTaskArchiveRecord>;
   readonly closures: ReadonlyArray<CentralTaskClosureRecord>;
+  readonly replies: ReadonlyArray<PublisherReply>;
   readonly updatedAtIso: string;
 }
 
@@ -117,6 +122,13 @@ function assertDocument(document: CentralTaskSequenceDocument): void {
   if (hasCycle(document.nodes)) {
     throw new DomainError("invalid-task-chain", "中心任务 DAG 存在环");
   }
+  const replyIds = new Set<string>();
+  for (const reply of document.replies) {
+    if (replyIds.has(reply.replyIdentifier)) {
+      throw new DomainError("invalid-task-chain", "发布者答复 ID 重复：" + reply.replyIdentifier);
+    }
+    replyIds.add(reply.replyIdentifier);
+  }
   const activeNodes = document.nodes.filter((node) => node.status === "active");
   if (activeNodes.length > 1) {
     throw new DomainError("invalid-task-chain", "同一序列只能有一个 active 中心任务");
@@ -167,7 +179,13 @@ export class CentralTaskStore {
       this.filePath(ownerAgentInstanceId, sequenceId) + ".bak",
     );
     if (result === null) return null;
-    const document = result.content as CentralTaskSequenceDocument;
+    const raw = result.content as CentralTaskSequenceDocument & {
+      replies?: PublisherReply[];
+    };
+    const document: CentralTaskSequenceDocument = {
+      ...raw,
+      replies: Array.isArray(raw.replies) ? raw.replies : [],
+    };
     assertDocument(document);
     return document;
   }
@@ -190,6 +208,7 @@ export class CentralTaskStore {
         nodes: [],
         archive: [],
         closures: [],
+        replies: [],
         updatedAtIso: input.nowIso,
       };
       await this.writeInternal(document);
@@ -285,6 +304,148 @@ export class CentralTaskStore {
       assertDocument(document);
       await this.writeInternal(document);
       return { kind: "claimed", document, taskId: selected.taskId };
+    });
+  }
+
+  async registerPublisherReply(input: {
+    readonly ownerAgentInstanceId: string;
+    readonly sequenceId: string;
+    readonly expectedRevision: number;
+    readonly reply: PublisherReply;
+  }): Promise<CentralTaskSequenceDocument> {
+    const reply = publisherReplySchema.parse(input.reply);
+    return await this.update(input, (current) => {
+      const existing = current.replies.find(
+        (candidate) => candidate.replyIdentifier === reply.replyIdentifier,
+      );
+      if (existing !== undefined) {
+        if (existing.taskId === reply.taskId) return current;
+        throw new DomainError("central-task-invalid-closure", "答复 ID 已绑定其他任务");
+      }
+      const node = current.nodes.find((candidate) => candidate.taskId === reply.taskId);
+      if (node === undefined) {
+        throw new DomainError("central-task-not-found", "答复对应的中心任务不存在");
+      }
+      if (node.status !== "active") {
+        throw new DomainError("central-task-not-active", "只能为 active 中心任务登记答复");
+      }
+      if (node.publisherId !== reply.publisherRecipientId) {
+        throw new DomainError("central-task-invalid-closure", "答复收件人不是任务发布者");
+      }
+      return { ...current, replies: [...current.replies, reply] };
+    });
+  }
+
+  async closeCentralTask(input: {
+    readonly ownerAgentInstanceId: string;
+    readonly sequenceId: string;
+    readonly expectedRevision: number;
+    readonly request: CloseCentralTaskInput;
+    readonly closure: CentralTaskClosureRecord;
+    readonly nowIso: string;
+  }): Promise<CentralTaskSequenceDocument> {
+    const request = closeCentralTaskInputSchema.parse(input.request);
+    const closure = centralTaskClosureRecordSchema.parse(input.closure);
+    if (closure.closureMode === "adjust") {
+      throw new DomainError("central-task-invalid-closure", "adjust 闭合在 C4 实现前不允许");
+    }
+    return await this.lock(input.ownerAgentInstanceId, input.sequenceId).runExclusive(async () => {
+      const current = await this.readInternal(input.ownerAgentInstanceId, input.sequenceId);
+      if (current === null) throw new DomainError("task-sequence-not-found", "中心任务序列不存在");
+      const existingClosure = current.closures.find(
+        (candidate) => candidate.closureIdentifier === closure.closureIdentifier,
+      );
+      if (existingClosure !== undefined) return current;
+      if (current.revision !== input.expectedRevision) {
+        throw new DomainError(
+          "stale-revision",
+          `中心任务 revision 不匹配: 现有 ${current.revision}，期望 ${input.expectedRevision}`,
+        );
+      }
+      if (
+        request.taskSequenceId !== input.sequenceId ||
+        request.ownerAgentInstanceId !== input.ownerAgentInstanceId ||
+        request.centerTaskId !== closure.taskId
+      ) {
+        throw new DomainError("central-task-invalid-closure", "闭合请求与序列/任务不匹配");
+      }
+      if (closure.sequenceRevision !== current.revision) {
+        throw new DomainError("central-task-invalid-closure", "闭合序列 revision 不匹配");
+      }
+      const node = current.nodes.find((candidate) => candidate.taskId === closure.taskId);
+      if (node === undefined) throw new DomainError("central-task-not-found", "中心任务不存在");
+      if (node.status !== "active") {
+        throw new DomainError("central-task-not-active", "只能闭合 active 中心任务");
+      }
+      const reply = current.replies.find(
+        (candidate) => candidate.replyIdentifier === request.publisherReplyIdentifier,
+      );
+      if (reply === undefined) {
+        throw new DomainError("central-task-invalid-closure", "闭合缺少发布者答复记录");
+      }
+      if (reply.taskId !== node.taskId || reply.publisherRecipientId !== node.publisherId) {
+        throw new DomainError("central-task-invalid-closure", "答复与任务/发布者不匹配");
+      }
+      if (reply.consumedByClosureIdentifier !== undefined && reply.consumedByClosureIdentifier !== null) {
+        throw new DomainError("central-task-invalid-closure", "答复已被其他闭合消费");
+      }
+      const expectedReplyStatus =
+        closure.closureMode === "complete" ? "completed" : "deferred";
+      if (reply.status !== expectedReplyStatus) {
+        throw new DomainError("central-task-invalid-closure", "答复状态与闭合模式不匹配");
+      }
+      const consumedReply: PublisherReply = {
+        ...reply,
+        outboxState: "pending",
+        consumedByClosureIdentifier: closure.closureIdentifier,
+      };
+      const next =
+        closure.closureMode === "complete"
+          ? this.archiveTask(current, node.taskId, closure, input.nowIso)
+          : {
+              ...current,
+              nodes: current.nodes.map((candidate) =>
+                candidate.taskId === node.taskId
+                  ? { ...candidate, status: "deferred" as const, updatedAtIso: input.nowIso }
+                  : candidate,
+              ),
+              closures: [...current.closures, closure],
+            };
+      const document: CentralTaskSequenceDocument = {
+        ...next,
+        revision: current.revision + 1,
+        replies: current.replies.map((candidate) =>
+          candidate.replyIdentifier === consumedReply.replyIdentifier
+            ? consumedReply
+            : candidate,
+        ),
+      };
+      assertDocument(document);
+      await this.writeInternal(document);
+      return document;
+    });
+  }
+
+  async setReplyOutboxState(input: {
+    readonly ownerAgentInstanceId: string;
+    readonly sequenceId: string;
+    readonly expectedRevision: number;
+    readonly replyIdentifier: string;
+    readonly outboxState: PublisherReply["outboxState"];
+  }): Promise<CentralTaskSequenceDocument> {
+    return await this.update(input, (current) => {
+      const reply = current.replies.find(
+        (candidate) => candidate.replyIdentifier === input.replyIdentifier,
+      );
+      if (reply === undefined) throw new DomainError("central-task-not-found", "答复记录不存在");
+      return {
+        ...current,
+        replies: current.replies.map((candidate) =>
+          candidate.replyIdentifier === input.replyIdentifier
+            ? { ...candidate, outboxState: input.outboxState }
+            : candidate,
+        ),
+      };
     });
   }
 

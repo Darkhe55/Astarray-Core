@@ -1,6 +1,6 @@
 # 中心任务循环、三态闭合与可恢复重试任务卡
 
-- 状态：**进行中（C0–C2 完成）**
+- 状态：**进行中（C0–C2 完成，C3 闭合服务完成）**
 - 日期：2026-12-11
 - 设计：[ADR-0209](../adr/0209-central-task-loop-closure-and-retry.md)
 - 目标轮次：40 轮（目标模式上限 40）
@@ -56,7 +56,7 @@
 | C0 冻结与对账 | 1–2 | ADR-0209、任务卡、现状映射表 | ✅ 文档一致；旧状态迁移见 §11 |
 | C1 状态模型与 schema | 3–7 | `CentralTaskStatus`、`ClosureMode`、`RetryClass`、闭合/答复/归档 schema | ✅ 7 条契约测试通过 |
 | C2 序列存储与归档 | 8–13 | 中心任务字段、归档记录、`supersededByTaskId`、revision/CAS、损坏恢复 | ✅ 5 条存储测试通过 |
-| C3 闭合与答复工具 | 14–19 | `replyToTaskPublisher`、`closeCentralTask`、outbox 原子绑定、权限收口 | 无答复不能闭合；重复幂等；网络失败不回滚 |
+| C3 闭合与答复工具 | 14–19 | `replyToTaskPublisher`、`closeCentralTask`、outbox 原子绑定、权限收口 | [~] 服务层/原子绑定 6 条通过；模型工具接线待做 |
 | C4 微调替换 | 20–25 | `adjust` DAG 替换、后继重连、发布者继承、自动抽取新任务 | 后继不丢；发布者不变；替代链正确 |
 | C5 上下文装配与二次进入 | 26–30 | 中心任务 + 只读邻居块；`centerEntryCount`；`closureRequiredOnReentry` | 二次进入含强制提示；未闭合不抽下一任务 |
 | C6 重试分类与调度 | 31–35 | 网络/配置/配额/限流/瞬时/永久分类；`retry-wait`；恢复事件；5h 配额等待 | 计时/唤醒/重启/不忙轮询；不可恢复不重试 |
@@ -285,3 +285,14 @@ npm run build:desktop
   - expectedRevision + 互斥、损坏拒绝静默覆盖。
 - 新增 `tests/core/unit/central-task-store.test.ts`：5 passed。
 - 微调边语义已按用户修正：**保留 P → N**，P 入度保留、P 出度仅 N、N 入度仅 P、原后继改依赖 N。
+### C3 闭合服务（后端）
+
+- 新增 `packages/core/src/orchestration/central-task-closure-service.ts`：
+  - `replyToTaskPublisher`：为 active 中心任务登记答复，收件人强制取任务发布者；
+  - `closeCentralTask`：校验答复、taskId、发布者、状态、revision；
+  - complete 归档 / defer 保留，同一文档事务标记 `consumedByClosureIdentifier`；
+  - 答复 outbox 状态单独推进，网络结果不回滚闭合；
+  - 重复 closureIdentifier 幂等。
+- 新增 `tests/core/unit/central-task-closure-service.test.ts`：6 passed。
+- adjust 在 C4 前明确拒绝，不产生半闭合。
+- 模型工具 `replyToTaskPublisher` / `closeCentralTask` 仅在服务层完成，工具注册与运行时接线属 C3 剩余。
