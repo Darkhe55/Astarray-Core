@@ -1,6 +1,6 @@
 # 中心任务循环、三态闭合与可恢复重试任务卡
 
-- 状态：**进行中（C0–C5 完成，C6 状态机完成）**
+- 状态：**进行中（C0–C6 完成，C7 唤醒调度完成）**
 - 日期：2026-12-11
 - 设计：[ADR-0209](../adr/0209-central-task-loop-closure-and-retry.md)
 - 目标轮次：40 轮（目标模式上限 40）
@@ -59,8 +59,8 @@
 | C3 闭合与答复工具 | 14–19 | `replyToTaskPublisher`、`closeCentralTask`、outbox 原子绑定、权限收口 | [~] 服务层 6 条 + 工具面 7 条通过；运行时接线待做 |
 | C4 微调替换 | 20–25 | `adjust` DAG 替换、后继重连、发布者继承、自动抽取新任务 | ✅ P→N 保留、后继重连、自动抽取新任务测试通过 |
 | C5 上下文装配与二次进入 | 26–30 | 中心任务 + 只读邻居块；`centerEntryCount`；`closureRequiredOnReentry` | [~] 5 条装配/提示测试通过；worker 提示接线待做 |
-| C6 重试分类与调度 | 31–35 | 网络/配置/配额/限流/瞬时/永久分类；`retry-wait`；恢复事件；5h 配额等待 | [~] 4 条状态机测试通过；真实唤醒调度待做 |
-| C7 运行时与 GUI/API | 36–39 | 装配接线、只读状态 API、用户可见“等待原因/下次时间” | 真实路径可查；不泄露命令/凭据 |
+| C6 重试分类与调度 | 31–35 | 网络/配置/配额/限流/瞬时/永久分类；`retry-wait`；恢复事件；5h 配额等待 | ✅ 4 条状态机 + 2 条调度测试通过 |
+| C7 运行时与 GUI/API | 36–39 | 装配接线、只读状态 API、用户可见“等待原因/下次时间” | [~] 闭合工具端口 + 唤醒调度完成；状态 API/GUI 待做 |
 | C8 全量验收 | 40 | 核心/UI 全量、桌面构建、真实种子流程 | 全绿；证据落盘；任务卡收口 |
 
 每轮只推进一个可验证切片；不提前宣称完成。轮次不足时按 C0–C8 优先级保留证据，不跳过安全不变量。
@@ -349,3 +349,14 @@ npm run build:desktop
 - 重启后 retryState/下次时间保留。
 - 新增 `tests/core/unit/central-task-retry.test.ts`：4 passed。
 - 未完成：真实时钟/网络/配置唤醒调度器与 GUI 可见状态（C7）。
+### C7 retry 唤醒调度
+
+- 新增 `packages/core/src/orchestration/central-task-retry-scheduler.ts`：
+  - 按 `nextAttemptAtIso` 设置计时器；
+  - 到期调用 `resumeRetry`；
+  - `notifyNetworkRestored` / `notifyConfigurationChanged` 立即恢复；
+  - `release()` 清理计时器。
+- 新增 `tests/core/unit/central-task-retry-scheduler.test.ts`：
+  - 配额 5 小时定时唤醒；
+  - 网络恢复立即恢复。
+- 运行时闭合端口已装配到 `application-runtime`；真实序列播种、中心任务提示注入和 GUI 状态仍待 C7 收尾。
