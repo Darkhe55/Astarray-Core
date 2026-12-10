@@ -95,6 +95,7 @@ const CAPABILITY_DEFINITIONS: CapabilityDefinition[] = [
   { capabilityId: "diagnostic.clusters.build", displayName: "诊断聚类构建", description: "构建并落盘相似问题组索引", devolveDefault: "ask", assistDefault: "ask", applicableResources: ["task"], riskSummary: "低" },
   { capabilityId: "task.read", displayName: "任务读取", description: "查询任务和偏序集状态", devolveDefault: "allow", assistDefault: "allow", applicableResources: ["task"], riskSummary: "低" },
   { capabilityId: "task.manage", displayName: "任务管理", description: "创建、插入、改序、取消任务", devolveDefault: "allow", assistDefault: "ask", applicableResources: ["task"], riskSummary: "中" },
+  { capabilityId: "task.close", displayName: "中心任务闭合", description: "闭合当前中心任务并登记发布者答复", devolveDefault: "allow", assistDefault: "allow", applicableResources: ["task"], riskSummary: "中" },
   { capabilityId: "memory.read-selected", displayName: "记忆选择性读取", description: "读取明确选择的 Agent 存档条目", devolveDefault: "allow", assistDefault: "ask", applicableResources: ["memory"], riskSummary: "中" },
   { capabilityId: "memory.write", displayName: "记忆写入", description: "写入任务记忆与工作存档", devolveDefault: "allow", assistDefault: "ask", applicableResources: ["memory"], riskSummary: "中" },
   /**
@@ -131,6 +132,8 @@ const DEFAULT_TOOL_CAPABILITY_MAPPINGS: Record<string, string[]> = {
   backupVault: ["backup.read"],
   deleteBackup: ["backup.delete"],
   taskSequenceStatus: ["task.read"],
+  replyToTaskPublisher: ["task.close"],
+  closeCentralTask: ["task.close"],
   searchProjectText: ["project.read"],
   gitReadonlyView: ["git.read"],
   factVerification: ["network.read"],

@@ -769,6 +769,9 @@ export function describeToolOperation(
     // eslint-disable-next-line no-fallthrough
     case "recallClosedContext":
       return null;
+    case "replyToTaskPublisher":
+    case "closeCentralTask":
+      return { operationKind: "task-state-write", targetPath: null };
     /**
      * EXEC-01-01（2026-11-09）：受控进程执行族。
      *

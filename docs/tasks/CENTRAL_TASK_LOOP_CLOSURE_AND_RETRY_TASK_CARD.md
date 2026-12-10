@@ -56,7 +56,7 @@
 | C0 冻结与对账 | 1–2 | ADR-0209、任务卡、现状映射表 | ✅ 文档一致；旧状态迁移见 §11 |
 | C1 状态模型与 schema | 3–7 | `CentralTaskStatus`、`ClosureMode`、`RetryClass`、闭合/答复/归档 schema | ✅ 7 条契约测试通过 |
 | C2 序列存储与归档 | 8–13 | 中心任务字段、归档记录、`supersededByTaskId`、revision/CAS、损坏恢复 | ✅ 5 条存储测试通过 |
-| C3 闭合与答复工具 | 14–19 | `replyToTaskPublisher`、`closeCentralTask`、outbox 原子绑定、权限收口 | [~] 服务层/原子绑定 6 条通过；模型工具接线待做 |
+| C3 闭合与答复工具 | 14–19 | `replyToTaskPublisher`、`closeCentralTask`、outbox 原子绑定、权限收口 | [~] 服务层 6 条 + 工具面 7 条通过；运行时接线待做 |
 | C4 微调替换 | 20–25 | `adjust` DAG 替换、后继重连、发布者继承、自动抽取新任务 | 后继不丢；发布者不变；替代链正确 |
 | C5 上下文装配与二次进入 | 26–30 | 中心任务 + 只读邻居块；`centerEntryCount`；`closureRequiredOnReentry` | 二次进入含强制提示；未闭合不抽下一任务 |
 | C6 重试分类与调度 | 31–35 | 网络/配置/配额/限流/瞬时/永久分类；`retry-wait`；恢复事件；5h 配额等待 | 计时/唤醒/重启/不忙轮询；不可恢复不重试 |
@@ -296,3 +296,11 @@ npm run build:desktop
 - 新增 `tests/core/unit/central-task-closure-service.test.ts`：6 passed。
 - adjust 在 C4 前明确拒绝，不产生半闭合。
 - 模型工具 `replyToTaskPublisher` / `closeCentralTask` 仅在服务层完成，工具注册与运行时接线属 C3 剩余。
+#### C3 工具面
+
+- 新增内置工具 `replyToTaskPublisher`、`closeCentralTask`（restricted，mutationKind=overwrite）。
+- 权限目录新增 `task.close`（部署/协同默认 allow），两工具统一映射。
+- 范围门禁新增 `task-state-write`，显式豁免项目文件路径判定；权限仍由 `task.close` 控制。
+- 新增 `tests/core/unit/central-task-tools.test.ts`：3 passed。
+- 范围映射回归：7 passed。
+- 运行时端口装配仍待做。

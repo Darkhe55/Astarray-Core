@@ -62,6 +62,31 @@ export interface BuiltinToolExecutionContext {
   /** A3（2026-12-03）：文档产物清单存储；未装配时登记工具明确失败。 */
   artifactManifestStore?: ArtifactManifestStore | null;
   environmentProposalStore?: EnvironmentProposalStore | null;
+  /** ADR-0209：为当前中心任务登记发布者答复（owner/sequence 由 harness 注入）。 */
+  replyToTaskPublisher?: (input: {
+    readonly taskId: string;
+    readonly expectedRevision: number;
+    readonly summary: string;
+    readonly status: "completed" | "deferred" | "adjusted" | "progress";
+    readonly reason?: string;
+  }) => Promise<unknown>;
+  /** ADR-0209：闭合当前中心任务（owner/sequence 由 harness 注入）。 */
+  closeCentralTask?: (input: {
+    readonly taskId: string;
+    readonly expectedRevision: number;
+    readonly closureMode: "complete" | "defer" | "adjust";
+    readonly closureIdentifier?: string;
+    readonly summary: string;
+    readonly publisherReplyIdentifier: string;
+    readonly deferredPosition?: "next" | "keep";
+    readonly blockReason?: string;
+    readonly adjustedTask?: {
+      readonly title: string;
+      readonly content: string;
+      readonly acceptanceCriteria?: ReadonlyArray<string>;
+      readonly reason: string;
+    };
+  }) => Promise<unknown>;
   submitTieredAuthorizationRequest?: (input: {
     readonly authorizationIdentifier: string;
     readonly capability: string;
@@ -392,6 +417,61 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
         collaborationPageSize: { type: "integer", minimum: 1, maximum: 50 },
         collaborationCursor: { type: "string" },
       },
+    },
+  },
+  {
+    name: "replyToTaskPublisher",
+    summary: "为当前中心任务登记给任务发布者的现状答复；不直接发送网络消息",
+    category: "restricted",
+    mutationKind: "overwrite",
+    backupPolicy: "not-required",
+    authorizationPolicy: "standard",
+    supportedTaskTypes: ["data", "doc", "code"],
+    isIdempotent: false,
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "string" },
+        expectedRevision: { type: "integer", minimum: 0 },
+        summary: { type: "string" },
+        status: { type: "string", enum: ["completed", "deferred", "adjusted", "progress"] },
+        reason: { type: "string" },
+      },
+      required: ["taskId", "expectedRevision", "summary", "status"],
+    },
+  },
+  {
+    name: "closeCentralTask",
+    summary: "闭合当前中心任务（complete/defer/adjust）；必须引用已登记的发布者答复",
+    category: "restricted",
+    mutationKind: "overwrite",
+    backupPolicy: "not-required",
+    authorizationPolicy: "standard",
+    supportedTaskTypes: ["data", "doc", "code"],
+    isIdempotent: false,
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "string" },
+        expectedRevision: { type: "integer", minimum: 0 },
+        closureMode: { type: "string", enum: ["complete", "defer", "adjust"] },
+        closureIdentifier: { type: "string" },
+        summary: { type: "string" },
+        publisherReplyIdentifier: { type: "string" },
+        deferredPosition: { type: "string", enum: ["next", "keep"] },
+        blockReason: { type: "string" },
+        adjustedTask: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            content: { type: "string" },
+            acceptanceCriteria: { type: "array", items: { type: "string" } },
+            reason: { type: "string" },
+          },
+          required: ["title", "content", "reason"],
+        },
+      },
+      required: ["taskId", "expectedRevision", "closureMode", "summary", "publisherReplyIdentifier"],
     },
   },
   {
@@ -1019,6 +1099,110 @@ export async function executeBuiltinTool(
         outputText: JSON.stringify(output),
         isSideEffectFree: true,
       };
+    }
+    case "replyToTaskPublisher": {
+      const replyPort = executionContext.replyToTaskPublisher;
+      if (replyPort === undefined) {
+        throw new Error("replyToTaskPublisher 端口未装配");
+      }
+      const taskId = args["taskId"];
+      const expectedRevision = args["expectedRevision"];
+      const summary = args["summary"];
+      const status = args["status"];
+      if (
+        typeof taskId !== "string" ||
+        taskId.trim() === "" ||
+        typeof expectedRevision !== "number" ||
+        !Number.isInteger(expectedRevision) ||
+        expectedRevision < 0 ||
+        typeof summary !== "string" ||
+        summary.trim() === "" ||
+        (status !== "completed" && status !== "deferred" && status !== "adjusted" && status !== "progress")
+      ) {
+        throw new Error("replyToTaskPublisher 参数非法");
+      }
+      const reason = args["reason"];
+      if (reason !== undefined && (typeof reason !== "string" || reason.trim() === "")) {
+        throw new Error("replyToTaskPublisher reason 非法");
+      }
+      const replyResult = await replyPort({
+        taskId,
+        expectedRevision,
+        summary,
+        status,
+        ...(reason === undefined ? {} : { reason }),
+      });
+      return { outputText: JSON.stringify(replyResult), isSideEffectFree: false };
+    }
+    case "closeCentralTask": {
+      const closePort = executionContext.closeCentralTask;
+      if (closePort === undefined) {
+        throw new Error("closeCentralTask 端口未装配");
+      }
+      const taskId = args["taskId"];
+      const expectedRevision = args["expectedRevision"];
+      const closureMode = args["closureMode"];
+      const summary = args["summary"];
+      const publisherReplyIdentifier = args["publisherReplyIdentifier"];
+      if (
+        typeof taskId !== "string" ||
+        taskId.trim() === "" ||
+        typeof expectedRevision !== "number" ||
+        !Number.isInteger(expectedRevision) ||
+        expectedRevision < 0 ||
+        (closureMode !== "complete" && closureMode !== "defer" && closureMode !== "adjust") ||
+        typeof summary !== "string" ||
+        summary.trim() === "" ||
+        typeof publisherReplyIdentifier !== "string" ||
+        publisherReplyIdentifier.trim() === ""
+      ) {
+        throw new Error("closeCentralTask 参数非法");
+      }
+      const closureIdentifier = args["closureIdentifier"];
+      const deferredPosition = args["deferredPosition"];
+      const blockReason = args["blockReason"];
+      const adjustedTaskRaw = args["adjustedTask"];
+      let adjustedTask:
+        | { title: string; content: string; acceptanceCriteria?: string[]; reason: string }
+        | undefined;
+      if (adjustedTaskRaw !== undefined) {
+        if (adjustedTaskRaw === null || typeof adjustedTaskRaw !== "object" || Array.isArray(adjustedTaskRaw)) {
+          throw new Error("closeCentralTask adjustedTask 非法");
+        }
+        const adjusted = adjustedTaskRaw as Record<string, unknown>;
+        const criteria = adjusted["acceptanceCriteria"];
+        if (
+          typeof adjusted["title"] !== "string" ||
+          typeof adjusted["content"] !== "string" ||
+          typeof adjusted["reason"] !== "string" ||
+          (criteria !== undefined &&
+            (!Array.isArray(criteria) || criteria.some((item) => typeof item !== "string")))
+        ) {
+          throw new Error("closeCentralTask adjustedTask 字段非法");
+        }
+        adjustedTask = {
+          title: adjusted["title"],
+          content: adjusted["content"],
+          reason: adjusted["reason"],
+          ...(criteria === undefined ? {} : { acceptanceCriteria: criteria as string[] }),
+        };
+      }
+      const closeResult = await closePort({
+        taskId,
+        expectedRevision,
+        closureMode,
+        summary,
+        publisherReplyIdentifier,
+        ...(typeof closureIdentifier === "string" && closureIdentifier.trim() !== ""
+          ? { closureIdentifier }
+          : {}),
+        ...(deferredPosition === "next" || deferredPosition === "keep"
+          ? { deferredPosition }
+          : {}),
+        ...(typeof blockReason === "string" && blockReason.trim() !== "" ? { blockReason } : {}),
+        ...(adjustedTask === undefined ? {} : { adjustedTask }),
+      });
+      return { outputText: JSON.stringify(closeResult), isSideEffectFree: false };
     }
     case "searchProjectText": {
       /**

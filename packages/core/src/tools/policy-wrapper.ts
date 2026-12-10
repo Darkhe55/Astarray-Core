@@ -137,6 +137,8 @@ export interface PolicyWrapperOptions {
   artifactManifestStore?: ArtifactManifestStore | null;
   environmentProposalStore?: EnvironmentProposalStore | null;
   submitTieredAuthorizationRequest?: BuiltinToolExecutionContext["submitTieredAuthorizationRequest"];
+  replyToTaskPublisher?: BuiltinToolExecutionContext["replyToTaskPublisher"];
+  closeCentralTask?: BuiltinToolExecutionContext["closeCentralTask"];
   runInstalledEnvironmentCommand?: (input: {
     readonly proposalIdentifier: string;
     readonly command: string;
@@ -530,6 +532,12 @@ export class PolicyWrapper implements ToolPort {
       ...(this.options.submitTieredAuthorizationRequest === undefined
         ? {}
         : { submitTieredAuthorizationRequest: this.options.submitTieredAuthorizationRequest }),
+      ...(this.options.replyToTaskPublisher === undefined
+        ? {}
+        : { replyToTaskPublisher: this.options.replyToTaskPublisher }),
+      ...(this.options.closeCentralTask === undefined
+        ? {}
+        : { closeCentralTask: this.options.closeCentralTask }),
           ...(this.options.runInstalledEnvironmentCommand === undefined
             ? {}
             : { runInstalledEnvironmentCommand: this.options.runInstalledEnvironmentCommand }),

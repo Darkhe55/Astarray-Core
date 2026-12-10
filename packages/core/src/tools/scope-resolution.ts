@@ -28,6 +28,7 @@ export const OPERATION_KINDS = [
    */
   "process-query",
   "process-control",
+  "task-state-write",
   "remote-publish",
   "backup-deletion",
   "unknown",
