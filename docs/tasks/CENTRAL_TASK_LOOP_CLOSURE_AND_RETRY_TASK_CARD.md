@@ -1,6 +1,6 @@
 # 中心任务循环、三态闭合与可恢复重试任务卡
 
-- 状态：**进行中（C0–C2 完成，C3 闭合服务完成）**
+- 状态：**进行中（C0–C4 完成，C3 运行时接线部分完成）**
 - 日期：2026-12-11
 - 设计：[ADR-0209](../adr/0209-central-task-loop-closure-and-retry.md)
 - 目标轮次：40 轮（目标模式上限 40）
@@ -57,7 +57,7 @@
 | C1 状态模型与 schema | 3–7 | `CentralTaskStatus`、`ClosureMode`、`RetryClass`、闭合/答复/归档 schema | ✅ 7 条契约测试通过 |
 | C2 序列存储与归档 | 8–13 | 中心任务字段、归档记录、`supersededByTaskId`、revision/CAS、损坏恢复 | ✅ 5 条存储测试通过 |
 | C3 闭合与答复工具 | 14–19 | `replyToTaskPublisher`、`closeCentralTask`、outbox 原子绑定、权限收口 | [~] 服务层 6 条 + 工具面 7 条通过；运行时接线待做 |
-| C4 微调替换 | 20–25 | `adjust` DAG 替换、后继重连、发布者继承、自动抽取新任务 | 后继不丢；发布者不变；替代链正确 |
+| C4 微调替换 | 20–25 | `adjust` DAG 替换、后继重连、发布者继承、自动抽取新任务 | ✅ P→N 保留、后继重连、自动抽取新任务测试通过 |
 | C5 上下文装配与二次进入 | 26–30 | 中心任务 + 只读邻居块；`centerEntryCount`；`closureRequiredOnReentry` | 二次进入含强制提示；未闭合不抽下一任务 |
 | C6 重试分类与调度 | 31–35 | 网络/配置/配额/限流/瞬时/永久分类；`retry-wait`；恢复事件；5h 配额等待 | 计时/唤醒/重启/不忙轮询；不可恢复不重试 |
 | C7 运行时与 GUI/API | 36–39 | 装配接线、只读状态 API、用户可见“等待原因/下次时间” | 真实路径可查；不泄露命令/凭据 |
@@ -304,3 +304,21 @@ npm run build:desktop
 - 新增 `tests/core/unit/central-task-tools.test.ts`：3 passed。
 - 范围映射回归：7 passed。
 - 运行时端口装配仍待做。
+### C4 微调 DAG（完成）
+
+- `adjustTask` 已实现：
+  - P 状态 `adjusted`，保留依赖壳节点；
+  - P 原入度不变；
+  - N 为新增节点，`dependsOn=[P]`；
+  - 原 P 后继统一改为依赖 N；
+  - 归档记录 `supersededByTaskId=N`；
+  - N 保留原发布者/优先级，内容取 adjustedTask；
+  - 自动抽取 N 作为下一中心任务。
+- 新增 `tests/core/unit/central-task-adjust.test.ts`：
+  - 多前驱/多后继；
+  - P 入度保留、出度仅 N；
+  - N 入度仅 P；
+  - 后继重连；
+  - 自动抽取 N。
+- 中心任务测试合计 22 passed。
+- 运行时 `closeCentralTask` 端口已接受 adjust；序列播种/中心任务装配仍属 C5。

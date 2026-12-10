@@ -7,6 +7,8 @@ import { buildProjectOverview } from "../orchestration/project-overview.js";
 import { ArtifactManifestStore, evaluateDocumentArtifactManifestGuard } from "../orchestration/artifact-manifest-store.js";
 import { EnvironmentProposalStore } from "../orchestration/environment-proposal-store.js";
 import { TieredAuthorizationCoordinator, TieredAuthorizationStore } from "../orchestration/tiered-authorization-store.js";
+import { CentralTaskClosureService } from "../orchestration/central-task-closure-service.js";
+import { CentralTaskStore } from "../orchestration/central-task-store.js";
 import { buildPermissionExplanation } from "../orchestration/permission-explanation.js";
 import { InstalledEnvironmentCommandRunner } from "../orchestration/installed-environment-command-runner.js";
 import { ProcessExecutionInstallRunner } from "../orchestration/process-execution-install-runner.js";
@@ -3865,6 +3867,11 @@ export async function createApplicationRuntime(
           .catch(() => null);
         return currentSelection ?? currentPermissionProfileReference;
       };
+    const centralTaskOwnerAgentInstanceId = input.agentInstanceId ?? "worker-l3";
+    const centralTaskSequenceId = "central-" + centralTaskOwnerAgentInstanceId;
+    const centralTaskClosureService = new CentralTaskClosureService({
+      store: new CentralTaskStore({ stateDirectory }),
+    });
     return new PolicyWrapper({
       permissionDecider,
       registry,
@@ -3903,6 +3910,60 @@ export async function createApplicationRuntime(
           requestIdentifier: "tiered-" + randomUUID(),
           requestingAgentInstanceIdentifier: input.agentInstanceId ?? "worker-l3",
         });
+      },
+      replyToTaskPublisher: async (closureInput) => {
+        const result = await centralTaskClosureService.replyToTaskPublisher({
+          ownerAgentInstanceId: centralTaskOwnerAgentInstanceId,
+          sequenceId: centralTaskSequenceId,
+          expectedRevision: closureInput.expectedRevision,
+          taskId: closureInput.taskId,
+          summary: closureInput.summary,
+          status: closureInput.status,
+          ...(closureInput.reason === undefined ? {} : { reason: closureInput.reason }),
+        });
+        return { reply: result.reply, revision: result.document.revision };
+      },
+      closeCentralTask: async (closureInput) => {
+        const result = await centralTaskClosureService.closeCentralTask({
+          ownerAgentInstanceId: centralTaskOwnerAgentInstanceId,
+          sequenceId: centralTaskSequenceId,
+          expectedRevision: closureInput.expectedRevision,
+          request: {
+            taskSequenceId: centralTaskSequenceId,
+            ownerAgentInstanceId: centralTaskOwnerAgentInstanceId,
+            centerTaskId: closureInput.taskId,
+            expectedRevision: closureInput.expectedRevision,
+            closureMode: closureInput.closureMode,
+            ...(closureInput.closureIdentifier === undefined
+              ? {}
+              : { closureIdentifier: closureInput.closureIdentifier }),
+            summary: closureInput.summary,
+            publisherReplyIdentifier: closureInput.publisherReplyIdentifier,
+            ...(closureInput.deferredPosition === undefined
+              ? {}
+              : { deferredPosition: closureInput.deferredPosition }),
+            ...(closureInput.blockReason === undefined
+              ? {}
+              : { blockReason: closureInput.blockReason }),
+            ...(closureInput.adjustedTask === undefined
+              ? {}
+              : {
+                  adjustedTask: {
+                    title: closureInput.adjustedTask.title,
+                    content: closureInput.adjustedTask.content,
+                    reason: closureInput.adjustedTask.reason,
+                    ...(closureInput.adjustedTask.acceptanceCriteria === undefined
+                      ? {}
+                      : {
+                          acceptanceCriteria: [
+                            ...closureInput.adjustedTask.acceptanceCriteria,
+                          ],
+                        }),
+                  },
+                }),
+          },
+        });
+        return { closure: result.closure, revision: result.document.revision };
       },
       runInstalledEnvironmentCommand: async (commandInput) => {
         const proposalStore = new EnvironmentProposalStore({ stateDirectory });

@@ -97,9 +97,6 @@ export class CentralTaskClosureService {
     if (task.status !== "active") {
       throw new DomainError("central-task-not-active", "只能闭合 active 中心任务");
     }
-    if (request.closureMode === "adjust") {
-      throw new DomainError("central-task-invalid-closure", "adjust 闭合在 C4 实现前不允许");
-    }
     const reply = document.replies.find(
       (candidate) => candidate.replyIdentifier === request.publisherReplyIdentifier,
     );
@@ -120,6 +117,10 @@ export class CentralTaskClosureService {
     }
     const closureIdentifier =
       request.closureIdentifier ?? "closure-" + this.createIdentifier();
+    const adjustedTaskId =
+      request.closureMode === "adjust"
+        ? "task-adjust-" + this.createIdentifier()
+        : null;
     const now = this.nowIso();
     const closure: CentralTaskClosureRecord = {
       closureIdentifier,
@@ -129,9 +130,9 @@ export class CentralTaskClosureService {
       summary: request.summary,
       publisherReplyIdentifier: reply.replyIdentifier,
       closedAtIso: now,
-      archivedAtIso: request.closureMode === "complete" ? now : null,
-      supersededByTaskId: null,
-      adjustedTaskId: null,
+      archivedAtIso: request.closureMode === "defer" ? null : now,
+      supersededByTaskId: adjustedTaskId,
+      adjustedTaskId,
       auditRevision: document.revision + 1,
     };
     const updated = await this.store.closeCentralTask({

@@ -346,9 +346,6 @@ export class CentralTaskStore {
   }): Promise<CentralTaskSequenceDocument> {
     const request = closeCentralTaskInputSchema.parse(input.request);
     const closure = centralTaskClosureRecordSchema.parse(input.closure);
-    if (closure.closureMode === "adjust") {
-      throw new DomainError("central-task-invalid-closure", "adjust 闭合在 C4 实现前不允许");
-    }
     return await this.lock(input.ownerAgentInstanceId, input.sequenceId).runExclusive(async () => {
       const current = await this.readInternal(input.ownerAgentInstanceId, input.sequenceId);
       if (current === null) throw new DomainError("task-sequence-not-found", "中心任务序列不存在");
@@ -390,7 +387,11 @@ export class CentralTaskStore {
         throw new DomainError("central-task-invalid-closure", "答复已被其他闭合消费");
       }
       const expectedReplyStatus =
-        closure.closureMode === "complete" ? "completed" : "deferred";
+        closure.closureMode === "complete"
+          ? "completed"
+          : closure.closureMode === "defer"
+            ? "deferred"
+            : "adjusted";
       if (reply.status !== expectedReplyStatus) {
         throw new DomainError("central-task-invalid-closure", "答复状态与闭合模式不匹配");
       }
@@ -402,15 +403,17 @@ export class CentralTaskStore {
       const next =
         closure.closureMode === "complete"
           ? this.archiveTask(current, node.taskId, closure, input.nowIso)
-          : {
-              ...current,
-              nodes: current.nodes.map((candidate) =>
-                candidate.taskId === node.taskId
-                  ? { ...candidate, status: "deferred" as const, updatedAtIso: input.nowIso }
-                  : candidate,
-              ),
-              closures: [...current.closures, closure],
-            };
+          : closure.closureMode === "defer"
+            ? {
+                ...current,
+                nodes: current.nodes.map((candidate) =>
+                  candidate.taskId === node.taskId
+                    ? { ...candidate, status: "deferred" as const, updatedAtIso: input.nowIso }
+                    : candidate,
+                ),
+                closures: [...current.closures, closure],
+              }
+            : this.adjustTask(current, node, closure, request, input.nowIso);
       const document: CentralTaskSequenceDocument = {
         ...next,
         revision: current.revision + 1,
@@ -495,6 +498,69 @@ export class CentralTaskStore {
         closures: [...current.closures, closure],
       };
     });
+  }
+
+  private adjustTask(
+    current: CentralTaskSequenceDocument,
+    original: CentralTaskNode,
+    closure: CentralTaskClosureRecord,
+    request: CloseCentralTaskInput,
+    nowIso: string,
+  ): CentralTaskSequenceDocument {
+    const adjusted = request.adjustedTask;
+    const replacementTaskId = closure.adjustedTaskId;
+    if (adjusted === undefined || replacementTaskId === null) {
+      throw new DomainError("central-task-invalid-closure", "adjust 缺少调整后任务或替代标识");
+    }
+    if (current.nodes.some((node) => node.taskId === replacementTaskId)) {
+      throw new DomainError("invalid-task-chain", "调整后任务 ID 已存在");
+    }
+    const archivedOriginal: CentralTaskNode = {
+      ...original,
+      status: "adjusted",
+      updatedAtIso: nowIso,
+    };
+    const replacement: CentralTaskNode = {
+      taskId: replacementTaskId,
+      title: adjusted.title,
+      content: adjusted.content,
+      publisherId: original.publisherId,
+      priorityTier: original.priorityTier,
+      status: "pending",
+      dependsOn: [original.taskId],
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+      centerEntryCount: 0,
+      lastCenterEntryAtIso: null,
+      externalReference: "adjusted-from:" + original.taskId,
+    };
+    const rewired = current.nodes.map((node) => {
+      const base =
+        node.taskId === original.taskId
+          ? archivedOriginal
+          : node;
+      return {
+        ...base,
+        dependsOn: base.dependsOn.map((dependency) =>
+          dependency === original.taskId ? replacementTaskId : dependency,
+        ),
+      };
+    });
+    return {
+      ...current,
+      nodes: [...rewired, replacement],
+      archive: [
+        ...current.archive,
+        {
+          archiveIdentifier: "archive-" + randomUUID(),
+          task: archivedOriginal,
+          closure,
+          archivedAtIso: nowIso,
+          supersededByTaskId: replacementTaskId,
+        },
+      ],
+      closures: [...current.closures, closure],
+    };
   }
 
   private archiveTask(

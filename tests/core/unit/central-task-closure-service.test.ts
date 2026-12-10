@@ -240,7 +240,7 @@ describe("中心任务闭合服务 C3", () => {
     expect(sent.archive).toHaveLength(1);
   });
 
-  it("⑥ adjust 在 C4 前拒绝，不产生半闭合", async () => {
+  it("⑥ adjust 生成替代任务并保留原任务壳", async () => {
     const { service, owner, sequenceId } = await setup();
     const replied = await service.replyToTaskPublisher({
       ownerAgentInstanceId: owner,
@@ -250,22 +250,27 @@ describe("中心任务闭合服务 C3", () => {
       summary: "需要微调",
       status: "adjusted",
     });
-    await expect(
-      service.closeCentralTask({
-        ownerAgentInstanceId: owner,
-        sequenceId,
-        expectedRevision: replied.document.revision,
-        request: {
-          ...closeRequest({
-            owner,
-            sequenceId,
-            revision: replied.document.revision,
-            replyIdentifier: replied.reply.replyIdentifier,
-          }),
-          closureMode: "adjust",
-          adjustedTask: { title: "新", content: "新内容", reason: "范围调整" },
-        },
-      }),
-    ).rejects.toMatchObject({ errorCode: "central-task-invalid-closure" });
+    const closed = await service.closeCentralTask({
+      ownerAgentInstanceId: owner,
+      sequenceId,
+      expectedRevision: replied.document.revision,
+      request: {
+        ...closeRequest({
+          owner,
+          sequenceId,
+          revision: replied.document.revision,
+          replyIdentifier: replied.reply.replyIdentifier,
+        }),
+        closureMode: "adjust",
+        adjustedTask: { title: "新", content: "新内容", reason: "范围调整" },
+      },
+    });
+    expect(closed.closure.adjustedTaskId).not.toBeNull();
+    const replacementId = closed.closure.adjustedTaskId;
+    if (replacementId === null) return;
+    const replacement = closed.document.nodes.find((node) => node.taskId === replacementId);
+    expect(replacement?.dependsOn).toEqual(["T-1"]);
+    expect(closed.document.nodes.find((node) => node.taskId === "T-1")?.status).toBe("adjusted");
+    expect(closed.document.archive).toHaveLength(1);
   });
 });
