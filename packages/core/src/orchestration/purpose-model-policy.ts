@@ -25,6 +25,27 @@ import type { ModelCapabilityTag } from "./model-provider-catalog.js";
 
 export const PURPOSE_MODEL_POLICY_SCHEMA_VERSION = 1;
 
+/**
+ * 层级 → 用途的默认映射（ADR-0026 §3 的用途分类）。
+ *
+ * 1 级主 Agent = 战略主；2 级次级 = 项目次级；3 级执行 = 实现；4 级 = 四级子任务。
+ * 未登记层级时按项目次级处理（不猜战略层）。
+ */
+export function purposeForHierarchy(hierarchyLevel: number): string {
+  switch (hierarchyLevel) {
+    case 1:
+      return "strategic-main";
+    case 2:
+      return "project-secondary";
+    case 3:
+      return "implementation";
+    case 4:
+      return "quaternary-subtask";
+    default:
+      return "project-secondary";
+  }
+}
+
 export interface PurposeModelPolicyDocument {
   readonly schemaVersion: typeof PURPOSE_MODEL_POLICY_SCHEMA_VERSION;
   readonly revision: number;

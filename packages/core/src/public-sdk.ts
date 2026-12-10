@@ -73,6 +73,10 @@ import type { StartupRecoveryReport } from "./orchestration/startup-recovery-sca
 import type { StartupRecoveryRunReport } from "./orchestration/startup-recovery-runner.js";
 import type { ArtifactRecord } from "./orchestration/artifact-record-store.js";
 import { AgentModelBindingStore } from "./orchestration/agent-model-binding-store.js";
+import {
+  purposeForHierarchy,
+  resolvePurposeModelSelection,
+} from "./orchestration/purpose-model-policy.js";
 import { ModelRuntimePool } from "./runtime/model-runtime-pool.js";
 import type {
   ModelBindingDocument,
@@ -2169,7 +2173,78 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             sessionIdentifier: input.sessionIdentifier ?? input.missionId,
             agentInstanceId: input.agentInstanceId,
           });
-          if (resolvedBinding === null) return null;
+          if (resolvedBinding === null) {
+            /**
+             * ADR-0026 §3（2026-12-11 第 4 轮）：无显式绑定时按 targetAgent 的**用途**解析。
+             * 未配置用途 / 无 Agent 档案 ⇒ 返回 null（保持默认 provider，不改变旧行为）。
+             */
+            if (input.agentInstanceId === null || options.stateDirectory === undefined) {
+              return null;
+            }
+            const profile = await new AgentProfileRegistry({
+              stateDirectory: options.stateDirectory,
+            })
+              .get(input.agentInstanceId)
+              .catch(() => null);
+            if (profile === null) return null;
+            const purposeResolution = await resolvePurposeModelSelection({
+              stateDirectory: options.stateDirectory,
+              purposeId: purposeForHierarchy(profile.hierarchyLevel),
+              layers: [],
+              requiredCapabilities: ["tool-calling"],
+              catalogPort: {
+                listPublicDtos: () =>
+                  configuredModels.map(
+                    (candidate) =>
+                      ({
+                        modelProfileId: candidate.modelIdentifier,
+                        providerProfileId: candidate.providerId,
+                        modelIdentifier: candidate.modelIdentifier,
+                        displayName: candidate.modelIdentifier,
+                        capabilities: ["tool-calling", "streaming"],
+                        healthState: "healthy",
+                        contextWindowTokens: 32000,
+                        supportsVision: false,
+                        supportsToolCalling: true,
+                      }) as never,
+                  ),
+              },
+            }).catch(() => null);
+            if (
+              purposeResolution === null ||
+              purposeResolution.outcome !== "selected" ||
+              purposeResolution.selectedModelProfileId === null
+            ) {
+              return null;
+            }
+            const purposeCandidate = configuredModels.find(
+              (candidate) =>
+                candidate.modelIdentifier === purposeResolution.selectedModelProfileId,
+            );
+            if (purposeCandidate === undefined) return null;
+            const lease = await modelRuntimePool.acquire({
+              configuration: {
+                configurationKey: [
+                  purposeCandidate.configurationId ?? "",
+                  purposeCandidate.providerId,
+                  purposeCandidate.modelIdentifier,
+                  purposeCandidate.baseUrl,
+                  purposeCandidate.protectedCredentialReferenceId,
+                ].join("|"),
+                providerId: purposeCandidate.providerId,
+                modelIdentifier: purposeCandidate.modelIdentifier,
+                ...(purposeCandidate.configurationId === undefined
+                  ? {}
+                  : { configurationId: purposeCandidate.configurationId }),
+                baseUrl: purposeCandidate.baseUrl,
+                protectedCredentialReferenceId: purposeCandidate.protectedCredentialReferenceId,
+                requestTimeoutMilliseconds: purposeCandidate.requestTimeoutMilliseconds,
+              },
+              agentInstanceId: input.agentInstanceId,
+              missionId: input.missionId,
+            });
+            return lease;
+          }
           try {
             const candidate = findModelConfiguration(
               resolvedBinding.binding.providerId,
