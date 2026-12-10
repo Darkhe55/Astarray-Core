@@ -3774,6 +3774,15 @@ export async function createApplicationRuntime(
     conversationIdentifier?: string;
     missionIdentifier?: string;
     taskIdentifier?: string;
+    /** ADR-0209 C7：worker 当前任务的中心任务种子；缺省不创建中心任务序列。 */
+    centralTaskSeed?: {
+      readonly taskId: string;
+      readonly title: string;
+      readonly content: string;
+      readonly publisherId: string;
+      readonly priorityTier: number;
+      readonly dependsOn: ReadonlyArray<string>;
+    };
     /** REPAIR（T07E-04）：任务链累计读取预算与其链标识（可选；不传则不生效）。 */
     taskChainCumulativeBudget?: {
       registerTaskChainSource(input: {
@@ -3869,9 +3878,58 @@ export async function createApplicationRuntime(
       };
     const centralTaskOwnerAgentInstanceId = input.agentInstanceId ?? "worker-l3";
     const centralTaskSequenceId = "central-" + centralTaskOwnerAgentInstanceId;
+    const centralTaskStore = new CentralTaskStore({ stateDirectory });
     const centralTaskClosureService = new CentralTaskClosureService({
-      store: new CentralTaskStore({ stateDirectory }),
+      store: centralTaskStore,
     });
+    const ensureCentralTaskSeed = async (): Promise<void> => {
+      const seed = input.centralTaskSeed;
+      if (seed === undefined) return;
+      let document = await centralTaskStore.read(
+        centralTaskOwnerAgentInstanceId,
+        centralTaskSequenceId,
+      );
+      if (document === null) {
+        await centralTaskStore
+          .createSequence({
+            ownerAgentInstanceId: centralTaskOwnerAgentInstanceId,
+            sequenceId: centralTaskSequenceId,
+            nowIso: new Date().toISOString(),
+          })
+          .catch(() => undefined);
+        document = await centralTaskStore.read(
+          centralTaskOwnerAgentInstanceId,
+          centralTaskSequenceId,
+        );
+      }
+      if (document === null) return;
+      let node = document.nodes.find((candidate) => candidate.taskId === seed.taskId);
+      if (node === undefined) {
+        document = await centralTaskStore.addTask({
+          ownerAgentInstanceId: centralTaskOwnerAgentInstanceId,
+          sequenceId: centralTaskSequenceId,
+          expectedRevision: document.revision,
+          task: {
+            taskId: seed.taskId,
+            title: seed.title,
+            content: seed.content,
+            publisherId: seed.publisherId,
+            priorityTier: seed.priorityTier,
+            dependsOn: seed.dependsOn,
+            createdAtIso: new Date().toISOString(),
+            externalReference: null,
+          },
+        });
+        node = document.nodes.find((candidate) => candidate.taskId === seed.taskId);
+      }
+      if (node === undefined || node.status !== "pending") return;
+      await centralTaskStore.claimNextCenterTask({
+        ownerAgentInstanceId: centralTaskOwnerAgentInstanceId,
+        sequenceId: centralTaskSequenceId,
+        expectedRevision: document.revision,
+        nowIso: new Date().toISOString(),
+      });
+    };
     return new PolicyWrapper({
       permissionDecider,
       registry,
@@ -3912,6 +3970,7 @@ export async function createApplicationRuntime(
         });
       },
       replyToTaskPublisher: async (closureInput) => {
+        await ensureCentralTaskSeed();
         const result = await centralTaskClosureService.replyToTaskPublisher({
           ownerAgentInstanceId: centralTaskOwnerAgentInstanceId,
           sequenceId: centralTaskSequenceId,
@@ -3924,6 +3983,7 @@ export async function createApplicationRuntime(
         return { reply: result.reply, revision: result.document.revision };
       },
       closeCentralTask: async (closureInput) => {
+        await ensureCentralTaskSeed();
         const result = await centralTaskClosureService.closeCentralTask({
           ownerAgentInstanceId: centralTaskOwnerAgentInstanceId,
           sequenceId: centralTaskSequenceId,
@@ -5410,6 +5470,14 @@ const controller = new MainController({
           useConfigurablePermissionProfileEngine: true,
           missionIdentifier: missionIdentifier ?? "unknown-mission",
           taskIdentifier: task.id,
+          centralTaskSeed: {
+            taskId: task.id,
+            title: task.description.slice(0, 120),
+            content: task.description,
+            publisherId: task.publishedByRecipientId ?? "unknown-publisher",
+            priorityTier: task.priorityTier ?? 0,
+            dependsOn: task.dependsOn,
+          },
           /**
            * REPAIR（T07E-04）：读取预算按**任务链**（mission）累计，不按单个任务。
            * 未注入时不生效（与既有行为一致）。

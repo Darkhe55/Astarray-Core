@@ -1,6 +1,6 @@
 # 中心任务循环、三态闭合与可恢复重试任务卡
 
-- 状态：**进行中（C0–C6 完成，C7 唤醒调度完成）**
+- 状态：**进行中（C0–C6 完成，C7 运行时播种完成）**
 - 日期：2026-12-11
 - 设计：[ADR-0209](../adr/0209-central-task-loop-closure-and-retry.md)
 - 目标轮次：40 轮（目标模式上限 40）
@@ -360,3 +360,11 @@ npm run build:desktop
   - 配额 5 小时定时唤醒；
   - 网络恢复立即恢复。
 - 运行时闭合端口已装配到 `application-runtime`；真实序列播种、中心任务提示注入和 GUI 状态仍待 C7 收尾。
+#### C7 worker 中心任务播种
+
+- `createPolicyWrapperForAgent` 新增可选 `centralTaskSeed`；
+- worker 调用处从 `TaskDependencyNode` 注入 taskId、description、发布者、priority、依赖；
+- 闭合/答复端口首次调用时懒创建 `central-<agent>` 序列，添加并 claim 当前任务；
+- owner/sequence 仍由 harness 决定，模型不能填写；
+- 运行时不再需要预置空序列即可完成首次闭合。
+- 真实提示注入、状态 API、GUI 仍待 C7 收尾。
