@@ -368,7 +368,7 @@ npm run build:desktop
 - owner/sequence 仍由 harness 决定，模型不能填写；
 - 运行时不再需要预置空序列即可完成首次闭合。
 - 真实提示注入、状态 API、GUI 仍待 C7 收尾。
-#### C7 只读状态视图
+#### C7 只读状态视图\n\n- GUI 路由 `GET /central-tasks/status` 已接，返回 active/retry-wait/idle 视图。
 
 - 新增 `packages/core/src/orchestration/central-task-status.ts`：
   - `buildCentralTaskStatus(document)`：active / retry-wait / idle；
