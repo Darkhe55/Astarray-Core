@@ -1,6 +1,6 @@
 # 中心任务循环、三态闭合与可恢复重试任务卡
 
-- 状态：**进行中（C0–C6 完成，C7 运行时播种完成）**
+- 状态：**进行中（C0–C6 完成，C7 运行时播种与状态视图完成）**
 - 日期：2026-12-11
 - 设计：[ADR-0209](../adr/0209-central-task-loop-closure-and-retry.md)
 - 目标轮次：40 轮（目标模式上限 40）
@@ -368,3 +368,12 @@ npm run build:desktop
 - owner/sequence 仍由 harness 决定，模型不能填写；
 - 运行时不再需要预置空序列即可完成首次闭合。
 - 真实提示注入、状态 API、GUI 仍待 C7 收尾。
+#### C7 只读状态视图
+
+- 新增 `packages/core/src/orchestration/central-task-status.ts`：
+  - `buildCentralTaskStatus(document)`：active / retry-wait / idle；
+  - 返回中心任务、只读邻居、二次进入标记；
+  - retry-wait 返回类别、次数、下次时间、可读原因；
+  - `readCentralTaskStatus` 从真实存储读取。
+- 新增 `tests/core/unit/central-task-status.test.ts`：4 passed。
+- 未完成：GUI 路由/面板、worker 提示注入、真实时钟/网络事件接线。

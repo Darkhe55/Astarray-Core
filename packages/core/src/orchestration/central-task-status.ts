@@ -1,0 +1,119 @@
+/**
+ * ADR-0209（C7）：中心任务只读状态视图。
+ *
+ * 供 API/GUI 展示当前中心任务、只读邻居与 retry-wait 原因；
+ * 不返回任务正文、命令或发布者内部地址。
+ */
+import { DomainError } from "../core/errors.js";
+import {
+  buildCenterTaskContext,
+} from "./central-task-context.js";
+import type { CenterTaskContext } from "./central-task-contract.js";
+import { CentralTaskStore, type CentralTaskSequenceDocument } from "./central-task-store.js";
+
+export interface CentralTaskStatusView {
+  readonly sequenceId: string;
+  readonly revision: number;
+  readonly status: "active" | "retry-wait" | "idle";
+  readonly centerTaskIdentifier: string | null;
+  readonly centerTaskTitle: string | null;
+  readonly centerEntryCount: number | null;
+  readonly closureRequiredOnReentry: boolean;
+  readonly neighbors: CenterTaskContext["neighborTasks"];
+  readonly retry: {
+    readonly retryClass: string;
+    readonly attemptCount: number;
+    readonly nextAttemptAtIso: string | null;
+    readonly reason: string;
+    readonly isAutomatic: boolean;
+  } | null;
+}
+
+function retryReason(retryClass: string): string {
+  switch (retryClass) {
+    case "transport-unavailable":
+      return "等待网络恢复后自动重试";
+    case "configuration-missing":
+      return "等待配置补齐后自动重试";
+    case "provider-quota":
+      return "等待配额/余额恢复后自动重试";
+    case "provider-rate-limit":
+      return "等待限流窗口结束";
+    case "provider-transient":
+      return "等待有界退避后重试";
+    default:
+      return "不会自动重试，需要人工处理";
+  }
+}
+
+export function buildCentralTaskStatus(
+  document: CentralTaskSequenceDocument,
+): CentralTaskStatusView {
+  const active = document.nodes.find((node) => node.status === "active");
+  const waiting = document.nodes.find((node) => node.status === "retry-wait");
+  if (active !== undefined) {
+    const context = buildCenterTaskContext(document, active.taskId);
+    return {
+      sequenceId: document.sequenceId,
+      revision: document.revision,
+      status: "active",
+      centerTaskIdentifier: active.taskId,
+      centerTaskTitle: active.title,
+      centerEntryCount: active.centerEntryCount,
+      closureRequiredOnReentry: context.closureRequiredOnReentry,
+      neighbors: context.neighborTasks,
+      retry: null,
+    };
+  }
+  if (waiting !== undefined) {
+    const context = buildCenterTaskContext(
+      { ...document, nodes: document.nodes.map((node) => node.taskId === waiting.taskId ? { ...node, status: "active" as const } : node) },
+      waiting.taskId,
+    );
+    const retry = waiting.retryState;
+    return {
+      sequenceId: document.sequenceId,
+      revision: document.revision,
+      status: "retry-wait",
+      centerTaskIdentifier: waiting.taskId,
+      centerTaskTitle: waiting.title,
+      centerEntryCount: waiting.centerEntryCount,
+      closureRequiredOnReentry: context.closureRequiredOnReentry,
+      neighbors: context.neighborTasks,
+      retry:
+        retry === undefined
+          ? null
+          : {
+              retryClass: retry.retryClass,
+              attemptCount: retry.attemptCount,
+              nextAttemptAtIso: retry.nextAttemptAtIso,
+              reason: retryReason(retry.retryClass),
+              isAutomatic: retry.isAutomatic,
+            },
+    };
+  }
+  return {
+    sequenceId: document.sequenceId,
+    revision: document.revision,
+    status: "idle",
+    centerTaskIdentifier: null,
+    centerTaskTitle: null,
+    centerEntryCount: null,
+    closureRequiredOnReentry: false,
+    neighbors: [],
+    retry: null,
+  };
+}
+
+export async function readCentralTaskStatus(input: {
+  readonly stateDirectory: string;
+  readonly ownerAgentInstanceId: string;
+  readonly sequenceId: string;
+}): Promise<CentralTaskStatusView> {
+  const store = new CentralTaskStore({ stateDirectory: input.stateDirectory });
+  const document = await store.read(input.ownerAgentInstanceId, input.sequenceId);
+  if (document === null) {
+    throw new DomainError("task-sequence-not-found", "中心任务序列不存在");
+  }
+  return buildCentralTaskStatus(document);
+}
