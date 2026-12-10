@@ -21,10 +21,14 @@ import {
   centralTaskStatusSchema,
   closeCentralTaskInputSchema,
   publisherReplySchema,
+  retryStateSchema,
+  computeRetryTiming,
   type CentralTaskClosureRecord,
   type CentralTaskStatus,
   type CloseCentralTaskInput,
   type PublisherReply,
+  type RetryClass,
+  type RetryState,
 } from "./central-task-contract.js";
 
 export const CENTRAL_TASK_SCHEMA_VERSION = 1;
@@ -42,6 +46,7 @@ export interface CentralTaskNode {
   readonly centerEntryCount: number;
   readonly lastCenterEntryAtIso: string | null;
   readonly externalReference?: string | null;
+  readonly retryState?: RetryState;
 }
 
 export interface CentralTaskArchiveRecord {
@@ -67,6 +72,7 @@ export interface CentralTaskSequenceDocument {
 export type ClaimCenterTaskResult =
   | { readonly kind: "claimed"; readonly document: CentralTaskSequenceDocument; readonly taskId: string }
   | { readonly kind: "active-exists"; readonly taskId: string }
+  | { readonly kind: "retry-wait-exists"; readonly taskId: string }
   | { readonly kind: "no-ready-task" };
 
 function safeSegment(value: string): string {
@@ -270,6 +276,10 @@ export class CentralTaskStore {
       if (active !== undefined) {
         return { kind: "active-exists", taskId: active.taskId };
       }
+      const waiting = current.nodes.find((node) => node.status === "retry-wait");
+      if (waiting !== undefined) {
+        return { kind: "retry-wait-exists", taskId: waiting.taskId };
+      }
       const satisfiedIds = new Set(current.archive.map((record) => record.task.taskId));
       const ready = current.nodes
         .filter(
@@ -304,6 +314,122 @@ export class CentralTaskStore {
       assertDocument(document);
       await this.writeInternal(document);
       return { kind: "claimed", document, taskId: selected.taskId };
+    });
+  }
+
+  /**
+   * C6：可恢复失败进入 retry-wait；任务仍是中心任务，不释放后继。
+   * 不可恢复类别直接拒绝，避免把永久错误伪装成自动重试。
+   */
+  async markRetryWait(input: {
+    readonly ownerAgentInstanceId: string;
+    readonly sequenceId: string;
+    readonly expectedRevision: number;
+    readonly taskId: string;
+    readonly retryClass: RetryClass;
+    readonly errorCode: string;
+    readonly attemptCount: number;
+    readonly nowIso: string;
+    readonly retryAfterIso?: string;
+  }): Promise<CentralTaskSequenceDocument> {
+    const timing = computeRetryTiming({
+      retryClass: input.retryClass,
+      attemptCount: input.attemptCount,
+      nowIso: input.nowIso,
+      ...(input.retryAfterIso === undefined ? {} : { retryAfterIso: input.retryAfterIso }),
+    });
+    if (!timing.isAutomatic) {
+      throw new DomainError("central-task-invalid-closure", "不可恢复失败不得进入自动重试");
+    }
+    const retryState = retryStateSchema.parse({
+      executionAttemptIdentifier: "attempt-" + randomUUID(),
+      retryClass: input.retryClass,
+      attemptCount: input.attemptCount,
+      firstFailedAtIso: input.nowIso,
+      nextAttemptAtIso: timing.nextAttemptAtIso,
+      lastErrorCode: input.errorCode,
+      isAutomatic: timing.isAutomatic,
+    });
+    return await this.update(input, (current) => {
+      const node = current.nodes.find((candidate) => candidate.taskId === input.taskId);
+      if (node === undefined) throw new DomainError("central-task-not-found", "中心任务不存在");
+      if (node.status !== "active") {
+        throw new DomainError("central-task-not-active", "只能让 active 中心任务进入重试等待");
+      }
+      return {
+        ...current,
+        nodes: current.nodes.map((candidate) =>
+          candidate.taskId === input.taskId
+            ? {
+                ...candidate,
+                status: "retry-wait" as const,
+                updatedAtIso: input.nowIso,
+                retryState,
+              }
+            : candidate,
+        ),
+      };
+    });
+  }
+
+  async resumeRetry(input: {
+    readonly ownerAgentInstanceId: string;
+    readonly sequenceId: string;
+    readonly expectedRevision: number;
+    readonly taskId: string;
+    readonly wakeEvent: "now" | "network-restored" | "configuration-changed";
+    readonly nowIso: string;
+  }): Promise<{
+    readonly document: CentralTaskSequenceDocument;
+    readonly resumed: boolean;
+    readonly reason: string | null;
+  }> {
+    return await this.lock(input.ownerAgentInstanceId, input.sequenceId).runExclusive(async () => {
+      const current = await this.readInternal(input.ownerAgentInstanceId, input.sequenceId);
+      if (current === null) throw new DomainError("task-sequence-not-found", "中心任务序列不存在");
+      if (current.revision !== input.expectedRevision) {
+        throw new DomainError(
+          "stale-revision",
+          `中心任务 revision 不匹配: 现有 ${current.revision}，期望 ${input.expectedRevision}`,
+        );
+      }
+      const node = current.nodes.find((candidate) => candidate.taskId === input.taskId);
+      if (node === undefined) throw new DomainError("central-task-not-found", "中心任务不存在");
+      if (node.status !== "retry-wait" || node.retryState === undefined) {
+        return { document: current, resumed: false, reason: "task-not-retry-wait" };
+      }
+      const retryClass = node.retryState.retryClass;
+      if (retryClass === "provider-fatal" || retryClass === "permission" || retryClass === "non-idempotent-unknown") {
+        return { document: current, resumed: false, reason: "not-auto-retryable" };
+      }
+      if (retryClass === "transport-unavailable" && input.wakeEvent !== "network-restored") {
+        return { document: current, resumed: false, reason: "waiting-network-restored" };
+      }
+      if (retryClass === "configuration-missing" && input.wakeEvent !== "configuration-changed") {
+        return { document: current, resumed: false, reason: "waiting-configuration" };
+      }
+      if (
+        (retryClass === "provider-quota" ||
+          retryClass === "provider-rate-limit" ||
+          retryClass === "provider-transient") &&
+        node.retryState.nextAttemptAtIso !== null &&
+        Date.parse(node.retryState.nextAttemptAtIso) > Date.parse(input.nowIso)
+      ) {
+        return { document: current, resumed: false, reason: "not-due" };
+      }
+      const document: CentralTaskSequenceDocument = {
+        ...current,
+        revision: current.revision + 1,
+        nodes: current.nodes.map((candidate) =>
+          candidate.taskId === input.taskId
+            ? { ...candidate, status: "active" as const, updatedAtIso: input.nowIso }
+            : candidate,
+        ),
+        updatedAtIso: input.nowIso,
+      };
+      assertDocument(document);
+      await this.writeInternal(document);
+      return { document, resumed: true, reason: null };
     });
   }
 
