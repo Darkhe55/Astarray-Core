@@ -195,6 +195,7 @@ export const centerTaskContextSchema = z
     allowedMutationTaskIds: z.array(z.string().min(1)),
     centerEntryCount: z.number().int().min(1),
     closureRequiredOnReentry: z.boolean(),
+    closureInstruction: z.string().min(1).nullable().optional(),
   })
   .superRefine((value, context) => {
     if (
