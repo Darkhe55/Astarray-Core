@@ -1,0 +1,251 @@
+# 中心任务循环、三态闭合与可恢复重试任务卡
+
+- 状态：**进行中（设计冻结，实施未开始）**
+- 日期：2026-12-11
+- 设计：[ADR-0209](../adr/0209-central-task-loop-closure-and-retry.md)
+- 目标轮次：40 轮（目标模式上限 40）
+- 关联：ADR-0013、ADR-0015、ADR-0022、ADR-0031、ADR-0054、COORD-01
+- 仓库：Astarray-Core；GUI 呈现由 Astarray-UI 配合
+
+## 0. 目标
+
+实现严格的单中心任务循环：
+
+```text
+每个 Agent 一个任务序列
+→ 一次只装配一个中心任务
+→ 邻居任务全部只读
+→ 执行/重试
+→ closeCentralTask（complete/defer/adjust）
+→ 同时登记发布者答复
+→ 归档或延后
+→ 自动抽取下一中心任务
+```
+
+用户补充语义：
+
+1. 所有任务节点对模型都只读；Agent 一次只能改**中心任务**的状态，不能改邻居状态。
+2. 闭合工具新增第三态“微调”：
+   - Agent 认为任务不合理、需要微调；
+   - 保留原发布者，只修改任务内容；
+   - 新任务插入原任务之后；
+   - 继承原任务全部后继；
+   - 同时答复发布者微调原因；
+   - 原任务自动归档并指向新任务；
+   - 自动循环立即抽取微调后的任务。
+3. 同一任务第二次或以上作为中心任务进入上下文时，必须显式提示模型调用闭合工具；未闭合不得抽下一任务。
+4. 发送/执行失败按原因重试：网络恢复、配置补齐、Provider 配额（默认 5 小时）、限流/瞬时错误；不可恢复错误不自动重试。
+
+## 1. 不可妥协的约束
+
+- 中心任务唯一：同一 Agent 同时最多一个 `active` 中心任务。
+- 模型侧任务写权限只有一个：`closeCentralTask`；只能作用于中心任务。
+- 邻居只读：不得执行、改状态、改依赖、改内容、改优先级或归档邻居。
+- 完成声明不是完成事实：本地门禁仍可拒绝。
+- 闭合必须绑定发布者答复 outbox；没有答复记录闭合必须失败。
+- 微调不得改变发布者/来源层级，不得丢失后继依赖。
+- 归档不删除历史、审计、发布者关系。
+- 可恢复失败不得永久 blocked；不可恢复失败不得无限自动重试。
+- 二次进入必须有显式闭合要求字段，不得静默循环。
+- 不因邻居可见扩大工具权限。
+
+## 2. 分阶段实施（40 轮预算）
+
+| 阶段 | 轮次预算 | 交付 | 验收 |
+|---|---:|---|---|
+| C0 冻结与对账 | 1–2 | ADR-0209、任务卡、现状映射表 | 文档一致；列出旧状态迁移 |
+| C1 状态模型与 schema | 3–7 | `CentralTaskStatus`、`ClosureMode`、`RetryClass`、闭合/答复/归档 schema | 非法状态/模式/字段拒绝 |
+| C2 序列存储与归档 | 8–13 | 中心任务字段、归档记录、`supersededByTaskId`、revision/CAS、损坏恢复 | 原子归档、重启恢复、历史可追溯 |
+| C3 闭合与答复工具 | 14–19 | `replyToTaskPublisher`、`closeCentralTask`、outbox 原子绑定、权限收口 | 无答复不能闭合；重复幂等；网络失败不回滚 |
+| C4 微调替换 | 20–25 | `adjust` DAG 替换、后继重连、发布者继承、自动抽取新任务 | 后继不丢；发布者不变；替代链正确 |
+| C5 上下文装配与二次进入 | 26–30 | 中心任务 + 只读邻居块；`centerEntryCount`；`closureRequiredOnReentry` | 二次进入含强制提示；未闭合不抽下一任务 |
+| C6 重试分类与调度 | 31–35 | 网络/配置/配额/限流/瞬时/永久分类；`retry-wait`；恢复事件；5h 配额等待 | 计时/唤醒/重启/不忙轮询；不可恢复不重试 |
+| C7 运行时与 GUI/API | 36–39 | 装配接线、只读状态 API、用户可见“等待原因/下次时间” | 真实路径可查；不泄露命令/凭据 |
+| C8 全量验收 | 40 | 核心/UI 全量、桌面构建、真实种子流程 | 全绿；证据落盘；任务卡收口 |
+
+每轮只推进一个可验证切片；不提前宣称完成。轮次不足时按 C0–C8 优先级保留证据，不跳过安全不变量。
+
+## 3. 关键数据契约（目标）
+
+### 3.1 中心任务状态
+
+```text
+pending | active | retry-wait | deferred | completed | adjusted | failed | cancelled | archived
+```
+
+归档是独立记录/视图，不覆盖原状态快照。
+
+### 3.2 闭合模式
+
+```text
+complete | defer | adjust
+```
+
+### 3.3 重试类别
+
+```text
+transport-unavailable
+configuration-missing
+provider-quota
+provider-rate-limit
+provider-transient
+provider-fatal
+permission
+non-idempotent-unknown
+```
+
+### 3.4 闭合记录
+
+```text
+closureIdentifier
+taskId
+taskSequenceRevision
+closureMode
+summary
+publisherReplyIdentifier
+closedAtIso
+archivedAtIso | null
+supersededByTaskId | null
+adjustedTaskId | null
+auditRevision
+```
+
+### 3.5 答复记录
+
+```text
+replyIdentifier
+taskId
+publisherRecipientId
+summary
+status
+reason
+createdAtIso
+outboxState: pending | sent | failed | unknown
+idempotencyKey
+```
+
+## 4. 工具契约
+
+### `replyToTaskPublisher`
+
+- 只能对当前中心任务或最近完成/调整任务调用；
+- 收件人必须是任务记录的发布者；
+- 生成持久化答复记录，不直接依赖网络发送成功；
+- 同一 `replyIdentifier` 幂等。
+
+### `closeCentralTask`
+
+- 入参必须包含 `expectedRevision`、`closureMode`、`summary`、`publisherReplyIdentifier`；
+- `complete`：本地完成门禁通过才允许；
+- `defer`：必须有条件说明和 `deferredPosition=next|keep`；
+- `adjust`：必须有调整后标题/内容/原因；
+- 闭合事务同时写任务状态、归档/延后、答复 outbox、审计；
+- 重复调用相同闭合请求返回既有结果，不重复归档/插节点；
+- 任何校验失败不产生半闭合。
+
+## 5. 微调算法验收
+
+输入：
+
+```text
+P: 原任务
+Pred(P): 前驱
+Succ(P): 后继
+```
+
+输出：
+
+```text
+P archived (supersededBy=N)
+N.publisher = P.publisher
+N.priority = P.priority
+N.predecessors = Pred(P)
+N.successors = Succ(P)
+Succ(P).predecessors: P → N
+历史: P → N
+```
+
+必测：
+
+- 多前驱/多后继；
+- 后继任务仍可执行；
+- 发布者、来源层级、审计来源不变；
+- 自动抽取 N，不抽取旧后继；
+- 连续二次微调形成 `P → N1 → N2`；
+- 环/未知锚点/越权发布者拒绝。
+
+## 6. 二次进入验收
+
+- 第一次进入：`centerEntryCount=1`，无强制提示。
+- 第二次进入：`centerEntryCount>=2`，上下文包含显式字段和文本：
+  ```text
+  该任务已多次进入中心任务上下文；本轮必须调用 closeCentralTask 闭合。
+  ```
+- 未闭合时：
+  - 不抽取下一任务；
+  - 不释放中心任务；
+  - 状态可查询；
+  - 不因模型输出结束而结案。
+
+## 7. 重试验收
+
+| 场景 | 期望 |
+|---|---|
+| 网络断开 | `retry-wait`；网络恢复事件触发；不丢任务 |
+| Provider 未配置 | `retry-wait`；配置 revision 变化触发 |
+| 配额/余额不足 | 按 `Retry-After`，否则默认 5 小时；到期重试 |
+| 429 限流 | 按 `Retry-After`/有界退避；不忙轮询 |
+| 5xx/断流/超时 | 有界指数退避 |
+| 401/403/模型不存在 | 不自动重试，升级处理 |
+| 权限拒绝 | 不自动重试 |
+| 非幂等未知副作用 | 不自动重试，人工对账 |
+| 重启 | 重试次数、下次时间、中心任务不丢 |
+
+## 8. 证据与命令
+
+每个阶段至少：
+
+```text
+npx tsc --noEmit -p .
+npx vitest run <targeted tests>
+npm run build
+```
+
+收口阶段：
+
+```text
+npm test
+npm run build
+```
+
+GUI 配合阶段：
+
+```text
+cd Astarray-UI
+npm run typecheck
+npm test
+npm run build:desktop
+```
+
+真实运行/种子验收需保留命令、退出码、输出摘要和文件路径；不以“代码看起来接好”代替。
+
+## 9. 风险
+
+- 与现有 `TaskDependencyNode`/`AgentTaskSequenceStore` 状态语义冲突，需要迁移映射而非覆盖。
+- 微调替换可能破坏 DAG 边；必须用事务 + revision + 环检测。
+- 闭合与答复跨存储，需 outbox 保证不双发/不漏发。
+- 长期重试可能造成“永远等待”；必须有用户可见状态、上限和取消入口。
+- 二次进入强制闭合可能与“早停恢复”冲突；恢复必须保留同一中心任务与 entryCount。
+- 所有新工具必须进权限目录与只读/写入分类，不能绕过策略层。
+
+## 10. 当前状态
+
+| 项 | 状态 |
+|---|---|
+| ADR-0209 | 已写入 |
+| 任务卡 | 已写入 |
+| 代码实现 | 未开始 |
+| 测试 | 未开始 |
+| GUI | 未开始 |
+
+完成标准：C0–C8 全部有真实证据，核心/UI 全量通过，桌面构建通过，任务卡逐项勾选。
