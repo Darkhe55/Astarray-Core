@@ -1,6 +1,6 @@
 # 中心任务循环、三态闭合与可恢复重试任务卡
 
-- 状态：**进行中（C0–C1 完成）**
+- 状态：**进行中（C0–C2 完成）**
 - 日期：2026-12-11
 - 设计：[ADR-0209](../adr/0209-central-task-loop-closure-and-retry.md)
 - 目标轮次：40 轮（目标模式上限 40）
@@ -55,7 +55,7 @@
 |---|---:|---|---|
 | C0 冻结与对账 | 1–2 | ADR-0209、任务卡、现状映射表 | ✅ 文档一致；旧状态迁移见 §11 |
 | C1 状态模型与 schema | 3–7 | `CentralTaskStatus`、`ClosureMode`、`RetryClass`、闭合/答复/归档 schema | ✅ 7 条契约测试通过 |
-| C2 序列存储与归档 | 8–13 | 中心任务字段、归档记录、`supersededByTaskId`、revision/CAS、损坏恢复 | 原子归档、重启恢复、历史可追溯 |
+| C2 序列存储与归档 | 8–13 | 中心任务字段、归档记录、`supersededByTaskId`、revision/CAS、损坏恢复 | ✅ 5 条存储测试通过 |
 | C3 闭合与答复工具 | 14–19 | `replyToTaskPublisher`、`closeCentralTask`、outbox 原子绑定、权限收口 | 无答复不能闭合；重复幂等；网络失败不回滚 |
 | C4 微调替换 | 20–25 | `adjust` DAG 替换、后继重连、发布者继承、自动抽取新任务 | 后继不丢；发布者不变；替代链正确 |
 | C5 上下文装配与二次进入 | 26–30 | 中心任务 + 只读邻居块；`centerEntryCount`；`closureRequiredOnReentry` | 二次进入含强制提示；未闭合不抽下一任务 |
@@ -153,23 +153,27 @@ Pred(P): 前驱
 Succ(P): 后继
 ```
 
-输出：
+输出（明确保留 `P → N`，不使用替换边）：
 
 ```text
-P archived (supersededBy=N)
+P.status = adjusted（归档记录，但保留为依赖壳节点）
+P.dependsOn 保持不变                 // 原入度保留
+P 的出边只保留 P → N                // 其它出边转移
 N.publisher = P.publisher
-N.priority = P.priority
-N.predecessors = Pred(P)
-N.successors = Succ(P)
-Succ(P).predecessors: P → N
-历史: P → N
+N.priority  = P.priority
+N.dependsOn = [P]                    // N 的入度只有 P
+Succ(P).dependsOn: P → N             // 原后继改为依赖 N
+历史/归档: supersededByTaskId = N，且 P → N 保留
 ```
 
 必测：
 
 - 多前驱/多后继；
-- 后继任务仍可执行；
+- P 的入边不变、出边仅剩 N；
+- N 的入度只有 P；
+- 原后继全部改为依赖 N，不丢失；
 - 发布者、来源层级、审计来源不变；
+- P 不再被抽取为中心任务；
 - 自动抽取 N，不抽取旧后继；
 - 连续二次微调形成 `P → N1 → N2`；
 - 环/未知锚点/越权发布者拒绝。
@@ -271,3 +275,13 @@ npm run build:desktop
   - 邻居只读与 `allowedMutationTaskIds` 校验。
 - 新增 `tests/core/unit/central-task-contract.test.ts`：7 passed。
 - `npx tsc --noEmit -p .` exit 0。
+### C2 中心任务存储
+
+- 新增 `packages/core/src/orchestration/central-task-store.ts`：
+  - 独立状态目录 `central-tasks/<owner>/<sequence>/state.json`；
+  - 中心任务状态、归档记录、闭合记录；
+  - `claimNextCenterTask` 保证单 active、依赖完成才 ready；
+  - `closeCompleted` 归档、`closeDeferred` 保留；
+  - expectedRevision + 互斥、损坏拒绝静默覆盖。
+- 新增 `tests/core/unit/central-task-store.test.ts`：5 passed。
+- 微调边语义已按用户修正：**保留 P → N**，P 入度保留、P 出度仅 N、N 入度仅 P、原后继改依赖 N。

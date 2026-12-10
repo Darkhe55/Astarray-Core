@@ -116,6 +116,10 @@ export type DomainErrorCode =
   | "tool-execution-failed"
   | "path-escape-attempt"
   | "task-sequence-not-found"
+  /** ADR-0209（2026-12-11）：中心任务不存在/非活动/闭合非法。 */
+  | "central-task-not-found"
+  | "central-task-not-active"
+  | "central-task-invalid-closure"
   | "task-priority-denied"
   | "context-pack-invalid"
   | "context-budget-insufficient"

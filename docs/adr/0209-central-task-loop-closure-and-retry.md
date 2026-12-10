@@ -138,16 +138,27 @@ replyToTaskPublisher({
 
 ### 3.5 微调的 DAG 语义
 
-采用“替换节点”实现“插入到原任务后面”：
+微调必须**明确保留 `P → N` 依赖**，不能用替换边把 P 从图中抹掉：
 
 ```text
-原任务 P（前驱集合 Pred，后继集合 Succ）
-  → 归档 P，记录 supersededBy = N
-  → 新任务 N 继承 Pred 作为前驱
-  → N 成为 Succ 的新前驱
-  → 原 P 的出边不再参与活动 DAG
-  → 历史视图保留 P → N 的替代指针
+原任务 P（入边集合 Pred→P，出边集合 P→Succ）
+  → P 的入度保留：Pred → P 不变
+  → P 的出度改为只有 N：P → N
+  → N 的入度只有 P：dependsOn(N) = [P]
+  → 原 P 的每个后继 S：P → S 改为 N → S
+  → P 状态 = adjusted，归档但保留为“依赖壳节点”
+  → 新任务 N 的状态 = pending，成为下一中心任务
 ```
+
+关键解释：
+
+- P **不再可执行、不会被抽取为中心任务**，但为了保留 `P → N` 和原入度，P 仍留在图结构中作为闭合依赖壳；
+- P 的入边保持原样，因此 P 的历史依赖关系不丢失；
+- N 只依赖 P，不直接继承 P 的前驱；
+- P 的所有后继改为依赖 N，保证后继不会悬空；
+- 归档记录仍写 `supersededByTaskId=N`，但 P 不因“归档”而从图结构删除；
+- 自动循环在 P closed 后立即抽取 N；
+- 若 N 再被微调，形成 `P → N1 → N2` 的链，每层入度/出度规则相同。
 
 这样：
 
@@ -237,11 +248,12 @@ isAutomatic
 
 ### 3.9 归档
 
-- `completed`、`adjusted`、`cancelled` 的节点从活动 DAG 移出；
+- `completed`、`cancelled` 的节点从可执行节点集合移出；
+- `adjusted` 节点移出可执行集合，但**保留为依赖壳节点**以维持 `P → N` 与 P 的原入度；
 - 归档记录包含：任务快照、来源、发布者、闭合模式、闭合时间、答复 outbox 标识、审计 revision；
 - `adjusted` 归档记录额外包含 `supersededByTaskId`、微调原因、原任务 revision、新任务 revision；
 - 归档不删除历史，不删除发布者关系，不删除失败/答复记录；
-- `deferred` 不归档，仍在活动序列中。
+- `deferred` 不归档，仍在活动序列中可重新激活。
 
 ### 3.10 自动循环
 

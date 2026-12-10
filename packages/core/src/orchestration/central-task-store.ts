@@ -1,0 +1,406 @@
+/**
+ * ADR-0209（C2）：中心任务序列的持久化原语。
+ *
+ * 位置：<state>/central-tasks/<owner>/<sequence>/state.json
+ * 与旧任务序列分开，先冻结中心任务/归档/关闭记录，后续再桥接旧投影。
+ * 本模块不调用模型、不执行工具；写操作全部 expectedRevision + 互斥。
+ */
+import { promises as fs } from "node:fs";
+import path from "node:path";
+
+import { randomUUID } from "node:crypto";
+
+import { DomainError } from "../core/errors.js";
+import { AsyncMutex } from "../infra/async-mutex.js";
+import {
+  readJsonWithBackupRecovery,
+  writeAtomicJson,
+} from "../infra/atomic-json.js";
+import {
+  centralTaskClosureRecordSchema,
+  centralTaskStatusSchema,
+  type CentralTaskClosureRecord,
+  type CentralTaskStatus,
+} from "./central-task-contract.js";
+
+export const CENTRAL_TASK_SCHEMA_VERSION = 1;
+
+export interface CentralTaskNode {
+  readonly taskId: string;
+  readonly title: string;
+  readonly content: string;
+  readonly publisherId: string;
+  readonly priorityTier: number;
+  readonly status: CentralTaskStatus;
+  readonly dependsOn: ReadonlyArray<string>;
+  readonly createdAtIso: string;
+  readonly updatedAtIso: string;
+  readonly centerEntryCount: number;
+  readonly lastCenterEntryAtIso: string | null;
+  readonly externalReference?: string | null;
+}
+
+export interface CentralTaskArchiveRecord {
+  readonly archiveIdentifier: string;
+  readonly task: CentralTaskNode;
+  readonly closure: CentralTaskClosureRecord;
+  readonly archivedAtIso: string;
+  readonly supersededByTaskId: string | null;
+}
+
+export interface CentralTaskSequenceDocument {
+  readonly schemaVersion: typeof CENTRAL_TASK_SCHEMA_VERSION;
+  readonly revision: number;
+  readonly sequenceId: string;
+  readonly ownerAgentInstanceId: string;
+  readonly nodes: ReadonlyArray<CentralTaskNode>;
+  readonly archive: ReadonlyArray<CentralTaskArchiveRecord>;
+  readonly closures: ReadonlyArray<CentralTaskClosureRecord>;
+  readonly updatedAtIso: string;
+}
+
+export type ClaimCenterTaskResult =
+  | { readonly kind: "claimed"; readonly document: CentralTaskSequenceDocument; readonly taskId: string }
+  | { readonly kind: "active-exists"; readonly taskId: string }
+  | { readonly kind: "no-ready-task" };
+
+function safeSegment(value: string): string {
+  return value.replace(/[^A-Za-z0-9._-]/g, "_");
+}
+
+function assertNode(node: CentralTaskNode): void {
+  if (node.taskId.trim() === "") throw new DomainError("invalid-task-chain", "taskId 不能为空");
+  if (node.title.trim() === "") throw new DomainError("invalid-task-chain", "title 不能为空");
+  if (node.dependsOn.includes(node.taskId)) {
+    throw new DomainError("invalid-task-chain", "任务不能依赖自身");
+  }
+}
+
+function hasCycle(nodes: ReadonlyArray<CentralTaskNode>): boolean {
+  const byId = new Map(nodes.map((node) => [node.taskId, node]));
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (taskId: string): boolean => {
+    if (visiting.has(taskId)) return true;
+    if (visited.has(taskId)) return false;
+    visiting.add(taskId);
+    const node = byId.get(taskId);
+    if (node !== undefined) {
+      for (const dependency of node.dependsOn) {
+        if (byId.has(dependency) && visit(dependency)) return true;
+      }
+    }
+    visiting.delete(taskId);
+    visited.add(taskId);
+    return false;
+  };
+  return nodes.some((node) => visit(node.taskId));
+}
+
+function assertDocument(document: CentralTaskSequenceDocument): void {
+  if (document.schemaVersion !== CENTRAL_TASK_SCHEMA_VERSION) {
+    throw new DomainError("invalid-task-chain", "不支持的中心任务 schemaVersion");
+  }
+  if (document.revision < 0 || !Number.isInteger(document.revision)) {
+    throw new DomainError("invalid-task-chain", "revision 非法");
+  }
+  if (document.nodes.some((node) => !centralTaskStatusSchema.safeParse(node.status).success)) {
+    throw new DomainError("invalid-task-chain", "中心任务状态非法");
+  }
+  const taskIds = new Set<string>();
+  for (const node of document.nodes) {
+    if (taskIds.has(node.taskId)) {
+      throw new DomainError("invalid-task-chain", "中心任务 ID 重复：" + node.taskId);
+    }
+    taskIds.add(node.taskId);
+  }
+  if (hasCycle(document.nodes)) {
+    throw new DomainError("invalid-task-chain", "中心任务 DAG 存在环");
+  }
+  const activeNodes = document.nodes.filter((node) => node.status === "active");
+  if (activeNodes.length > 1) {
+    throw new DomainError("invalid-task-chain", "同一序列只能有一个 active 中心任务");
+  }
+}
+
+export class CentralTaskStore {
+  private readonly rootDirectory: string;
+  private readonly locks = new Map<string, AsyncMutex>();
+
+  constructor(input: { readonly stateDirectory: string }) {
+    this.rootDirectory = path.join(input.stateDirectory, "central-tasks");
+  }
+
+  private directory(owner: string, sequenceId: string): string {
+    return path.join(this.rootDirectory, safeSegment(owner), safeSegment(sequenceId));
+  }
+
+  private filePath(owner: string, sequenceId: string): string {
+    return path.join(this.directory(owner, sequenceId), "state.json");
+  }
+
+  private lock(owner: string, sequenceId: string): AsyncMutex {
+    const key = owner + "/" + sequenceId;
+    let mutex = this.locks.get(key);
+    if (mutex === undefined) {
+      mutex = new AsyncMutex();
+      this.locks.set(key, mutex);
+    }
+    return mutex;
+  }
+
+  async read(
+    ownerAgentInstanceId: string,
+    sequenceId: string,
+  ): Promise<CentralTaskSequenceDocument | null> {
+    return await this.lock(ownerAgentInstanceId, sequenceId).runExclusive(() =>
+      this.readInternal(ownerAgentInstanceId, sequenceId),
+    );
+  }
+
+  private async readInternal(
+    ownerAgentInstanceId: string,
+    sequenceId: string,
+  ): Promise<CentralTaskSequenceDocument | null> {
+    const result = await readJsonWithBackupRecovery(
+      this.filePath(ownerAgentInstanceId, sequenceId),
+      this.filePath(ownerAgentInstanceId, sequenceId) + ".bak",
+    );
+    if (result === null) return null;
+    const document = result.content as CentralTaskSequenceDocument;
+    assertDocument(document);
+    return document;
+  }
+
+  async createSequence(input: {
+    readonly ownerAgentInstanceId: string;
+    readonly sequenceId: string;
+    readonly nowIso: string;
+  }): Promise<CentralTaskSequenceDocument> {
+    return await this.lock(input.ownerAgentInstanceId, input.sequenceId).runExclusive(async () => {
+      const existing = await this.readInternal(input.ownerAgentInstanceId, input.sequenceId);
+      if (existing !== null) {
+        throw new DomainError("invalid-task-chain", "中心任务序列已存在");
+      }
+      const document: CentralTaskSequenceDocument = {
+        schemaVersion: CENTRAL_TASK_SCHEMA_VERSION,
+        revision: 0,
+        sequenceId: input.sequenceId,
+        ownerAgentInstanceId: input.ownerAgentInstanceId,
+        nodes: [],
+        archive: [],
+        closures: [],
+        updatedAtIso: input.nowIso,
+      };
+      await this.writeInternal(document);
+      return document;
+    });
+  }
+
+  async addTask(input: {
+    readonly ownerAgentInstanceId: string;
+    readonly sequenceId: string;
+    readonly expectedRevision: number;
+    readonly task: Omit<CentralTaskNode, "status" | "updatedAtIso" | "centerEntryCount" | "lastCenterEntryAtIso"> & {
+      readonly status?: CentralTaskStatus;
+    };
+  }): Promise<CentralTaskSequenceDocument> {
+    const node: CentralTaskNode = {
+      ...input.task,
+      status: input.task.status ?? "pending",
+      updatedAtIso: input.task.createdAtIso,
+      centerEntryCount: 0,
+      lastCenterEntryAtIso: null,
+    };
+    assertNode(node);
+    return await this.update(input, (current) => {
+      if (current.nodes.some((candidate) => candidate.taskId === node.taskId)) {
+        throw new DomainError("invalid-task-chain", "中心任务已存在：" + node.taskId);
+      }
+      const known = new Set(current.nodes.map((candidate) => candidate.taskId));
+      for (const dependency of node.dependsOn) {
+        if (!known.has(dependency)) {
+          throw new DomainError("dependency-not-found", "依赖不存在：" + dependency);
+        }
+      }
+      return {
+        ...current,
+        nodes: [...current.nodes, node],
+      };
+    });
+  }
+
+  async claimNextCenterTask(input: {
+    readonly ownerAgentInstanceId: string;
+    readonly sequenceId: string;
+    readonly expectedRevision: number;
+    readonly nowIso: string;
+  }): Promise<ClaimCenterTaskResult> {
+    return await this.lock(input.ownerAgentInstanceId, input.sequenceId).runExclusive(async () => {
+      const current = await this.readInternal(input.ownerAgentInstanceId, input.sequenceId);
+      if (current === null) {
+        throw new DomainError("task-sequence-not-found", "中心任务序列不存在");
+      }
+      if (current.revision !== input.expectedRevision) {
+        throw new DomainError(
+          "stale-revision",
+          `中心任务 revision 不匹配: 现有 ${current.revision}，期望 ${input.expectedRevision}`,
+        );
+      }
+      const active = current.nodes.find((node) => node.status === "active");
+      if (active !== undefined) {
+        return { kind: "active-exists", taskId: active.taskId };
+      }
+      const satisfiedIds = new Set(current.archive.map((record) => record.task.taskId));
+      const ready = current.nodes
+        .filter(
+          (node) =>
+            node.status === "pending" &&
+            node.dependsOn.every((dependency) => satisfiedIds.has(dependency)),
+        )
+        .sort((left, right) =>
+          left.priorityTier === right.priorityTier
+            ? left.createdAtIso.localeCompare(right.createdAtIso)
+            : left.priorityTier - right.priorityTier,
+        );
+      const selected = ready[0];
+      if (selected === undefined) {
+        return { kind: "no-ready-task" };
+      }
+      const claimed: CentralTaskNode = {
+        ...selected,
+        status: "active",
+        updatedAtIso: input.nowIso,
+        centerEntryCount: selected.centerEntryCount + 1,
+        lastCenterEntryAtIso: input.nowIso,
+      };
+      const document: CentralTaskSequenceDocument = {
+        ...current,
+        revision: current.revision + 1,
+        nodes: current.nodes.map((node) =>
+          node.taskId === selected.taskId ? claimed : node,
+        ),
+        updatedAtIso: input.nowIso,
+      };
+      assertDocument(document);
+      await this.writeInternal(document);
+      return { kind: "claimed", document, taskId: selected.taskId };
+    });
+  }
+
+  async closeCompleted(input: {
+    readonly ownerAgentInstanceId: string;
+    readonly sequenceId: string;
+    readonly expectedRevision: number;
+    readonly taskId: string;
+    readonly closure: CentralTaskClosureRecord;
+    readonly nowIso: string;
+  }): Promise<CentralTaskSequenceDocument> {
+    const closure = centralTaskClosureRecordSchema.parse(input.closure);
+    if (closure.closureMode !== "complete") {
+      throw new DomainError("central-task-invalid-closure", "closeCompleted 只接受 complete");
+    }
+    return await this.update(input, (current) => {
+      if (closure.taskId !== input.taskId || closure.sequenceRevision !== current.revision) {
+        throw new DomainError("central-task-invalid-closure", "闭合记录与当前任务/revision 不匹配");
+      }
+      return this.archiveTask(current, input.taskId, closure, input.nowIso);
+    });
+  }
+
+  async closeDeferred(input: {
+    readonly ownerAgentInstanceId: string;
+    readonly sequenceId: string;
+    readonly expectedRevision: number;
+    readonly taskId: string;
+    readonly closure: CentralTaskClosureRecord;
+    readonly nowIso: string;
+  }): Promise<CentralTaskSequenceDocument> {
+    const closure = centralTaskClosureRecordSchema.parse(input.closure);
+    if (closure.closureMode !== "defer") {
+      throw new DomainError("central-task-invalid-closure", "closeDeferred 只接受 defer");
+    }
+    return await this.update(input, (current) => {
+      const node = current.nodes.find((candidate) => candidate.taskId === input.taskId);
+      if (node === undefined) throw new DomainError("central-task-not-found", "中心任务不存在");
+      if (node.status !== "active") throw new DomainError("central-task-not-active", "只能闭合 active 中心任务");
+      return {
+        ...current,
+        nodes: current.nodes.map((candidate) =>
+          candidate.taskId === input.taskId
+            ? { ...candidate, status: "deferred", updatedAtIso: input.nowIso }
+            : candidate,
+        ),
+        closures: [...current.closures, closure],
+      };
+    });
+  }
+
+  private archiveTask(
+    current: CentralTaskSequenceDocument,
+    taskId: string,
+    closure: CentralTaskClosureRecord,
+    nowIso: string,
+  ): CentralTaskSequenceDocument {
+    const node = current.nodes.find((candidate) => candidate.taskId === taskId);
+    if (node === undefined) throw new DomainError("central-task-not-found", "中心任务不存在");
+    if (node.status !== "active") throw new DomainError("central-task-not-active", "只能闭合 active 中心任务");
+    const record: CentralTaskArchiveRecord = {
+      archiveIdentifier: "archive-" + randomUUID(),
+      task: { ...node, status: "completed", updatedAtIso: nowIso },
+      closure,
+      archivedAtIso: nowIso,
+      supersededByTaskId: closure.supersededByTaskId,
+    };
+    return {
+      ...current,
+      nodes: current.nodes.filter((candidate) => candidate.taskId !== taskId),
+      archive: [...current.archive, record],
+      closures: [...current.closures, closure],
+    };
+  }
+
+  private async update(
+    input: {
+      readonly ownerAgentInstanceId: string;
+      readonly sequenceId: string;
+      readonly expectedRevision: number;
+    },
+    updater: (current: CentralTaskSequenceDocument) => CentralTaskSequenceDocument,
+  ): Promise<CentralTaskSequenceDocument> {
+    return await this.lock(input.ownerAgentInstanceId, input.sequenceId).runExclusive(async () => {
+      const current = await this.readInternal(input.ownerAgentInstanceId, input.sequenceId);
+      if (current === null) throw new DomainError("task-sequence-not-found", "中心任务序列不存在");
+      if (current.revision !== input.expectedRevision) {
+        throw new DomainError(
+          "stale-revision",
+          `中心任务 revision 不匹配: 现有 ${current.revision}，期望 ${input.expectedRevision}`,
+        );
+      }
+      const next = updater(current);
+      if (next === current) return current;
+      const document: CentralTaskSequenceDocument = {
+        ...next,
+        revision: current.revision + 1,
+        updatedAtIso: new Date().toISOString(),
+      };
+      assertDocument(document);
+      await this.writeInternal(document);
+      return document;
+    });
+  }
+
+  private async writeInternal(document: CentralTaskSequenceDocument): Promise<void> {
+    assertDocument(document);
+    const directory = this.directory(document.ownerAgentInstanceId, document.sequenceId);
+    await fs.mkdir(directory, { recursive: true });
+    await writeAtomicJson(path.join(directory, "state.json"), document, {
+      beforeCommit: async () => {
+        const current = await this.readInternal(document.ownerAgentInstanceId, document.sequenceId);
+        if (current !== null && current.revision === document.revision) {
+          throw new DomainError("stale-revision", "中心任务 revision 已变化");
+        }
+      },
+    });
+  }
+}
