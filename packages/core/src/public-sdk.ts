@@ -2369,6 +2369,34 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
              */
             isInteractive: () => true,
           }));
+    /**
+     * ADR-0026 §2（2026-12-11 第 17 轮）：离线/mock 运行时也要让 GUI 看到模型候选。
+     *
+     * 现场：凭据不可解密 ⇒ GUI 以离线运行时启动 ⇒ 候选为空 ⇒ 绑定面板没有可选模型。
+     * 这里只构造**只读候选**（不创建运行时、不执行）；执行仍由 provider 运行时门禁 fail-closed。
+     */
+    if (runtimeKind !== "provider" && (options.modelConfigurations ?? []).length > 0) {
+      const offlineCandidateKeys = new Set<string>();
+      modelCandidatesForFacade = (options.modelConfigurations ?? [])
+        .filter((candidate) => {
+          const key = [
+            candidate.configurationId ?? "",
+            candidate.providerId,
+            candidate.modelIdentifier,
+          ].join("|");
+          if (offlineCandidateKeys.has(key)) return false;
+          offlineCandidateKeys.add(key);
+          return true;
+        })
+        .map((candidate) => ({
+          providerId: candidate.providerId,
+          modelIdentifier: candidate.modelIdentifier,
+          ...(candidate.configurationId === undefined
+            ? {}
+            : { configurationId: candidate.configurationId }),
+        }));
+    }
+
     const runtime = await createApplicationRuntime({
       ...(missionRuntimePreparer === undefined ? {} : { missionRuntimePreparer }),
       ...(options.sandboxExecutionBackend === undefined
