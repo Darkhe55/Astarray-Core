@@ -5,6 +5,8 @@
  * 不返回任务正文、命令或发布者内部地址。
  */
 import { DomainError } from "../core/errors.js";
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import {
   buildCenterTaskContext,
 } from "./central-task-context.js";
@@ -116,4 +118,40 @@ export async function readCentralTaskStatus(input: {
     throw new DomainError("task-sequence-not-found", "中心任务序列不存在");
   }
   return buildCentralTaskStatus(document);
+}
+
+/** 列出该状态目录下所有中心任务序列（损坏/不可读条目跳过，不阻塞列表）。 */
+export async function listCentralTaskStatuses(input: {
+  readonly stateDirectory: string;
+}): Promise<CentralTaskStatusView[]> {
+  const root = path.join(input.stateDirectory, "central-tasks");
+  let owners: string[];
+  try {
+    owners = await fs.readdir(root);
+  } catch {
+    return [];
+  }
+  const statuses: CentralTaskStatusView[] = [];
+  for (const owner of owners) {
+    const ownerDirectory = path.join(root, owner);
+    let sequences: string[];
+    try {
+      sequences = await fs.readdir(ownerDirectory);
+    } catch {
+      continue;
+    }
+    for (const sequenceId of sequences) {
+      try {
+        const document = await new CentralTaskStore({
+          stateDirectory: input.stateDirectory,
+        }).read(owner, sequenceId);
+        if (document !== null) statuses.push(buildCentralTaskStatus(document));
+      } catch {
+        // 跳过损坏序列，列表仍可用。
+      }
+    }
+  }
+  return statuses.sort((left, right) =>
+    left.sequenceId.localeCompare(right.sequenceId),
+  );
 }

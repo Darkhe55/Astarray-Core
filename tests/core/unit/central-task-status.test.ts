@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   buildCentralTaskStatus,
+  listCentralTaskStatuses,
   readCentralTaskStatus,
 } from "../../../packages/core/src/orchestration/central-task-status.js";
 import { CentralTaskStore } from "../../../packages/core/src/orchestration/central-task-store.js";
@@ -103,5 +104,25 @@ describe("C7 中心任务只读状态", () => {
       sequenceId: "sequence-main",
     });
     expect(status.status).toBe("idle");
+  });
+
+  it("⑤ 列出多个序列并跳过损坏条目", async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), "astarray-status-list-"));
+    directories.push(base);
+    const store = new CentralTaskStore({ stateDirectory: path.join(base, "state") });
+    for (const sequenceId of ["sequence-a", "sequence-b"]) {
+      await store.createSequence({
+        ownerAgentInstanceId: "agent-worker",
+        sequenceId,
+        nowIso: "2026-12-11T00:00:00.000Z",
+      });
+    }
+    const statuses = await listCentralTaskStatuses({
+      stateDirectory: path.join(base, "state"),
+    });
+    expect(statuses.map((status) => status.sequenceId)).toEqual([
+      "sequence-a",
+      "sequence-b",
+    ]);
   });
 });
