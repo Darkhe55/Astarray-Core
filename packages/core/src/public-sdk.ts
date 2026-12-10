@@ -77,6 +77,10 @@ import {
   purposeForHierarchy,
   resolvePurposeModelSelection,
 } from "./orchestration/purpose-model-policy.js";
+import {
+  ModelSwitchAuditStore,
+  assertSwitchBudget,
+} from "./orchestration/model-switch-audit.js";
 import { ModelRuntimePool } from "./runtime/model-runtime-pool.js";
 import type {
   ModelBindingDocument,
@@ -2210,40 +2214,73 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
                   ),
               },
             }).catch(() => null);
-            if (
-              purposeResolution === null ||
-              purposeResolution.outcome !== "selected" ||
-              purposeResolution.selectedModelProfileId === null
-            ) {
+            if (purposeResolution === null || purposeResolution.outcome !== "selected") {
               return null;
             }
-            const purposeCandidate = configuredModels.find(
-              (candidate) =>
-                candidate.modelIdentifier === purposeResolution.selectedModelProfileId,
-            );
-            if (purposeCandidate === undefined) return null;
-            const lease = await modelRuntimePool.acquire({
-              configuration: {
-                configurationKey: [
-                  purposeCandidate.configurationId ?? "",
-                  purposeCandidate.providerId,
-                  purposeCandidate.modelIdentifier,
-                  purposeCandidate.baseUrl,
-                  purposeCandidate.protectedCredentialReferenceId,
-                ].join("|"),
-                providerId: purposeCandidate.providerId,
-                modelIdentifier: purposeCandidate.modelIdentifier,
-                ...(purposeCandidate.configurationId === undefined
-                  ? {}
-                  : { configurationId: purposeCandidate.configurationId }),
-                baseUrl: purposeCandidate.baseUrl,
-                protectedCredentialReferenceId: purposeCandidate.protectedCredentialReferenceId,
-                requestTimeoutMilliseconds: purposeCandidate.requestTimeoutMilliseconds,
-              },
-              agentInstanceId: input.agentInstanceId,
-              missionId: input.missionId,
+            const candidateModelProfileIds = purposeResolution.candidateModelProfileIds;
+            if (candidateModelProfileIds.length === 0) return null;
+            /**
+             * ADR-0026 §5/§6（2026-12-11 第 10 轮）：有序回退——按候选顺序尝试，
+             * 失败切下一个（有界），每次切换写 AGENT_MODEL_SWITCH_V1。
+             */
+            const purposeStateDirectory = options.stateDirectory;
+            const switchAuditStore = new ModelSwitchAuditStore({
+              baseDirectory: purposeStateDirectory,
             });
-            return lease;
+            const { randomUUID } = await import("node:crypto");
+            let previousModelProfileId: string | null = null;
+            let switchCount = 0;
+            for (const modelProfileId of candidateModelProfileIds) {
+              if (previousModelProfileId !== null) {
+                switchCount += 1;
+                assertSwitchBudget(switchCount);
+                await switchAuditStore.append({
+                  switchIdentifier: randomUUID(),
+                  missionId: input.missionId,
+                  agentInstanceId: input.agentInstanceId,
+                  purposeId: purposeForHierarchy(profile.hierarchyLevel),
+                  fromModelProfileId: previousModelProfileId,
+                  toModelProfileId: modelProfileId,
+                  reason: "模型配置不可用（获取/健康检查失败），按有序回退切换",
+                  switchCount,
+                  recordedAtIso: new Date().toISOString(),
+                });
+              }
+              const purposeCandidate = configuredModels.find(
+                (candidate) => candidate.modelIdentifier === modelProfileId,
+              );
+              if (purposeCandidate === undefined) {
+                previousModelProfileId = modelProfileId;
+                continue;
+              }
+              try {
+                const lease = await modelRuntimePool.acquire({
+                  configuration: {
+                    configurationKey: [
+                      purposeCandidate.configurationId ?? "",
+                      purposeCandidate.providerId,
+                      purposeCandidate.modelIdentifier,
+                      purposeCandidate.baseUrl,
+                      purposeCandidate.protectedCredentialReferenceId,
+                    ].join("|"),
+                    providerId: purposeCandidate.providerId,
+                    modelIdentifier: purposeCandidate.modelIdentifier,
+                    ...(purposeCandidate.configurationId === undefined
+                      ? {}
+                      : { configurationId: purposeCandidate.configurationId }),
+                    baseUrl: purposeCandidate.baseUrl,
+                    protectedCredentialReferenceId: purposeCandidate.protectedCredentialReferenceId,
+                    requestTimeoutMilliseconds: purposeCandidate.requestTimeoutMilliseconds,
+                  },
+                  agentInstanceId: input.agentInstanceId,
+                  missionId: input.missionId,
+                });
+                return lease;
+              } catch {
+                previousModelProfileId = modelProfileId;
+              }
+            }
+            return null;
           }
           try {
             const candidate = findModelConfiguration(
