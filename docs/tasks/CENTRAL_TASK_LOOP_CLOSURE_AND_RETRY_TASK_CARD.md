@@ -399,3 +399,9 @@ npm run build:desktop
 
 - 核心全量：6948 passed / 0 failed（JSON 报告 `.tmp/core-full-report2.json`）。
 - UI 全量仍有失败，来自工作区未跟踪/未提交的文案测试与页面改动（非中心任务改动）；中心任务路由测试与核心测试为绿。
+### C8 中心任务循环验收
+
+- 新增 `tests/core/integration/central-task-loop.acceptance.test.ts`：
+  - 播种 → complete 闭合 → 后继自动 claim → 再次闭合 → idle；
+  - retry-wait 保持唯一中心任务，定时唤醒恢复；
+- 2 passed。
