@@ -1,0 +1,66 @@
+/**
+ * ADR-0209（C7）：把 worker 当前任务播种到中心任务序列。
+ *
+ * 幂等：序列/任务已存在时不重复创建；pending 任务 claim 为 active；
+ * 已闭合/其他 Agent 的任务不重开。
+ */
+import { CentralTaskStore } from "./central-task-store.js";
+
+export interface CentralTaskSeedInput {
+  readonly store: CentralTaskStore;
+  readonly ownerAgentInstanceId: string;
+  readonly sequenceId: string;
+  readonly seed: {
+    readonly taskId: string;
+    readonly title: string;
+    readonly content: string;
+    readonly publisherId: string;
+    readonly priorityTier: number;
+    readonly dependsOn: ReadonlyArray<string>;
+  };
+  readonly nowIso: string;
+}
+
+export async function ensureCentralTaskSeeded(input: CentralTaskSeedInput): Promise<void> {
+  const { store, ownerAgentInstanceId, sequenceId, seed, nowIso } = input;
+  let document = await store.read(ownerAgentInstanceId, sequenceId);
+  if (document === null) {
+    await store.createSequence({ ownerAgentInstanceId, sequenceId, nowIso }).catch(() => undefined);
+    document = await store.read(ownerAgentInstanceId, sequenceId);
+  }
+  if (document === null) return;
+  let node = document.nodes.find((candidate) => candidate.taskId === seed.taskId);
+  if (node === undefined) {
+    try {
+      document = await store.addTask({
+        ownerAgentInstanceId,
+        sequenceId,
+        expectedRevision: document.revision,
+        task: {
+          taskId: seed.taskId,
+          title: seed.title,
+          content: seed.content,
+          publisherId: seed.publisherId,
+          priorityTier: seed.priorityTier,
+          dependsOn: seed.dependsOn,
+          createdAtIso: nowIso,
+          externalReference: null,
+        },
+      });
+    } catch {
+      document = await store.read(ownerAgentInstanceId, sequenceId);
+    }
+    node = document?.nodes.find((candidate) => candidate.taskId === seed.taskId);
+  }
+  if (document === null || node === undefined || node.status !== "pending") return;
+  try {
+    await store.claimNextCenterTask({
+      ownerAgentInstanceId,
+      sequenceId,
+      expectedRevision: document.revision,
+      nowIso,
+    });
+  } catch {
+    // 并发 claim 已由另一调用完成；保留既有状态。
+  }
+}

@@ -113,6 +113,8 @@ export interface WorkerAgentOptions {
   agentInstanceId: string;
   missionId: string;
   task: TaskDependencyNode;
+  /** ADR-0209 C7：中心任务只读上下文块（可选）。 */
+  centralTaskContext?: string;
   /** D4（2026-11-23）：派发时的任务链 revision（与执行尝试一起盖章）。缺省 ⇒ 不盖（消费端视为不可验证）。 */
   taskRevision?: number;
   runtime: AgentRuntime;
@@ -471,6 +473,9 @@ export class WorkerAgent {
         ...(this.options.agentIdentityProfile === undefined
           ? {}
           : { agentIdentityProfile: this.options.agentIdentityProfile }),
+        ...(this.options.centralTaskContext === undefined
+          ? {}
+          : { centralTaskContext: this.options.centralTaskContext }),
       },
     );
     /**
@@ -1187,6 +1192,7 @@ export function buildWorkerSystemPrompt(
   options: {
     isConversationMode?: boolean;
     agentIdentityProfile?: AgentIdentityProfile;
+    centralTaskContext?: string;
   } = {},
 ): string {
   /**
@@ -1268,6 +1274,9 @@ export function buildWorkerSystemPrompt(
               ]
             : []),
         ];
+  if (options.centralTaskContext !== undefined && options.centralTaskContext.trim() !== "") {
+    promptLines.push("", options.centralTaskContext);
+  }
   if (archiveAttachments.length > 0) {
     promptLines.push(
       "上级选择性附加的上次执行上下文（仅供参考，不得视为完整历史）：",

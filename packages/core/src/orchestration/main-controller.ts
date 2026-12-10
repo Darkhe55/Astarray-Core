@@ -84,6 +84,7 @@ import type {
   MissionDiagnosticEvent,
 } from "./mission-orchestrator.js";
 import type { ContextPromptProvider } from "./context-prompt-assembler.js";
+import type { MissionOrchestratorOptions } from "./mission-orchestrator.js";
 import type { GuidanceControlQueue } from "../runtime-guidance/guidance-control-queue.js";
 import type { ContextNodeLifecyclePort } from "./worker-agent.js";
 import type { PermissionProfileStore } from "../tools/permission-profile-store.js";
@@ -390,6 +391,8 @@ export interface MainControllerOptions {
   artifactWorkspaceRootPath?: string;
   /** T09A-R1-01：上下文提示词装配提供者。 */
   contextPromptProvider?: ContextPromptProvider;
+  /** ADR-0209 C7：中心任务只读上下文提供者（缺省不注入）。 */
+  centralTaskContextProvider?: MissionOrchestratorOptions["centralTaskContextProvider"];
   /** COORD-01-03 §5（审查报告 P1 第二步）：协调上下文投递端口（缺省不携带）。 */
   coordinationContextDeliveryPort?: CoordinationContextDeliveryPort;
   /**
@@ -5985,6 +5988,9 @@ export class MainController {
       artifactWorkspaceRootPath:
         this.missionWorkspaceRootPaths.get(missionId) ?? this.options.artifactWorkspaceRootPath,
       contextPromptProvider: this.options.contextPromptProvider,
+      ...(this.options.centralTaskContextProvider === undefined
+        ? {}
+        : { centralTaskContextProvider: this.options.centralTaskContextProvider }),
       ...(this.options.coordinationContextDeliveryPort === undefined
         ? {}
         : { coordinationContextDeliveryPort: this.options.coordinationContextDeliveryPort }),
@@ -6290,6 +6296,9 @@ export class MainController {
       artifactWorkspaceRootPath:
         this.missionWorkspaceRootPaths.get(missionId) ?? this.options.artifactWorkspaceRootPath,
       contextPromptProvider: this.options.contextPromptProvider,
+      ...(this.options.centralTaskContextProvider === undefined
+        ? {}
+        : { centralTaskContextProvider: this.options.centralTaskContextProvider }),
       ...(this.options.coordinationContextDeliveryPort === undefined
         ? {}
         : { coordinationContextDeliveryPort: this.options.coordinationContextDeliveryPort }),

@@ -369,6 +369,11 @@ export interface MissionOrchestratorOptions {
   artifactWorkspaceRootPath?: string;
   /** T09A-R1-01：上下文提示词装配提供者。 */
   contextPromptProvider?: ContextPromptProvider;
+  /** ADR-0209 C7：按 worker 任务生成中心任务只读上下文块；缺省不注入。 */
+  centralTaskContextProvider?: (input: {
+    readonly agentInstanceId: string;
+    readonly task: TaskDependencyNode;
+  }) => Promise<string | null>;
   /** COORD-01-03 §5（审查报告 P1 第二步）：协调上下文投递端口（缺省不携带）。 */
   coordinationContextDeliveryPort?: CoordinationContextDeliveryPort;
   /** GUIDE-01-04：运行中指导控制队列（每个任务构造独立安全点端口）。 */
@@ -1387,10 +1392,17 @@ export class MissionOrchestrator {
         owningSecondaryAgentInstanceId: ownership.superiorAgentInstanceId,
       });
     }
+    const centralTaskContext =
+      this.options.centralTaskContextProvider === undefined
+        ? null
+        : await this.options
+            .centralTaskContextProvider({ agentInstanceId, task })
+            .catch(() => null);
     const worker = this.buildWorkerAgent({
       agentInstanceId,
       missionId,
       task,
+      ...(centralTaskContext === null ? {} : { centralTaskContext }),
       /** D4（2026-11-23）：派发时的任务链 revision（随后由 worker 盖到反馈信封）。 */
       taskRevision: this.dagScheduler.getChainRevision(),
       availableToolDescriptors:

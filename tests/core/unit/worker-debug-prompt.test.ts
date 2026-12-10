@@ -28,4 +28,13 @@ describe("Worker 执行调试提示", () => {
     const prompt = buildWorkerSystemPrompt(task(["readFile"]), []);
     expect(prompt).not.toContain("修复脚本或输入");
   });
+
+  it("③ 中心任务上下文注入提示，二次进入含强制闭合", () => {
+    const prompt = buildWorkerSystemPrompt(task(["readFile"]), [], {
+      centralTaskContext:
+        "中心任务：T-1\n邻居任务（只读，不得执行或改状态）：\n- 无\n必须调用 closeCentralTask",
+    });
+    expect(prompt).toContain("中心任务：T-1");
+    expect(prompt).toContain("必须调用 closeCentralTask");
+  });
 });

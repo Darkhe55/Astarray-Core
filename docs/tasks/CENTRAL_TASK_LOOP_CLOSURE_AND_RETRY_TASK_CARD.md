@@ -1,6 +1,6 @@
 # 中心任务循环、三态闭合与可恢复重试任务卡
 
-- 状态：**进行中（C0–C6 完成，C7 运行时播种与状态视图完成）**
+- 状态：**进行中（C0–C6 完成，C7 提示注入完成）**
 - 日期：2026-12-11
 - 设计：[ADR-0209](../adr/0209-central-task-loop-closure-and-retry.md)
 - 目标轮次：40 轮（目标模式上限 40）
@@ -377,3 +377,16 @@ npm run build:desktop
   - `readCentralTaskStatus` 从真实存储读取。
 - 新增 `tests/core/unit/central-task-status.test.ts`：4 passed。
 - 未完成：GUI 路由/面板、worker 提示注入、真实时钟/网络事件接线。
+#### C7 中心任务提示注入
+
+- `WorkerAgentOptions` 新增 `centralTaskContext`；
+- `buildWorkerSystemPrompt` 在任务规则之后注入中心任务只读上下文块；
+- `MissionOrchestratorOptions` / `MainControllerOptions` 新增 `centralTaskContextProvider`；
+- application-runtime 提供者：
+  - 先用 `ensureCentralTaskSeeded` 播种当前 worker 任务；
+  - 读取 active 中心任务；
+  - `buildCenterTaskContext` + `formatCenterTaskContext` 生成块；
+  - 任一步失败返回 null，不阻塞 worker。
+- 新增 `central-task-seed.test.ts`：1 passed；
+- `worker-debug-prompt.test.ts` 增加注入断言：3 passed。
+- 未完成：GUI 面板、真实网络/配置事件接线。

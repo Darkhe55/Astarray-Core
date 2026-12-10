@@ -9,6 +9,8 @@ import { EnvironmentProposalStore } from "../orchestration/environment-proposal-
 import { TieredAuthorizationCoordinator, TieredAuthorizationStore } from "../orchestration/tiered-authorization-store.js";
 import { CentralTaskClosureService } from "../orchestration/central-task-closure-service.js";
 import { CentralTaskStore } from "../orchestration/central-task-store.js";
+import { ensureCentralTaskSeeded } from "../orchestration/central-task-seed.js";
+import { buildCenterTaskContext, formatCenterTaskContext } from "../orchestration/central-task-context.js";
 import { buildPermissionExplanation } from "../orchestration/permission-explanation.js";
 import { InstalledEnvironmentCommandRunner } from "../orchestration/installed-environment-command-runner.js";
 import { ProcessExecutionInstallRunner } from "../orchestration/process-execution-install-runner.js";
@@ -3885,48 +3887,11 @@ export async function createApplicationRuntime(
     const ensureCentralTaskSeed = async (): Promise<void> => {
       const seed = input.centralTaskSeed;
       if (seed === undefined) return;
-      let document = await centralTaskStore.read(
-        centralTaskOwnerAgentInstanceId,
-        centralTaskSequenceId,
-      );
-      if (document === null) {
-        await centralTaskStore
-          .createSequence({
-            ownerAgentInstanceId: centralTaskOwnerAgentInstanceId,
-            sequenceId: centralTaskSequenceId,
-            nowIso: new Date().toISOString(),
-          })
-          .catch(() => undefined);
-        document = await centralTaskStore.read(
-          centralTaskOwnerAgentInstanceId,
-          centralTaskSequenceId,
-        );
-      }
-      if (document === null) return;
-      let node = document.nodes.find((candidate) => candidate.taskId === seed.taskId);
-      if (node === undefined) {
-        document = await centralTaskStore.addTask({
-          ownerAgentInstanceId: centralTaskOwnerAgentInstanceId,
-          sequenceId: centralTaskSequenceId,
-          expectedRevision: document.revision,
-          task: {
-            taskId: seed.taskId,
-            title: seed.title,
-            content: seed.content,
-            publisherId: seed.publisherId,
-            priorityTier: seed.priorityTier,
-            dependsOn: seed.dependsOn,
-            createdAtIso: new Date().toISOString(),
-            externalReference: null,
-          },
-        });
-        node = document.nodes.find((candidate) => candidate.taskId === seed.taskId);
-      }
-      if (node === undefined || node.status !== "pending") return;
-      await centralTaskStore.claimNextCenterTask({
+      await ensureCentralTaskSeeded({
+        store: centralTaskStore,
         ownerAgentInstanceId: centralTaskOwnerAgentInstanceId,
         sequenceId: centralTaskSequenceId,
-        expectedRevision: document.revision,
+        seed,
         nowIso: new Date().toISOString(),
       });
     };
@@ -4538,6 +4503,34 @@ const contextPromptProvider = async (input: Parameters<ContextPromptProvider>[0]
   return assembled;
 };
 const controller = new MainController({
+    centralTaskContextProvider: async ({ agentInstanceId, task }) => {
+      try {
+        const store = new CentralTaskStore({ stateDirectory });
+        const ownerAgentInstanceId = agentInstanceId;
+        const sequenceId = "central-" + ownerAgentInstanceId;
+        await ensureCentralTaskSeeded({
+          store,
+          ownerAgentInstanceId,
+          sequenceId,
+          nowIso: new Date().toISOString(),
+          seed: {
+            taskId: task.id,
+            title: task.description.slice(0, 120),
+            content: task.description,
+            publisherId: task.publishedByRecipientId ?? "unknown-publisher",
+            priorityTier: task.priorityTier ?? 0,
+            dependsOn: task.dependsOn,
+          },
+        });
+        const document = await store.read(ownerAgentInstanceId, sequenceId);
+        if (document === null) return null;
+        const active = document.nodes.find((node) => node.status === "active");
+        if (active === undefined || active.taskId !== task.id) return null;
+        return formatCenterTaskContext(buildCenterTaskContext(document, active.taskId));
+      } catch {
+        return null;
+      }
+    },
     /** R93（②）：独立验收门禁需要裁决存储，否则裁决只校验、不落盘（身份目录在下方已传）。 */
     completionVerdictStore,
     /** COORD-01-03 §2/§5：控制旁路接入派发门禁。 */
