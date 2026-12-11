@@ -11,6 +11,9 @@ coverage/
 *.bak
 *.swp
 *.swo
+# 误把仓库根当状态目录运行时留下的产物（防复发，2026-12-11）
+/undefined/
+/instruction-window/
 
 # 打包产物
 *.tgz
