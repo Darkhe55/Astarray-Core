@@ -174,6 +174,24 @@ export class AgentCreationRegistry {
     await this.persist();
   }
 
+  /**
+   * 2026-12-11：取消回收（Agent 恢复到工作流时用）。
+   * 只对**已回收**记录生效；无记录或未回收 ⇒ 无操作（不伪造主体存在性）。
+   */
+  async unmarkRecycled(agentInstanceId: string): Promise<void> {
+    return this.runExclusive(() => this.unmarkRecycledExclusive(agentInstanceId));
+  }
+
+  private async unmarkRecycledExclusive(agentInstanceId: string): Promise<void> {
+    await this.ensureLoaded();
+    const record = this.recordsByAgentInstanceId.get(agentInstanceId);
+    if (record === undefined || record.recycledAtIso === null) {
+      return;
+    }
+    record.recycledAtIso = null;
+    await this.persist();
+  }
+
   private async persist(): Promise<void> {
     await fs.mkdir(this.stateDirectory, { recursive: true });
     const records = [...this.recordsByAgentInstanceId.values()];

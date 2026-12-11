@@ -68,6 +68,40 @@ export class AgentProfileRegistry {
       : active.filter((profile) => profile.projectIdentifier === projectIdentifier);
   }
 
+  /**
+   * 2026-12-11：含已移出记录的列举（名册视图用）。
+   * `list` 只返回活跃档案；需要"待命/可恢复"清单时必须用这里。
+   */
+  async listIncludingRemoved(
+    projectIdentifier?: string,
+  ): Promise<ReadonlyArray<AgentProfileRecord>> {
+    const profiles = await this.readAll();
+    return projectIdentifier === undefined
+      ? profiles
+      : profiles.filter((profile) => profile.projectIdentifier === projectIdentifier);
+  }
+
+  /**
+   * 2026-12-11：恢复到工作流（清掉 `removedAtIso`）。
+   * 找不到该实例 ⇒ 返回 `false`（不伪造存在性）。
+   */
+  async restore(agentInstanceIdentifier: string): Promise<boolean> {
+    const profiles = [...(await this.readAll())];
+    const index = profiles.findIndex(
+      (profile) => profile.agentInstanceIdentifier === agentInstanceIdentifier,
+    );
+    if (index < 0) return false;
+    profiles[index] = {
+      ...profiles[index]!,
+      removedAtIso: null,
+    };
+    await writeAtomicJson(this.filePath, {
+      schemaVersion: AGENT_PROFILE_REGISTRY_SCHEMA_VERSION,
+      profiles,
+    });
+    return true;
+  }
+
   async remove(agentInstanceIdentifier: string): Promise<void> {
     const profiles = [...(await this.readAll())];
     const index = profiles.findIndex(
@@ -84,11 +118,17 @@ export class AgentProfileRegistry {
     });
   }
 
-  async register(input: Omit<AgentProfileRecord, "registeredAtIso">): Promise<AgentProfileRecord> {
+  /**
+   * 2026-12-11：`registeredAtIso` 可显式传入（历史数据导入要保留原始创建时间）；
+   * 缺省仍取当前时间。
+   */
+  async register(
+    input: Omit<AgentProfileRecord, "registeredAtIso"> & { readonly registeredAtIso?: string },
+  ): Promise<AgentProfileRecord> {
     const profiles = [...(await this.readAll())];
     const record: AgentProfileRecord = {
       ...input,
-      registeredAtIso: new Date().toISOString(),
+      registeredAtIso: input.registeredAtIso ?? new Date().toISOString(),
     };
     const index = profiles.findIndex(
       (profile) => profile.agentInstanceIdentifier === record.agentInstanceIdentifier,
