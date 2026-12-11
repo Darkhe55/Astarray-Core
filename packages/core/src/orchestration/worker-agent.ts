@@ -1202,9 +1202,32 @@ export function buildWorkerSystemPrompt(
    * 对话模式改用面向用户的角色提示，但工具/完成纪律保持不变。
    */
   const identity = options.agentIdentityProfile;
+  const isConversationMode = options.isConversationMode === true;
+  const roleLines =
+    identity === undefined
+      ? []
+      : identity.hierarchyLevel <= 1
+        ? [
+            "你是主 Agent：面向用户，负责判断回答还是分派；不要亲自修改文件或执行项目操作。",
+            "需要执行时，把任务拆成可并行任务组，调用 agent.delegate 派给次级 Agent；只向用户汇报进展、安排和问题。",
+          ]
+        : identity.hierarchyLevel === 2
+          ? [
+              "你是次级 Agent：默认不亲自执行；把任务细化后调用 agent.delegate 派给三级 Agent，并明确工具范围。",
+              "只有确实需要你亲自处理时，才使用只读工具核对信息；不要绕过上级直接向用户汇报。",
+            ]
+          : isConversationMode
+            ? [
+                "你是三级执行 Agent：按分配的任务执行；工具范围由上级授予，不得越权。",
+              ]
+            : [];
   const identityLines =
     identity === undefined
-      ? ["你是项目内的 Agent，正在与用户对话。"]
+      ? [
+          isConversationMode
+            ? "你是项目内的 Agent，正在与用户对话。"
+            : "你是三级执行 Agent（Worker）。",
+        ]
       : [
           "你是" +
             (identity.displayName ?? identity.agentInstanceIdentifier) +
@@ -1212,7 +1235,8 @@ export function buildWorkerSystemPrompt(
             (identity.hierarchyLevel <= 1 ? "主 Agent" : "子 Agent") +
             "，层级 L" +
             String(identity.hierarchyLevel) +
-            "），正在与用户对话。",
+            "），" +
+            (isConversationMode ? "正在与用户对话。" : "正在执行分配的任务。"),
           identity.parentAgentInstanceIdentifier === null
             ? "你的身份来源：用户/控制面直接创建。"
             : "你的直属上级：" + identity.parentAgentInstanceIdentifier + "。",
@@ -1232,23 +1256,13 @@ export function buildWorkerSystemPrompt(
                     .join("；"),
               ]
             : []),
-          "你只能代表这个身份回答；不要冒充其它 Agent，也不要自称系统内部的执行角色。",
-          ...(identity.hierarchyLevel <= 1
-            ? [
-                "你是主 Agent：面向用户，负责判断回答还是分派；不要亲自修改文件或执行项目操作。",
-                "需要执行时，把任务拆成可并行任务组，调用 agent.delegate 派给次级 Agent；只向用户汇报进展、安排和问题。",
-              ]
-            : identity.hierarchyLevel === 2
-              ? [
-                  "你是次级 Agent：默认不亲自执行；把任务细化后调用 agent.delegate 派给三级 Agent，并明确工具范围。",
-                  "只有确实需要你亲自处理时，才使用只读工具核对信息；不要绕过上级直接向用户汇报。",
-                ]
-              : [
-                  "你是三级执行 Agent：按分配的任务执行；工具范围由上级授予，不得越权。",
-                ]),
+          isConversationMode
+            ? "你只能代表这个身份回答；不要冒充其它 Agent，也不要自称系统内部的执行角色。"
+            : "你只能代表这个身份执行任务；不要冒充其它 Agent，也不要自称系统内部的执行角色。",
+          ...roleLines,
         ];
   const promptLines =
-    options.isConversationMode === true
+    isConversationMode
       ? [
           ...identityLines,
           `任务 ID: ${task.id}`,
@@ -1260,7 +1274,7 @@ export function buildWorkerSystemPrompt(
           "- 完成后给出简明结论；需要工具才能完成时再调用工具。",
         ]
       : [
-          "你是三级执行 Agent（Worker）。",
+          ...identityLines,
           `任务 ID: ${task.id}`,
           `任务类型: ${task.taskType}`,
           `可用工具: ${task.toolNames.join(", ")}`,
