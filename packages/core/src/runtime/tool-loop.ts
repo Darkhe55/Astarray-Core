@@ -10,6 +10,7 @@ import { TASK_COMPLETION_MARKER } from "../core/completion-protocol.js";
 // DIAG-01（第 85 轮）：复用**既有**的"执行前拒绝"判定，拒绝不得记成故障
 import { isExecutionRefusalErrorCode } from "../tools/policy-wrapper.js";
 import { canonicalizeToolArguments } from "../core/permission-policy.js";
+import { extractToolCallAnnotations } from "./tool-call-annotations.js";
 // DIAG-01（第 86 轮）：Provider 失败要带**稳定错误码**上报（而不是自由文本）
 import { DomainError } from "../core/errors.js";
 import type {
@@ -528,17 +529,23 @@ export async function runToolLoop(
         const descriptorEstimate = agentRunInput.availableToolDescriptors.find(
           (descriptor) => descriptor.name === event.toolName,
         )?.estimatedDurationMilliseconds;
+        /** 保留字段兜底解析：adapter 未剥离/未透传时在运行时入口统一剥离（不污染工具参数）。 */
+        const annotations = extractToolCallAnnotations(event.argumentsJson);
+        const estimatedDurationMilliseconds =
+          event.estimatedDurationMilliseconds ??
+          annotations.estimatedDurationMilliseconds ??
+          descriptorEstimate;
+        const dependsOn = event.dependsOn ?? annotations.dependsOn;
+        const inputFrom = event.inputFrom ?? annotations.inputFrom;
         pendingToolCalls.push({
           callId: event.callId,
           toolName: event.toolName,
-          argumentsJson: event.argumentsJson,
-          ...(event.estimatedDurationMilliseconds === undefined
-            ? descriptorEstimate === undefined
-              ? {}
-              : { estimatedDurationMilliseconds: descriptorEstimate }
-            : { estimatedDurationMilliseconds: event.estimatedDurationMilliseconds }),
-          ...(event.dependsOn === undefined ? {} : { dependsOn: event.dependsOn }),
-          ...(event.inputFrom === undefined ? {} : { inputFrom: event.inputFrom }),
+          argumentsJson: annotations.argumentsJson,
+          ...(estimatedDurationMilliseconds === undefined
+            ? {}
+            : { estimatedDurationMilliseconds }),
+          ...(dependsOn === undefined ? {} : { dependsOn }),
+          ...(inputFrom === undefined ? {} : { inputFrom }),
         });
         push(event);
         continue;

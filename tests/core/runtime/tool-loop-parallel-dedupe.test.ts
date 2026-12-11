@@ -339,4 +339,44 @@ describe("工具结果剔除与并行（2026-12-11）", () => {
     );
     expect(executed).toEqual(["readJson"]);
   });
+
+  it("运行时兜底解析保留字段：参数中的 inputFrom 被剥离并生效", async () => {
+    const runtime = new RecordingRuntime([
+      [
+        toolCallEvent("call-up", "readJson", "{}"),
+        toolCallEvent(
+          "call-down",
+          "writeFile",
+          '{"path":"a.md","inputFrom":{"callId":"call-up","parameter":"content","path":"value"}}',
+        ),
+        { kind: "runFinished", agentId: "worker", reason: "tool-calls", detail: "继续" },
+      ],
+      [{ kind: "runFinished", agentId: "worker", reason: "success", detail: "完成" }],
+    ]);
+    const received: Array<{ toolName: string; argumentsJson: string }> = [];
+    const toolPort = {
+      execute: async (toolName: string, argumentsJson: string, callId: string) => {
+        received.push({ toolName, argumentsJson });
+        return {
+          kind: "success",
+          callId,
+          outputText: toolName === "readJson" ? '{"value":"hello"}' : "ok",
+          isSideEffectFree: true,
+        } as ToolCallResult;
+      },
+    };
+    await collect(
+      await runToolLoop(buildInput(), {
+        runtime,
+        toolPort,
+        maxLoopIterations: 4,
+        cancellationSignal: new AbortController().signal,
+      }),
+    );
+    const downstream = received.find((entry) => entry.toolName === "writeFile");
+    expect(downstream).toBeDefined();
+    const parsed = JSON.parse(downstream!.argumentsJson) as Record<string, unknown>;
+    expect(parsed["inputFrom"]).toBeUndefined();
+    expect(parsed).toEqual({ path: "a.md", content: "hello" });
+  });
 });
