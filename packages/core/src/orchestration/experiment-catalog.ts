@@ -25,6 +25,16 @@ export interface ExperimentCatalogEntry {
 
 export const EXPERIMENT_CATALOG: ReadonlyArray<ExperimentCatalogEntry> = [
   {
+    experimentIdentifier: "EXPAND-01",
+    displayName: "需求膨胀器",
+    description:
+      "主 Agent 先全角度分析需求，角度不足由下级取证，综合后扩展成完整方案再移交执行。",
+    defaultEnabled: false,
+    contractStatus: "partial",
+    runtimeConsumerWired: true,
+    blockedReason: null,
+  },
+  {
     experimentIdentifier: "FOLD-01",
     displayName: "等价折叠与可复用工具",
     description: "工作流折叠候选、包登记与生命周期。",

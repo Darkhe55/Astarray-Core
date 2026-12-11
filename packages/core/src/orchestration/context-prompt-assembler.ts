@@ -38,6 +38,18 @@ import { estimateGlobalDecisionTokenCount } from "./global-decision-store.js";
 import { applyAssemblySectionOrder } from "./context-assembly-section-order.js";
 import type { AssemblySectionIdentifier } from "./context-assembly-sections.js";
 
+/**
+ * 实验性「需求膨胀器」（EXPAND-01）：开启时在上下文装配时插入的要求字段。
+ *
+ * 要求主 Agent 先全角度分析需求；角度不足由下级通过读取/搜索/实验检验获取信息；
+ * 综合后把用户输入扩展成完整方案，再移交下级执行。关闭时不注入（装配时临时计算，不落历史）。
+ */
+export const REQUIREMENT_EXPANDER_INSTRUCTION = [
+  "每次收到用户输入后，先做全角度需求分析：可执行范围、安全性、稳定性、效率、兼容性、成本、回滚与验收标准。",
+  "角度不足时，通过读取工具、搜索工具或实验检验等方式（由下级 Agent 执行）获取信息；不得凭猜测补全关键事实。",
+  "综合信息后，把用户输入扩展成完整、可执行的方案（含范围、步骤、风险与验收标准），再移交下级执行。",
+].join("\n");
+
 /** 系统规则文本（独立于可选全局记录，任何预算下都进入提示词）。 */
 export const APPLICATION_CONTEXT_SYSTEM_RULES = [
   "只执行分配的任务，不得扩大范围或静默放弃。",
@@ -77,6 +89,8 @@ export interface ContextPromptActiveFrontier {
 
 export interface AssembleContextPromptInput {
   systemRulesText: string;
+  /** 实验「需求膨胀器」（EXPAND-01）开启时传入的要求字段；缺省不注入。 */
+  requirementExpansionInstruction?: string;
   necessaryConditions: NecessaryContextCondition[];
   globalDecisionRecords: ContextPromptGlobalDecision[];
   activeFrontier: ContextPromptActiveFrontier | null;
@@ -111,6 +125,8 @@ export interface AssembleContextPromptInput {
 
 export interface AssembledContextPrompt {
   promptText: string;
+  /** 是否注入了需求膨胀器要求字段（实验开关的装配侧投影；假 provider 可缺省）。 */
+  injectedRequirementExpansion?: boolean;
   /**
    * R14（2026-10-29）：**注入侧扫描标注**（只标注、不阻断）。
    * 由 `buildReadSideContentScanLabel` 在装配完成时计算；旧调用方忽略即可。
@@ -168,7 +184,15 @@ export function assembleContextPrompt(
   const unsatisfiedNecessaryConditionIdentifiers = input.necessaryConditions
     .filter((condition) => !condition.isSatisfied)
     .map((condition) => condition.conditionIdentifier);
-  const lines: string[] = ["[系统规则]", input.systemRulesText.trim(), "", "[任务必要条件]"];
+  const requirementExpansionInstruction = (input.requirementExpansionInstruction ?? "").trim();
+  const injectedRequirementExpansion = requirementExpansionInstruction !== "";
+  const lines: string[] = ["[系统规则]", input.systemRulesText.trim(), ""];
+  if (injectedRequirementExpansion) {
+    lines.push("[需求膨胀器（实验）]");
+    lines.push(requirementExpansionInstruction);
+    lines.push("");
+  }
+  lines.push("[任务必要条件]");
   if (input.necessaryConditions.length === 0) {
     lines.push("- （无额外必要条件）");
   }
@@ -326,6 +350,7 @@ export function assembleContextPrompt(
   }
   return {
     promptText,
+    injectedRequirementExpansion,
     estimatedPromptTokenCount,
     /**
      * SEC-02 通道 12 / R14（2026-10-29）：**注入侧扫描标注**。
@@ -361,6 +386,8 @@ export interface ContextPromptProviderOptions {
   graphStore: LocalContextGraphStore;
   maximumGlobalContextTokenCount: number;
   mandatoryConditions?: NecessaryContextCondition[];
+  /** 实验「需求膨胀器」（EXPAND-01）：返回要求字段文本；null/缺省不注入。 */
+  requirementExpansionInstructionProvider?: () => Promise<string | null> | string | null;
   /**
    * WIRING-04-04（返修卡方案 C）：按 mission↔序列**精确映射**解析当前任务包。
    *
@@ -721,6 +748,12 @@ export function createContextPromptProvider(
       ...(resolvedPack === null ? {} : { contextPacks: [resolvedPack] }),
       ...(recalledContextBlocks.length === 0 ? {} : { recalledContextBlocks }),
       systemRulesText: APPLICATION_CONTEXT_SYSTEM_RULES,
+      ...(options.requirementExpansionInstructionProvider === undefined
+        ? {}
+        : {
+            requirementExpansionInstruction:
+              (await options.requirementExpansionInstructionProvider()) ?? undefined,
+          }),
       necessaryConditions: options.mandatoryConditions ?? [],
       globalDecisionRecords: selection.selected.map((record) => ({
         globalDecisionIdentifier: record.globalDecisionIdentifier,

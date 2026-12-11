@@ -18,7 +18,9 @@ import { HistorySegmentLabelStore } from "../orchestration/history-segment-label
 import { InMemoryRecallIntentStore } from "../orchestration/in-memory-recall-intent-store.js";
 import { buildRecalledBlocksForNodes } from "../orchestration/context-recall-intent-blocks.js";
 import { planNextRecallIntent } from "../orchestration/context-recall-runtime-coordinator.js";
-import { mergeRecalledContextBlocks } from "../orchestration/context-prompt-assembler.js";
+import { mergeRecalledContextBlocks,
+  REQUIREMENT_EXPANDER_INSTRUCTION,
+} from "../orchestration/context-prompt-assembler.js";
 import { createDeterministicHistorySegmentLabeler } from "../orchestration/history-segment-labeler.js";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
@@ -3300,6 +3302,12 @@ export async function createApplicationRuntime(
       globalDecisionStore,
       graphStore: contextGraphStore,
       maximumGlobalContextTokenCount: options.globalContextBudgetTokens ?? 4096,
+      requirementExpansionInstructionProvider: async () => {
+        const settings = await experimentSettingsStore.read();
+        return settings.enabledExperimentIdentifiers.includes("EXPAND-01")
+          ? REQUIREMENT_EXPANDER_INSTRUCTION
+          : null;
+      },
       mandatoryConditions: options.mandatoryContextConditions,
       /**
        * WIRING-04-05：只注入**显式请求并登记**的回访块；
