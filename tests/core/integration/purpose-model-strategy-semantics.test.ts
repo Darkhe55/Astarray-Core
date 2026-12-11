@@ -24,6 +24,7 @@ import {
 } from "../../../packages/core/src/public-sdk.js";
 import { PurposeModelPolicyStore } from "../../../packages/core/src/orchestration/purpose-model-policy.js";
 import { AgentCreationRegistry } from "../../../packages/core/src/orchestration/agent-parent-binding-store.js";
+import { ManualModelSelectionStore } from "../../../packages/core/src/orchestration/manual-model-selection-store.js";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -228,6 +229,153 @@ describe("策略语义区分（第 19 轮）", () => {
       /** 两次失败 ⇒ 1 次切换审计（b→c），c 也失败后不再回退。 */
       const auditLines = await readAudit(stateDirectory);
       expect(auditLines.length).toBe(1);
+    } finally {
+      await application.shutdown();
+    }
+  }, 30_000);
+
+  it("manual-each-run：未手选 ⇒ fail-closed，不尝试任何模型", async () => {
+    const stateDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "astarray-strategy-manual-none-"));
+    directories.push(stateDirectory);
+    const { application, resolvedBaseUrls } = await createFacade(stateDirectory, []);
+    try {
+      await seedImplementationPolicy(stateDirectory, "manual-each-run", ["model-b", "model-c"]);
+      application.createSession({ sessionId: "session-manual-none", mode: "assist" });
+      await expect(
+        application.submitTask({
+          sessionId: "session-manual-none",
+          taskIdentifier: "task-manual-none",
+          prompt: "未手选",
+          targetAgentInstanceIdentifier: "agent-l3",
+        }),
+      ).rejects.toThrow();
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      /** 运行时不得替用户猜：允许列表内的模型与默认 provider 都不应被尝试。 */
+      expect(resolvedBaseUrls).not.toContain("http://127.0.0.1:9202/v1");
+      expect(resolvedBaseUrls).not.toContain("http://127.0.0.1:9203/v1");
+      expect(resolvedBaseUrls).not.toContain("http://127.0.0.1:9201/v1");
+      expect(await readAudit(stateDirectory)).toEqual([]);
+    } finally {
+      await application.shutdown();
+    }
+  }, 30_000);
+
+  it("manual-each-run：手选后只用所选模型，一次性消费，不写切换审计", async () => {
+    const stateDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "astarray-strategy-manual-pick-"));
+    directories.push(stateDirectory);
+    const { application, resolvedBaseUrls } = await createFacade(stateDirectory, []);
+    const manualStore = new ManualModelSelectionStore({ baseDirectory: stateDirectory });
+    try {
+      await seedImplementationPolicy(stateDirectory, "manual-each-run", ["model-b", "model-c"]);
+      await manualStore.record({
+        projectIdentifier: null,
+        agentInstanceId: "agent-l3",
+        modelProfileId: "model-c",
+      });
+      application.createSession({ sessionId: "session-manual-pick", mode: "assist" });
+      await application.submitTask({
+        sessionId: "session-manual-pick",
+        taskIdentifier: "task-manual-pick",
+        prompt: "手选 model-c",
+        targetAgentInstanceIdentifier: "agent-l3",
+      });
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline && !resolvedBaseUrls.includes("http://127.0.0.1:9203/v1")) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      /** 只用所选模型：不试列表里更靠前的 model-b，也不回落默认 provider。 */
+      expect(resolvedBaseUrls).toContain("http://127.0.0.1:9203/v1");
+      expect(resolvedBaseUrls).not.toContain("http://127.0.0.1:9202/v1");
+      expect(resolvedBaseUrls).not.toContain("http://127.0.0.1:9201/v1");
+      expect(await readAudit(stateDirectory)).toEqual([]);
+      /** 一次性：记录已被取走，下一次运行必须重新选。 */
+      expect(
+        await manualStore.peek({ projectIdentifier: null, agentInstanceId: "agent-l3" }),
+      ).toBeNull();
+      await expect(
+        application.submitTask({
+          sessionId: "session-manual-pick",
+          taskIdentifier: "task-manual-again",
+          prompt: "第二次运行未手选",
+          targetAgentInstanceIdentifier: "agent-l3",
+        }),
+      ).rejects.toThrow();
+    } finally {
+      await application.shutdown();
+    }
+  }, 30_000);
+
+  it("manual-each-run：手选模型不在允许列表 ⇒ fail-closed", async () => {
+    const stateDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "astarray-strategy-manual-outside-"));
+    directories.push(stateDirectory);
+    const { application, resolvedBaseUrls } = await createFacade(stateDirectory, []);
+    const manualStore = new ManualModelSelectionStore({ baseDirectory: stateDirectory });
+    try {
+      await seedImplementationPolicy(stateDirectory, "manual-each-run", ["model-b"]);
+      await manualStore.record({
+        projectIdentifier: null,
+        agentInstanceId: "agent-l3",
+        modelProfileId: "model-c",
+      });
+      application.createSession({ sessionId: "session-manual-outside", mode: "assist" });
+      await expect(
+        application.submitTask({
+          sessionId: "session-manual-outside",
+          taskIdentifier: "task-manual-outside",
+          prompt: "越界手选",
+          targetAgentInstanceIdentifier: "agent-l3",
+        }),
+      ).rejects.toThrow();
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        await new Promise((setTimeoutResolve) => setTimeout(setTimeoutResolve, 25));
+      }
+      expect(resolvedBaseUrls).not.toContain("http://127.0.0.1:9202/v1");
+      expect(resolvedBaseUrls).not.toContain("http://127.0.0.1:9203/v1");
+      expect(resolvedBaseUrls).not.toContain("http://127.0.0.1:9201/v1");
+      /** 记录仍被取走（一次性）：不会留给下一次运行悄悄生效。 */
+      expect(
+        await manualStore.peek({ projectIdentifier: null, agentInstanceId: "agent-l3" }),
+      ).toBeNull();
+    } finally {
+      await application.shutdown();
+    }
+  }, 30_000);
+
+  it("manual-each-run：所选模型不可用 ⇒ 失败，不换用其它模型", async () => {
+    const stateDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "astarray-strategy-manual-down-"));
+    directories.push(stateDirectory);
+    const { application, resolvedBaseUrls } = await createFacade(stateDirectory, [
+      "http://127.0.0.1:9203/v1",
+    ]);
+    const manualStore = new ManualModelSelectionStore({ baseDirectory: stateDirectory });
+    try {
+      await seedImplementationPolicy(stateDirectory, "manual-each-run", ["model-b", "model-c"]);
+      await manualStore.record({
+        projectIdentifier: null,
+        agentInstanceId: "agent-l3",
+        modelProfileId: "model-c",
+      });
+      application.createSession({ sessionId: "session-manual-down", mode: "assist" });
+      await expect(
+        application.submitTask({
+          sessionId: "session-manual-down",
+          taskIdentifier: "task-manual-down",
+          prompt: "所选模型不可用",
+          targetAgentInstanceIdentifier: "agent-l3",
+        }),
+      ).rejects.toThrow();
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(resolvedBaseUrls).toContain("http://127.0.0.1:9203/v1");
+      expect(resolvedBaseUrls).not.toContain("http://127.0.0.1:9202/v1");
+      expect(resolvedBaseUrls).not.toContain("http://127.0.0.1:9201/v1");
+      expect(await readAudit(stateDirectory)).toEqual([]);
     } finally {
       await application.shutdown();
     }

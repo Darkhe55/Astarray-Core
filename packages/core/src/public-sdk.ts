@@ -81,6 +81,7 @@ import {
   ModelSwitchAuditStore,
   assertSwitchBudget,
 } from "./orchestration/model-switch-audit.js";
+import { ManualModelSelectionStore } from "./orchestration/manual-model-selection-store.js";
 import { ModelRuntimePool } from "./runtime/model-runtime-pool.js";
 import type {
   ModelBindingDocument,
@@ -2172,6 +2173,20 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           },
         });
         missionRuntimePreparer = async (input) => {
+          /**
+           * ADR-0026 §5（2026-12-12）：一次性手选通道——**先取走**本次手选记录，
+           * 之后无论走显式绑定还是用途分支都不会残留到下一次运行（每次运行都要重新选）。
+           * 记录文件损坏 ⇒ 抛错（fail-closed，不静默当"未选择"）。
+           */
+          const pendingManualSelection =
+            input.agentInstanceId === null || options.stateDirectory === undefined
+              ? null
+              : await new ManualModelSelectionStore({
+                  baseDirectory: options.stateDirectory,
+                }).consume({
+                  projectIdentifier: input.projectIdentifier,
+                  agentInstanceId: input.agentInstanceId,
+                });
           const resolvedBinding = await modelBindingStore.resolve({
             projectIdentifier: input.projectIdentifier,
             sessionIdentifier: input.sessionIdentifier ?? input.missionId,
@@ -2231,10 +2246,63 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               throw new DomainError("model-selection-blocked", "用途允许列表为空（fail-closed）");
             }
             if (purposeStrategy === "manual-each-run") {
-              throw new DomainError(
-                "model-selection-blocked",
-                "用途策略为 manual-each-run：必须由用户逐次手选模型（运行时不得自动选择）。",
+              /**
+               * 每次手选：只用**用户本次选中的那个模型**；
+               * 未选 / 越出当前允许列表 / 不可用 ⇒ 一律 fail-closed，
+               * 不切换、不写切换审计、不回落默认 provider。
+               */
+              if (pendingManualSelection === null) {
+                throw new DomainError(
+                  "model-selection-blocked",
+                  "用途策略为每次手选：本次运行尚未选择模型（运行时不得自动选择）。",
+                );
+              }
+              if (!candidateModelProfileIds.includes(pendingManualSelection.modelProfileId)) {
+                throw new DomainError(
+                  "model-selection-blocked",
+                  "本次手选的模型不在当前允许列表内（策略或模型目录已变化），请重新选择。",
+                );
+              }
+              const manualCandidate = configuredModels.find(
+                (candidate) =>
+                  candidate.modelIdentifier === pendingManualSelection.modelProfileId,
               );
+              if (manualCandidate === undefined) {
+                throw new DomainError(
+                  "model-selection-blocked",
+                  "本次手选的模型未在已登记的模型配置中；请重新选择。",
+                );
+              }
+              try {
+                return await modelRuntimePool.acquire({
+                  configuration: {
+                    configurationKey: [
+                      manualCandidate.configurationId ?? "",
+                      manualCandidate.providerId,
+                      manualCandidate.modelIdentifier,
+                      manualCandidate.baseUrl,
+                      manualCandidate.protectedCredentialReferenceId,
+                    ].join("|"),
+                    providerId: manualCandidate.providerId,
+                    modelIdentifier: manualCandidate.modelIdentifier,
+                    ...(manualCandidate.configurationId === undefined
+                      ? {}
+                      : { configurationId: manualCandidate.configurationId }),
+                    baseUrl: manualCandidate.baseUrl,
+                    protectedCredentialReferenceId:
+                      manualCandidate.protectedCredentialReferenceId,
+                    requestTimeoutMilliseconds:
+                      manualCandidate.requestTimeoutMilliseconds,
+                  },
+                  agentInstanceId: input.agentInstanceId,
+                  missionId: input.missionId,
+                });
+              } catch {
+                throw new DomainError(
+                  "model-selection-blocked",
+                  "本次手选的模型不可用（获取或健康检查失败）；每次手选不会自动换用其它模型。",
+                );
+              }
             }
             const purposeStateDirectory = options.stateDirectory;
             const switchAuditStore = new ModelSwitchAuditStore({
