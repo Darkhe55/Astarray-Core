@@ -368,6 +368,12 @@ export async function runToolLoop(
   let iterationCount = 0;
   const assistantTextBuffer: string[] = [];
   const conversationMessages: ProviderConversationMessage[] = [];
+  /**
+   * 工具结果剔除（2026-12-11）：同一工具 + 同一参数的重复调用，
+   * 上下文只保留最后一次成功输出；若输出完全相同也只保留一条。
+   * 键 = toolName + 规范化参数（不含 callId）。
+   */
+  const toolResultMessageKeyIndex = new Map<string, number>();
   let outcome: ToolLoopOutcome = {
     reason: "error",
     detail: "循环未产生结果",
@@ -786,6 +792,19 @@ export async function runToolLoop(
         outputSummary: truncate(toolResult.kind === "success" ? toolResult.outputText : toolResult.errorMessage),
         errorCode: toolResult.kind === "error" ? toolResult.errorCode : undefined,
       });
+      // 工具结果剔除：同工具同参数只保留最后一次输出（相同输出也只留一条）。
+      const toolResultKey =
+        toolCall.toolName + "|" + canonicalizeToolArguments(toolCall.argumentsJson);
+      const previousToolResultIndex = toolResultMessageKeyIndex.get(toolResultKey);
+      if (previousToolResultIndex !== undefined) {
+        conversationMessages.splice(previousToolResultIndex, 1);
+        for (const [key, index] of toolResultMessageKeyIndex) {
+          if (index > previousToolResultIndex) {
+            toolResultMessageKeyIndex.set(key, index - 1);
+          }
+        }
+      }
+      toolResultMessageKeyIndex.set(toolResultKey, conversationMessages.length);
       // 将工具结果作为下一轮输入的一部分（默认按 OpenAI 规范 role="tool"）。
       conversationMessages.push(
         (options.buildToolResultMessage?.(

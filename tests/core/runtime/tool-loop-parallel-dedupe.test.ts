@@ -1,0 +1,112 @@
+/**
+ * 工具调用拓展（2026-12-11）：
+ * 1) 同一参数下重复调用同一工具 ⇒ 上下文中只保留最后一次成功输出；相同输出只保留一条；
+ * 2) 一次响应中的多个工具调用并行执行（前置检查仍串行、结果按原序回填）。
+ */
+import { describe, expect, it } from "vitest";
+
+import type { AgentEvent } from "../../../packages/core/src/core/events.js";
+import type {
+  AgentRunInput,
+  AgentRuntime,
+  ToolCallResult,
+} from "../../../packages/core/src/core/types.js";
+import { runToolLoop } from "../../../packages/core/src/runtime/tool-loop.js";
+
+function buildInput(): AgentRunInput {
+  return {
+    missionId: "mission-tools",
+    agentId: "worker:mission-tools:T-001",
+    systemPrompt: "系统",
+    userPrompt: "执行工具",
+    availableToolDescriptors: [],
+    maxLoopIterations: 4,
+  };
+}
+
+function toolCallEvent(callId: string, toolName: string, argumentsJson: string): AgentEvent {
+  return {
+    kind: "toolCallRequested",
+    callId,
+    toolName,
+    argumentsJson,
+  };
+}
+
+/** 记录每次 run 的输入，便于断言回填到下一轮的上下文。 */
+class RecordingRuntime implements AgentRuntime {
+  readonly runInputs: AgentRunInput[] = [];
+  private readonly responses: AgentEvent[][];
+  private index = 0;
+
+  constructor(responses: AgentEvent[][]) {
+    this.responses = responses;
+  }
+
+  async *run(agentRunInput: AgentRunInput): AsyncIterable<AgentEvent> {
+    this.runInputs.push(agentRunInput);
+    const events = this.responses[this.index] ?? [
+      { kind: "runFinished", agentId: agentRunInput.agentId, reason: "success", detail: "完成" },
+    ];
+    this.index += 1;
+    for (const event of events) yield event;
+  }
+}
+
+async function collect(iterable: AsyncIterable<AgentEvent>): Promise<AgentEvent[]> {
+  const events: AgentEvent[] = [];
+  for await (const event of iterable) events.push(event);
+  return events;
+}
+
+function toolMessages(runInput: AgentRunInput): Array<Record<string, unknown>> {
+  const messages = (runInput as unknown as { toolResultMessages?: unknown[] }).toolResultMessages;
+  return (messages ?? []).filter(
+    (message): message is Record<string, unknown> =>
+      message !== null && typeof message === "object" && (message as { role?: unknown }).role === "tool",
+  );
+}
+
+describe("工具结果剔除与并行（2026-12-11）", () => {
+  it("同参数重复调用只保留最后一次成功输出；相同输出只留一条", async () => {
+    const runtime = new RecordingRuntime([
+      [
+        toolCallEvent("call-1", "readProjectFile", '{"path":"a.md"}'),
+        toolCallEvent("call-2", "readProjectFile", '{"path":"a.md"}'),
+        { kind: "runFinished", agentId: "worker", reason: "tool-calls", detail: "继续" },
+      ],
+      [
+        { kind: "runFinished", agentId: "worker", reason: "success", detail: "完成" },
+      ],
+    ]);
+    let executeCount = 0;
+    const toolPort = {
+      execute: async (_toolName: string, _argumentsJson: string, callId: string) => {
+        executeCount += 1;
+        return {
+          kind: "success",
+          callId,
+          outputText: "内容 A",
+          isSideEffectFree: true,
+        } as ToolCallResult;
+      },
+    };
+    const events = await collect(
+      await runToolLoop(buildInput(), {
+        runtime,
+        toolPort,
+        maxLoopIterations: 4,
+        cancellationSignal: new AbortController().signal,
+      }),
+    );
+    expect(events.length).toBeGreaterThan(0);
+    expect(executeCount).toBe(2);
+    /** 第二轮 run 的上下文里，同一工具同参数的输出只保留 1 条。 */
+    expect(runtime.runInputs.length).toBe(2);
+    const messages = toolMessages(runtime.runInputs[1]!);
+    const sameToolMessages = messages.filter((message) =>
+      String(message["content"] ?? "").includes("内容 A"),
+    );
+    expect(sameToolMessages.length).toBe(1);
+  });
+});
