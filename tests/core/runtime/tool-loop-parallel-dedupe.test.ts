@@ -30,6 +30,7 @@ function toolCallEvent(
   argumentsJson: string,
   estimatedDurationMilliseconds?: number,
   dependsOn?: string[],
+  inputFrom?: { callId: string; parameter: string; path?: string },
 ): AgentEvent {
   return {
     kind: "toolCallRequested",
@@ -40,6 +41,7 @@ function toolCallEvent(
       ? {}
       : { estimatedDurationMilliseconds }),
     ...(dependsOn === undefined ? {} : { dependsOn }),
+    ...(inputFrom === undefined ? {} : { inputFrom }),
   };
 }
 
@@ -266,5 +268,75 @@ describe("工具结果剔除与并行（2026-12-11）", () => {
     );
     expect(executed).toEqual(["readFile"]);
     expect(runtime.runInputs.length).toBe(2);
+  });
+
+  it("输入自动导入：上游成功输出按路径注入下游参数", async () => {
+    const runtime = new RecordingRuntime([
+      [
+        toolCallEvent("call-up", "readJson", "{}"),
+        toolCallEvent("call-down", "writeFile", '{"path":"a.md"}', undefined, undefined, {
+          callId: "call-up",
+          parameter: "content",
+          path: "value",
+        }),
+        { kind: "runFinished", agentId: "worker", reason: "tool-calls", detail: "继续" },
+      ],
+      [{ kind: "runFinished", agentId: "worker", reason: "success", detail: "完成" }],
+    ]);
+    const receivedArguments: Array<{ toolName: string; argumentsJson: string }> = [];
+    const toolPort = {
+      execute: async (toolName: string, argumentsJson: string, callId: string) => {
+        receivedArguments.push({ toolName, argumentsJson });
+        return {
+          kind: "success",
+          callId,
+          outputText: toolName === "readJson" ? '{"value":"hello"}' : "ok",
+          isSideEffectFree: true,
+        } as ToolCallResult;
+      },
+    };
+    await collect(
+      await runToolLoop(buildInput(), {
+        runtime,
+        toolPort,
+        maxLoopIterations: 4,
+        cancellationSignal: new AbortController().signal,
+      }),
+    );
+    const downstream = receivedArguments.find((entry) => entry.toolName === "writeFile");
+    expect(downstream).toBeDefined();
+    expect(JSON.parse(downstream!.argumentsJson)).toEqual({ path: "a.md", content: "hello" });
+  });
+
+  it("输入自动导入：上游失败时下游不执行（fail-closed）", async () => {
+    const runtime = new RecordingRuntime([
+      [
+        toolCallEvent("call-up", "readJson", "{}"),
+        toolCallEvent("call-down", "writeFile", '{"path":"a.md"}', undefined, undefined, {
+          callId: "call-up",
+          parameter: "content",
+        }),
+        { kind: "runFinished", agentId: "worker", reason: "tool-calls", detail: "继续" },
+      ],
+      [{ kind: "runFinished", agentId: "worker", reason: "success", detail: "完成" }],
+    ]);
+    const executed: string[] = [];
+    const toolPort = {
+      execute: async (toolName: string, _argumentsJson: string, callId: string) => {
+        executed.push(toolName);
+        return toolName === "readJson"
+          ? ({ kind: "error", callId, errorCode: "read-failed", errorMessage: "失败", isIdempotencyConfirmed: true } as ToolCallResult)
+          : ({ kind: "success", callId, outputText: "ok", isSideEffectFree: true } as ToolCallResult);
+      },
+    };
+    await collect(
+      await runToolLoop(buildInput(), {
+        runtime,
+        toolPort,
+        maxLoopIterations: 4,
+        cancellationSignal: new AbortController().signal,
+      }),
+    );
+    expect(executed).toEqual(["readJson"]);
   });
 });

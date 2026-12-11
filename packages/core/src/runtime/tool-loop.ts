@@ -418,6 +418,8 @@ export async function runToolLoop(
     estimatedDurationMilliseconds?: number;
     /** 可选：依赖的同轮其他调用（callId）。 */
     dependsOn?: string[];
+    /** 可选：输入自动导入配置。 */
+    inputFrom?: { callId: string; parameter: string; path?: string };
       callId: string;
       toolName: string;
       argumentsJson: string;
@@ -536,6 +538,7 @@ export async function runToolLoop(
               : { estimatedDurationMilliseconds: descriptorEstimate }
             : { estimatedDurationMilliseconds: event.estimatedDurationMilliseconds }),
           ...(event.dependsOn === undefined ? {} : { dependsOn: event.dependsOn }),
+          ...(event.inputFrom === undefined ? {} : { inputFrom: event.inputFrom }),
         });
         push(event);
         continue;
@@ -584,8 +587,9 @@ export async function runToolLoop(
     let accumulatedEstimatedDurationMilliseconds = 0;
     const preparedToolCalls: Array<{
       toolCall: (typeof pendingToolCalls)[number];
-      start: () => Promise<ToolCallResult>;
+      start: (argumentsJsonOverride?: string) => Promise<ToolCallResult>;
       dependsOn?: string[];
+      inputFrom?: { callId: string; parameter: string; path?: string };
       guardCallerKey: string;
       guardCalleeKey: string;
       startedAtMilliseconds: number;
@@ -682,7 +686,7 @@ export async function runToolLoop(
       break;
     }
     accumulatedEstimatedDurationMilliseconds += currentEstimateMilliseconds;
-    const start = (): Promise<ToolCallResult> =>
+    const start = (argumentsJsonOverride?: string): Promise<ToolCallResult> =>
       isGated
         ? Promise.resolve({
             kind: "error",
@@ -706,7 +710,7 @@ export async function runToolLoop(
             } as ToolCallResult)
           : options.toolPort.execute(
               toolCall.toolName,
-              toolCall.argumentsJson,
+              argumentsJsonOverride ?? toolCall.argumentsJson,
               toolCall.callId,
               options.cancellationSignal,
             );
@@ -714,12 +718,16 @@ export async function runToolLoop(
       toolCall,
       start,
       ...(toolCall.dependsOn === undefined ? {} : { dependsOn: toolCall.dependsOn }),
+      ...(toolCall.inputFrom === undefined ? {} : { inputFrom: toolCall.inputFrom }),
       guardCallerKey,
       guardCalleeKey,
       startedAtMilliseconds: executionStartedAtMilliseconds,
     });
     /** 无依赖 ⇒ 立即并行启动；有依赖 ⇒ 阶段 2 等依赖完成后再启动。 */
-    if (toolCall.dependsOn === undefined || toolCall.dependsOn.length === 0) {
+    if (
+      (toolCall.dependsOn === undefined || toolCall.dependsOn.length === 0) &&
+      toolCall.inputFrom === undefined
+    ) {
       startedToolResults.set(toolCall.callId, start());
     }
     }
@@ -728,6 +736,105 @@ export async function runToolLoop(
       const guardCallerKey = preparedToolCall.guardCallerKey;
       const guardCalleeKey = preparedToolCall.guardCalleeKey;
       const toolExecutionStartedAtMilliseconds = preparedToolCall.startedAtMilliseconds;
+      let injectedArgumentsJson: string | undefined;
+      let injectionFailure: ToolCallResult | null = null;
+      if (preparedToolCall.inputFrom !== undefined) {
+        const upstreamPromise = startedToolResults.get(preparedToolCall.inputFrom.callId);
+        if (upstreamPromise === undefined) {
+          injectionFailure = {
+            kind: "error",
+            callId: toolCall.callId,
+            errorCode: "tool-input-injection-failed",
+            errorMessage:
+              "输入自动导入失败：上游调用不在本轮可解析范围（" + preparedToolCall.inputFrom.callId + "）",
+            isIdempotencyConfirmed: true,
+          } as ToolCallResult;
+        } else {
+          const upstreamResult = await upstreamPromise;
+          if (upstreamResult.kind === "error") {
+            injectionFailure = {
+              kind: "error",
+              callId: toolCall.callId,
+              errorCode: "tool-input-injection-failed",
+              errorMessage:
+                "输入自动导入失败：上游调用失败（" + preparedToolCall.inputFrom.callId + "）：" +
+                upstreamResult.errorMessage,
+              isIdempotencyConfirmed: true,
+            } as ToolCallResult;
+          } else {
+            let injectedValue: unknown;
+            const rawOutput = upstreamResult.outputText;
+            if (preparedToolCall.inputFrom.path === undefined) {
+              try {
+                injectedValue = JSON.parse(rawOutput);
+              } catch {
+                injectedValue = rawOutput;
+              }
+            } else {
+              let parsedOutput: unknown;
+              try {
+                parsedOutput = JSON.parse(rawOutput);
+              } catch {
+                injectionFailure = {
+                  kind: "error",
+                  callId: toolCall.callId,
+                  errorCode: "tool-input-injection-failed",
+                  errorMessage: "输入自动导入失败：上游输出不是合法 JSON，无法按路径取值",
+                  isIdempotencyConfirmed: true,
+                } as ToolCallResult;
+              }
+              if (injectionFailure === null) {
+                let cursor: unknown = parsedOutput;
+                for (const segment of preparedToolCall.inputFrom.path.split(".")) {
+                  if (cursor === null || typeof cursor !== "object" ||
+                      !(segment in (cursor as Record<string, unknown>))) {
+                    cursor = undefined;
+                    break;
+                  }
+                  cursor = (cursor as Record<string, unknown>)[segment];
+                }
+                if (cursor === undefined) {
+                  injectionFailure = {
+                    kind: "error",
+                    callId: toolCall.callId,
+                    errorCode: "tool-input-injection-failed",
+                    errorMessage:
+                      "输入自动导入失败：路径不存在（" + preparedToolCall.inputFrom.path + "）",
+                    isIdempotencyConfirmed: true,
+                  } as ToolCallResult;
+                } else {
+                  injectedValue = cursor;
+                }
+              }
+            }
+            if (injectionFailure === null) {
+              try {
+                const parsedArguments = JSON.parse(toolCall.argumentsJson) as unknown;
+                if (parsedArguments === null || typeof parsedArguments !== "object" ||
+                    Array.isArray(parsedArguments)) {
+                  throw new Error("参数不是 JSON 对象");
+                }
+                (parsedArguments as Record<string, unknown>)[preparedToolCall.inputFrom.parameter] =
+                  injectedValue;
+                injectedArgumentsJson = JSON.stringify(parsedArguments);
+              } catch {
+                injectionFailure = {
+                  kind: "error",
+                  callId: toolCall.callId,
+                  errorCode: "tool-input-injection-failed",
+                  errorMessage: "输入自动导入失败：注入后参数不是合法 JSON 对象",
+                  isIdempotencyConfirmed: true,
+                } as ToolCallResult;
+              }
+            }
+          }
+        }
+      }
+      if (injectionFailure !== null) {
+        // 下游不执行：写入稳定错误结果，回填上下文后继续下一轮。
+        const failedResult = injectionFailure;
+        preparedToolCall.start = () => Promise.resolve(failedResult);
+      }
       let toolResultPromise = startedToolResults.get(toolCall.callId);
       if (toolResultPromise === undefined) {
         let dependencyFailure: ToolCallResult | null = null;
@@ -757,7 +864,9 @@ export async function runToolLoop(
           }
         }
         toolResultPromise =
-          dependencyFailure !== null ? Promise.resolve(dependencyFailure) : preparedToolCall.start();
+          dependencyFailure !== null
+            ? Promise.resolve(dependencyFailure)
+            : preparedToolCall.start(injectedArgumentsJson);
         startedToolResults.set(toolCall.callId, toolResultPromise);
       }
       const toolResult = await toolResultPromise;

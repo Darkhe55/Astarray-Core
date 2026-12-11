@@ -28,6 +28,12 @@ export type AgentEvent =
       estimatedDurationMilliseconds?: number;
       /** 可选：本调用依赖的同轮其他调用（callId）；依赖失败则本调用不执行。 */
       dependsOn?: string[];
+      /** 可选：输入自动导入——把同轮 callId 的输出注入本调用参数。 */
+      inputFrom?: {
+        callId: string;
+        parameter: string;
+        path?: string;
+      };
     }
   | {
       kind: "toolCallFinished";
