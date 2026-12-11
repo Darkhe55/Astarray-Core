@@ -24,6 +24,8 @@ export type AgentEvent =
       callId: string;
       toolName: string;
       argumentsJson: string;
+      /** 可选：模型/适配器给出的该工具预计耗时（毫秒）。 */
+      estimatedDurationMilliseconds?: number;
     }
   | {
       kind: "toolCallFinished";

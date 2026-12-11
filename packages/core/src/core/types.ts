@@ -134,6 +134,8 @@ export interface ToolDescriptor {
    * 缺失时视为 `false`（保守：不得因此把非幂等工具判为可重试）。
    */
   isIdempotent: boolean;
+  /** 可选：工具实现方声明的典型耗时（毫秒）；用于工具组时间预算估算。 */
+  estimatedDurationMilliseconds?: number;
   /** 工具入参 schema（zod/JSON schema 形态），由 runtime 注入给执行层。 */
   inputSchema: unknown;
 }

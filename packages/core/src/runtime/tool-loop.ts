@@ -123,6 +123,12 @@ export interface ToolLoopOptions {
   /** G2：任务级预算键（守卫用；缺省 null ⇒ 不计任务预算）。 */
   progressGuardTaskExecutionId?: string | null;
   /**
+   * 工具组估算时长预算（2026-12-12）：同一轮内按工具估算累计；
+   * 超过预算的后续调用不启动，已有结果回填上下文后继续下一轮请求。
+   * 缺省 1 小时硬上限；<=0 表示不限制。
+   */
+  toolGroupEstimatedDurationBudgetMilliseconds?: number;
+  /**
    * G3b（2026-11-08 第 217 轮）：**成功工具的输出回调**（可选）。
    *
    * 供上层核对"证据包"类结果（`toolCallFinished.outputSummary` 是**截断**的，拿不到完整文本）。
@@ -381,6 +387,8 @@ export async function runToolLoop(
   };
 
   const eventStream: AgentEvent[] = [];
+  const toolGroupEstimatedDurationBudgetMilliseconds =
+    options.toolGroupEstimatedDurationBudgetMilliseconds ?? 3_600_000;
   const push = (event: AgentEvent): void => {
     eventStream.push(event);
   };
@@ -406,6 +414,8 @@ export async function runToolLoop(
       "error";
     let iterationDetail = "未知迭代结果";
     const pendingToolCalls: Array<{
+    /** 可选：事件或工具描述符给出的预计耗时（毫秒）。 */
+    estimatedDurationMilliseconds?: number;
       callId: string;
       toolName: string;
       argumentsJson: string;
@@ -511,10 +521,18 @@ export async function runToolLoop(
         continue;
       }
       if (event.kind === "toolCallRequested") {
+        const descriptorEstimate = agentRunInput.availableToolDescriptors.find(
+          (descriptor) => descriptor.name === event.toolName,
+        )?.estimatedDurationMilliseconds;
         pendingToolCalls.push({
           callId: event.callId,
           toolName: event.toolName,
           argumentsJson: event.argumentsJson,
+          ...(event.estimatedDurationMilliseconds === undefined
+            ? descriptorEstimate === undefined
+              ? {}
+              : { estimatedDurationMilliseconds: descriptorEstimate }
+            : { estimatedDurationMilliseconds: event.estimatedDurationMilliseconds }),
         });
         push(event);
         continue;
@@ -560,6 +578,7 @@ export async function runToolLoop(
      * 工具并行（2026-12-11）：阶段 1 串行做前置检查（guidance/守卫/窗口门禁）并启动执行，
      * 阶段 2 按原序 await 结果并回填——不改变门禁语义与结果顺序。
      */
+    let accumulatedEstimatedDurationMilliseconds = 0;
     const preparedToolCalls: Array<{
       toolCall: (typeof pendingToolCalls)[number];
       toolResultPromise: Promise<ToolCallResult>;
@@ -647,6 +666,16 @@ export async function runToolLoop(
         };
       }
     }
+    // 工具组估算预算：超过预算的后续调用不启动（已启动的仍会回填）。
+    const currentEstimateMilliseconds = toolCall.estimatedDurationMilliseconds ?? 0;
+    if (
+      toolGroupEstimatedDurationBudgetMilliseconds > 0 &&
+      accumulatedEstimatedDurationMilliseconds + currentEstimateMilliseconds >
+        toolGroupEstimatedDurationBudgetMilliseconds
+    ) {
+      break;
+    }
+    accumulatedEstimatedDurationMilliseconds += currentEstimateMilliseconds;
     const toolResultPromise: Promise<ToolCallResult> = isGated
       ? Promise.resolve({
           kind: "error",

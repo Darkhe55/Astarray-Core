@@ -24,12 +24,20 @@ function buildInput(): AgentRunInput {
   };
 }
 
-function toolCallEvent(callId: string, toolName: string, argumentsJson: string): AgentEvent {
+function toolCallEvent(
+  callId: string,
+  toolName: string,
+  argumentsJson: string,
+  estimatedDurationMilliseconds?: number,
+): AgentEvent {
   return {
     kind: "toolCallRequested",
     callId,
     toolName,
     argumentsJson,
+    ...(estimatedDurationMilliseconds === undefined
+      ? {}
+      : { estimatedDurationMilliseconds }),
   };
 }
 
@@ -147,5 +155,41 @@ describe("工具结果剔除与并行（2026-12-11）", () => {
     expect(startedAt.length).toBe(2);
     expect(Math.abs(startedAt[0]! - startedAt[1]!)).toBeLessThan(40);
     expect(total).toBeLessThan(150);
+  });
+
+  it("按工具估算时长分组预算：超预算的后续调用不启动，已有结果回填后继续下一轮", async () => {
+    const runtime = new RecordingRuntime([
+      [
+        toolCallEvent("call-1", "toolA", "{}", 40),
+        toolCallEvent("call-2", "toolB", "{}", 40),
+        { kind: "runFinished", agentId: "worker", reason: "tool-calls", detail: "继续" },
+      ],
+      [
+        { kind: "runFinished", agentId: "worker", reason: "success", detail: "完成" },
+      ],
+    ]);
+    const executed: string[] = [];
+    const toolPort = {
+      execute: async (toolName: string, _argumentsJson: string, callId: string) => {
+        executed.push(toolName);
+        return {
+          kind: "success",
+          callId,
+          outputText: "ok:" + toolName,
+          isSideEffectFree: true,
+        } as ToolCallResult;
+      },
+    };
+    await collect(
+      await runToolLoop(buildInput(), {
+        runtime,
+        toolPort,
+        maxLoopIterations: 4,
+        cancellationSignal: new AbortController().signal,
+        toolGroupEstimatedDurationBudgetMilliseconds: 60,
+      }),
+    );
+    expect(executed).toEqual(["toolA"]);
+    expect(runtime.runInputs.length).toBe(2);
   });
 });
