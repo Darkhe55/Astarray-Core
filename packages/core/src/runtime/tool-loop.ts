@@ -556,6 +556,17 @@ export async function runToolLoop(
     // OpenAI 规范：先把本轮全部 assistant tool_calls 回填，再逐条给出 tool 结果。
     conversationMessages.push(buildAssistantToolCallMessage(pendingToolCalls));
 
+    /**
+     * 工具并行（2026-12-11）：阶段 1 串行做前置检查（guidance/守卫/窗口门禁）并启动执行，
+     * 阶段 2 按原序 await 结果并回填——不改变门禁语义与结果顺序。
+     */
+    const preparedToolCalls: Array<{
+      toolCall: (typeof pendingToolCalls)[number];
+      toolResultPromise: Promise<ToolCallResult>;
+      guardCallerKey: string;
+      guardCalleeKey: string;
+      startedAtMilliseconds: number;
+    }> = [];
     for (const toolCall of pendingToolCalls) {
       // 安全点 2：工具执行前消费控制队列。
       const beforeToolGuidance =
@@ -573,7 +584,7 @@ export async function runToolLoop(
         (application) =>
           application.behaviorTier === "gate-and-request-pause",
       );
-      const toolExecutionStartedAtMilliseconds = Date.now();
+      const executionStartedAtMilliseconds = Date.now();
       /**
        * G2（2026-11-08，第 130 轮）：**执行前**让守卫检查自环/环/深度/扇出/图节点/任务预算。
        * 端口缺省 ⇒ 跳过（行为逐字不变）；守卫自身抛错**不得**拖垮业务（只丢弃该次观测）。
@@ -636,17 +647,17 @@ export async function runToolLoop(
         };
       }
     }
-    const toolResult: ToolCallResult = isGated
-      ? {
+    const toolResultPromise: Promise<ToolCallResult> = isGated
+      ? Promise.resolve({
           kind: "error",
           callId: toolCall.callId,
           errorCode: "guidance-gate-requested-pause",
           errorMessage:
             "运行中指导要求立即门禁：已阻止本次工具执行并请求暂停以获得人工裁决",
           isIdempotencyConfirmed: true,
-        }
+        } as ToolCallResult)
       : workWindowGateDenial !== null
-        ? {
+        ? Promise.resolve({
             kind: "error",
             callId: toolCall.callId,
             errorCode: "work-window-gate-denied",
@@ -656,13 +667,27 @@ export async function runToolLoop(
                 ? ""
                 : "（生效中的暂停原因：" + workWindowGateDenial.activePauseReasonKinds.join(", ") + "）"),
             isIdempotencyConfirmed: true,
-          }
-        : await options.toolPort.execute(
+          } as ToolCallResult)
+        : options.toolPort.execute(
             toolCall.toolName,
             toolCall.argumentsJson,
             toolCall.callId,
             options.cancellationSignal,
           );
+    preparedToolCalls.push({
+      toolCall,
+      toolResultPromise,
+      guardCallerKey,
+      guardCalleeKey,
+      startedAtMilliseconds: executionStartedAtMilliseconds,
+    });
+    }
+    for (const preparedToolCall of preparedToolCalls) {
+      const toolCall = preparedToolCall.toolCall;
+      const guardCallerKey = preparedToolCall.guardCallerKey;
+      const guardCalleeKey = preparedToolCall.guardCalleeKey;
+      const toolExecutionStartedAtMilliseconds = preparedToolCall.startedAtMilliseconds;
+      const toolResult = await preparedToolCall.toolResultPromise;
       /**
        * PERF-01-02 进程/任务测量（2026-10-02）：在**真实工具执行路径**上采集耗时样本，
        * 交给可选 sink 持久化（JSONL）供复算/分页/告警。测量失败不得影响业务。

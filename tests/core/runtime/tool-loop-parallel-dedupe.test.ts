@@ -109,4 +109,43 @@ describe("工具结果剔除与并行（2026-12-11）", () => {
     );
     expect(sameToolMessages.length).toBe(1);
   });
+
+  it("一次响应多个工具调用并行执行（总耗时明显小于串行和）", async () => {
+    const runtime = new RecordingRuntime([
+      [
+        toolCallEvent("call-1", "toolA", "{}"),
+        toolCallEvent("call-2", "toolB", "{}"),
+        { kind: "runFinished", agentId: "worker", reason: "tool-calls", detail: "继续" },
+      ],
+      [
+        { kind: "runFinished", agentId: "worker", reason: "success", detail: "完成" },
+      ],
+    ]);
+    const startedAt: number[] = [];
+    const toolPort = {
+      execute: async (_toolName: string, _argumentsJson: string, callId: string) => {
+        startedAt.push(Date.now());
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        return {
+          kind: "success",
+          callId,
+          outputText: "ok",
+          isSideEffectFree: true,
+        } as ToolCallResult;
+      },
+    };
+    const begin = Date.now();
+    await collect(
+      await runToolLoop(buildInput(), {
+        runtime,
+        toolPort,
+        maxLoopIterations: 4,
+        cancellationSignal: new AbortController().signal,
+      }),
+    );
+    const total = Date.now() - begin;
+    expect(startedAt.length).toBe(2);
+    expect(Math.abs(startedAt[0]! - startedAt[1]!)).toBeLessThan(40);
+    expect(total).toBeLessThan(150);
+  });
 });
