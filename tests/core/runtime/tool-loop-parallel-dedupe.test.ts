@@ -29,6 +29,7 @@ function toolCallEvent(
   toolName: string,
   argumentsJson: string,
   estimatedDurationMilliseconds?: number,
+  dependsOn?: string[],
 ): AgentEvent {
   return {
     kind: "toolCallRequested",
@@ -38,6 +39,7 @@ function toolCallEvent(
     ...(estimatedDurationMilliseconds === undefined
       ? {}
       : { estimatedDurationMilliseconds }),
+    ...(dependsOn === undefined ? {} : { dependsOn }),
   };
 }
 
@@ -190,6 +192,79 @@ describe("工具结果剔除与并行（2026-12-11）", () => {
       }),
     );
     expect(executed).toEqual(["toolA"]);
+    expect(runtime.runInputs.length).toBe(2);
+  });
+
+  it("工具组合：依赖调用在依赖成功后才执行", async () => {
+    const runtime = new RecordingRuntime([
+      [
+        toolCallEvent("call-a", "readFile", "{}"),
+        toolCallEvent("call-b", "writeFile", "{}", undefined, ["call-a"]),
+        { kind: "runFinished", agentId: "worker", reason: "tool-calls", detail: "继续" },
+      ],
+      [{ kind: "runFinished", agentId: "worker", reason: "success", detail: "完成" }],
+    ]);
+    const order: string[] = [];
+    const toolPort = {
+      execute: async (toolName: string, _argumentsJson: string, callId: string) => {
+        order.push(toolName);
+        return {
+          kind: "success",
+          callId,
+          outputText: "ok:" + toolName,
+          isSideEffectFree: true,
+        } as ToolCallResult;
+      },
+    };
+    await collect(
+      await runToolLoop(buildInput(), {
+        runtime,
+        toolPort,
+        maxLoopIterations: 4,
+        cancellationSignal: new AbortController().signal,
+      }),
+    );
+    expect(order).toEqual(["readFile", "writeFile"]);
+  });
+
+  it("工具组合：依赖失败时下游调用不执行（fail-closed）", async () => {
+    const runtime = new RecordingRuntime([
+      [
+        toolCallEvent("call-a", "readFile", "{}"),
+        toolCallEvent("call-b", "writeFile", "{}", undefined, ["call-a"]),
+        { kind: "runFinished", agentId: "worker", reason: "tool-calls", detail: "继续" },
+      ],
+      [{ kind: "runFinished", agentId: "worker", reason: "success", detail: "完成" }],
+    ]);
+    const executed: string[] = [];
+    const toolPort = {
+      execute: async (toolName: string, _argumentsJson: string, callId: string) => {
+        executed.push(toolName);
+        return toolName === "readFile"
+          ? ({
+              kind: "error",
+              callId,
+              errorCode: "read-failed",
+              errorMessage: "读取失败",
+              isIdempotencyConfirmed: true,
+            } as ToolCallResult)
+          : ({
+              kind: "success",
+              callId,
+              outputText: "ok",
+              isSideEffectFree: true,
+            } as ToolCallResult);
+      },
+    };
+    await collect(
+      await runToolLoop(buildInput(), {
+        runtime,
+        toolPort,
+        maxLoopIterations: 4,
+        cancellationSignal: new AbortController().signal,
+      }),
+    );
+    expect(executed).toEqual(["readFile"]);
     expect(runtime.runInputs.length).toBe(2);
   });
 });

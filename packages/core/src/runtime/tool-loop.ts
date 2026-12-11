@@ -416,6 +416,8 @@ export async function runToolLoop(
     const pendingToolCalls: Array<{
     /** 可选：事件或工具描述符给出的预计耗时（毫秒）。 */
     estimatedDurationMilliseconds?: number;
+    /** 可选：依赖的同轮其他调用（callId）。 */
+    dependsOn?: string[];
       callId: string;
       toolName: string;
       argumentsJson: string;
@@ -533,6 +535,7 @@ export async function runToolLoop(
               ? {}
               : { estimatedDurationMilliseconds: descriptorEstimate }
             : { estimatedDurationMilliseconds: event.estimatedDurationMilliseconds }),
+          ...(event.dependsOn === undefined ? {} : { dependsOn: event.dependsOn }),
         });
         push(event);
         continue;
@@ -581,11 +584,14 @@ export async function runToolLoop(
     let accumulatedEstimatedDurationMilliseconds = 0;
     const preparedToolCalls: Array<{
       toolCall: (typeof pendingToolCalls)[number];
-      toolResultPromise: Promise<ToolCallResult>;
+      start: () => Promise<ToolCallResult>;
+      dependsOn?: string[];
       guardCallerKey: string;
       guardCalleeKey: string;
       startedAtMilliseconds: number;
     }> = [];
+    /** 已启动调用的结果 promise（按 callId），供依赖调用等待。 */
+    const startedToolResults = new Map<string, Promise<ToolCallResult>>();
     for (const toolCall of pendingToolCalls) {
       // 安全点 2：工具执行前消费控制队列。
       const beforeToolGuidance =
@@ -676,47 +682,85 @@ export async function runToolLoop(
       break;
     }
     accumulatedEstimatedDurationMilliseconds += currentEstimateMilliseconds;
-    const toolResultPromise: Promise<ToolCallResult> = isGated
-      ? Promise.resolve({
-          kind: "error",
-          callId: toolCall.callId,
-          errorCode: "guidance-gate-requested-pause",
-          errorMessage:
-            "运行中指导要求立即门禁：已阻止本次工具执行并请求暂停以获得人工裁决",
-          isIdempotencyConfirmed: true,
-        } as ToolCallResult)
-      : workWindowGateDenial !== null
+    const start = (): Promise<ToolCallResult> =>
+      isGated
         ? Promise.resolve({
             kind: "error",
             callId: toolCall.callId,
-            errorCode: "work-window-gate-denied",
+            errorCode: "guidance-gate-requested-pause",
             errorMessage:
-              workWindowGateDenial.reason +
-              (workWindowGateDenial.activePauseReasonKinds.length === 0
-                ? ""
-                : "（生效中的暂停原因：" + workWindowGateDenial.activePauseReasonKinds.join(", ") + "）"),
+              "运行中指导要求立即门禁：已阻止本次工具执行并请求暂停以获得人工裁决",
             isIdempotencyConfirmed: true,
           } as ToolCallResult)
-        : options.toolPort.execute(
-            toolCall.toolName,
-            toolCall.argumentsJson,
-            toolCall.callId,
-            options.cancellationSignal,
-          );
+        : workWindowGateDenial !== null
+          ? Promise.resolve({
+              kind: "error",
+              callId: toolCall.callId,
+              errorCode: "work-window-gate-denied",
+              errorMessage:
+                workWindowGateDenial.reason +
+                (workWindowGateDenial.activePauseReasonKinds.length === 0
+                  ? ""
+                  : "（生效中的暂停原因：" + workWindowGateDenial.activePauseReasonKinds.join(", ") + "）"),
+              isIdempotencyConfirmed: true,
+            } as ToolCallResult)
+          : options.toolPort.execute(
+              toolCall.toolName,
+              toolCall.argumentsJson,
+              toolCall.callId,
+              options.cancellationSignal,
+            );
     preparedToolCalls.push({
       toolCall,
-      toolResultPromise,
+      start,
+      ...(toolCall.dependsOn === undefined ? {} : { dependsOn: toolCall.dependsOn }),
       guardCallerKey,
       guardCalleeKey,
       startedAtMilliseconds: executionStartedAtMilliseconds,
     });
+    /** 无依赖 ⇒ 立即并行启动；有依赖 ⇒ 阶段 2 等依赖完成后再启动。 */
+    if (toolCall.dependsOn === undefined || toolCall.dependsOn.length === 0) {
+      startedToolResults.set(toolCall.callId, start());
+    }
     }
     for (const preparedToolCall of preparedToolCalls) {
       const toolCall = preparedToolCall.toolCall;
       const guardCallerKey = preparedToolCall.guardCallerKey;
       const guardCalleeKey = preparedToolCall.guardCalleeKey;
       const toolExecutionStartedAtMilliseconds = preparedToolCall.startedAtMilliseconds;
-      const toolResult = await preparedToolCall.toolResultPromise;
+      let toolResultPromise = startedToolResults.get(toolCall.callId);
+      if (toolResultPromise === undefined) {
+        let dependencyFailure: ToolCallResult | null = null;
+        for (const dependencyCallId of preparedToolCall.dependsOn ?? []) {
+          const dependencyResultPromise = startedToolResults.get(dependencyCallId);
+          if (dependencyResultPromise === undefined) {
+            dependencyFailure = {
+              kind: "error",
+              callId: toolCall.callId,
+              errorCode: "tool-dependency-unresolved",
+              errorMessage: "依赖的工具调用不在本轮可解析范围内：" + dependencyCallId,
+              isIdempotencyConfirmed: true,
+            } as ToolCallResult;
+            break;
+          }
+          const dependencyResult = await dependencyResultPromise;
+          if (dependencyResult.kind === "error") {
+            dependencyFailure = {
+              kind: "error",
+              callId: toolCall.callId,
+              errorCode: "tool-dependency-failed",
+              errorMessage:
+                "依赖的工具调用失败（" + dependencyCallId + "）：" + dependencyResult.errorMessage,
+              isIdempotencyConfirmed: true,
+            } as ToolCallResult;
+            break;
+          }
+        }
+        toolResultPromise =
+          dependencyFailure !== null ? Promise.resolve(dependencyFailure) : preparedToolCall.start();
+        startedToolResults.set(toolCall.callId, toolResultPromise);
+      }
+      const toolResult = await toolResultPromise;
       /**
        * PERF-01-02 进程/任务测量（2026-10-02）：在**真实工具执行路径**上采集耗时样本，
        * 交给可选 sink 持久化（JSONL）供复算/分页/告警。测量失败不得影响业务。
