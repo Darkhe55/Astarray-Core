@@ -234,6 +234,74 @@ await app.shutdown();   // 结束必须关闭并回收子进程
 - `backupDeletionControlPort`、`installationUserPort` 由宿主注入；缺少交互端口或身份时不得自动批准；
 - 导入包本身不应启动后台任务；身份由宿主上下文或显式传入（一个字符串不是远程认证）。
 
+### 4.13 宿主界面（UI）接入契约
+
+Core **不提供 Web/HTTP 服务器，也不包含界面代码**。UI（Web 前端、桌面壳、TUI、外部服务）作为**宿主**，自己实现传输层（HTTP/SSE/WebSocket/桌面 IPC），通过 `AstarrayApplicationFacade`（SDK）驱动 Core：
+
+```text
+宿主进程（界面服务端 / 桌面主进程 / 其他集成方）
+  ├─ AstarrayApplicationFacade.create(options)     创建应用（唯一入口）
+  ├─ createSession({ sessionId, mode })             建立会话
+  ├─ submitTask({ sessionId, taskIdentifier, … })   提交任务 / 对话消息
+  ├─ subscribe(listener) → { unsubscribe }          订阅事件并推给前端
+  ├─ onPermissionAsk / installationUserPort / …     审批与安装通道（宿主实现）
+  └─ shutdown()                                     关闭并回收子进程
+```
+
+#### 创建（`AstarrayApplicationFacade.create`）
+
+关键选项（完整字段见 `public-sdk-types.ts` 的 `PublicApplicationOptions`）：
+
+| 选项 | 说明 |
+|---|---|
+| `stateDirectory` | **必填**：任务、Agent 存档、配置、恢复数据的根目录 |
+| `workspaceRootPath` / `projectIdentifier` | 工具写入与产物对账的工作区根、所属项目标识（嵌入方应显式指定） |
+| `mode` | `ponder` / `assist` / `devolve` |
+| `runtime` + `provider` + `providerRuntimeRegistry` | `runtime: "provider"` 时三者必须匹配；`provider` 只含受保护凭据引用（不含明文密钥） |
+| `modelConfigurations` | 可选的多模型/多账户配置（`configurationId` 区分账户，ADR-0026） |
+| `isConversationMode` | 聊天界面开启：无工具/产物时不强制完成控制事件 |
+| `onPermissionAsk` | 权限询问回调（工具名 + 精确参数 + 说明），宿主呈现给用户并回传裁决 |
+| `installationUserPort` / `isInstallationGateOnInterface` | 安装询问通道（二选一；两者都缺 ⇒ 安装 fail-closed） |
+| `backupDeletionControlPort` | 受控备份删除的交互授权端口（缺端口即拒绝） |
+| `authenticatedUserId` / `mainAgentInstanceId` | 宿主身份与主 Agent 实例标识（缺省运行时生成） |
+| `streamOutput` | 流式输出钩子（headless/界面增量渲染） |
+
+约定：
+
+- **缺交互端口或身份时不得自动批准**（安装、危险操作、权限提升一律 fail-closed，不静默降级）；
+- `isInstallationGateOnInterface: true` 时由界面承载安装询问，宿主通过 `listPendingInstallationInquiries()` / `answerInstallationInquiry()` / `decideInstallationAllowOnce()` 读取与回答；
+- 导入 SDK 本身不启动后台任务；结束必须 `shutdown()` 并回收子进程。
+
+#### 会话、任务与事件
+
+```ts
+app.createSession({ sessionId: "s-1", mode: "assist" });
+await app.submitTask({
+  sessionId: "s-1",
+  taskIdentifier: "t-1",
+  prompt: "…",
+  targetAgentInstanceIdentifier: "agent-x", // 可选：显式路由到具体 Agent
+});
+const sub = app.subscribe((event) => pushToFrontend(event));
+sub.unsubscribe();
+```
+
+- `subscribe` 监听 `PublicAstarrayEvent`（含 `revision` 与 `idempotencyId`，可用于去重）；宿主负责把事件转发到前端（SSE/WS/IPC）；
+- 事件流是**状态通知**，不是渲染契约；界面结构、分页、文案由宿主决定；
+- `queryMissionHistory` / `queryMissionStatus` / `getActiveMissionIds` 只读查询；`getRuntimeDiagnostics()` 与 `getMetricsSnapshot()` 用于诊断与指标展示。
+
+#### 错误与退出语义
+
+- 失败抛 `PublicApplicationError`（含 `errorCode`）；宿主应如实展示，**不要伪造成功状态**；
+- 任务/权限失败是**真实失败**，宿主不得自动重试或自动切换 Provider 来"掩盖"错误（除非有显式策略与审计）；
+- CLI/TUI 的退出码约定同样适用：机器消费以退出码 + JSON 状态为准。
+
+#### 职责边界
+
+- Core 负责：任务编排、权限判定、模型选择、恢复、审计；
+- 宿主负责：传输层、页面/渲染、用户输入、审批呈现、凭据录入（通过受保护凭据引用交给 Core）；
+- **门面不实现第二套规则**：宿主不要复制权限/模型判定逻辑，否则会与 Core 的门禁语义分叉。
+
 ## 5. 命令与门禁
 
 ### 本地常用
