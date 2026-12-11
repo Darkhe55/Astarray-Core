@@ -24,6 +24,8 @@ export type DomainErrorCode =
   | "environment-proposal-invalid"
   /** ADR-0026 §5（2026-12-11）：模型切换预算耗尽（有界 fallback，不再回退）。 */
   | "model-switch-budget-exhausted"
+  /** ADR-0026 §5（2026-12-11 第 19 轮）：用途允许列表耗尽/manual 无手选 ⇒ 拒绝回落默认 provider。 */
+  | "model-selection-blocked"
   | "invalid-task-chain"
   | "dag-cycle"
   | "dependency-not-found"

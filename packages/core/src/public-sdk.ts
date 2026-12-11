@@ -2217,12 +2217,25 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             if (purposeResolution === null || purposeResolution.outcome !== "selected") {
               return null;
             }
-            const candidateModelProfileIds = purposeResolution.candidateModelProfileIds;
-            if (candidateModelProfileIds.length === 0) return null;
             /**
-             * ADR-0026 §5/§6（2026-12-11 第 10 轮）：有序回退——按候选顺序尝试，
-             * 失败切下一个（有界），每次切换写 AGENT_MODEL_SWITCH_V1。
+             * ADR-0026 §5（2026-12-11 第 19 轮）：策略语义区分。
+             * - fixed：只尝试首个候选；失败即失败（不切换、不写审计、不回落默认 provider）。
+             * - manual-each-run：无运行时手选入口 ⇒ fail-closed（不得猜）。
+             * - ordered-fallback：按序尝试；每次切换写 AGENT_MODEL_SWITCH_V1（有界）。
+             * - automatic-within-list：候选集内自动选择（按序尝试），**不写切换审计**。
+             * - 列表耗尽：fail-closed（不回落默认 provider）。
              */
+            const purposeStrategy = purposeResolution.selectedStrategy;
+            const candidateModelProfileIds = purposeResolution.candidateModelProfileIds;
+            if (candidateModelProfileIds.length === 0) {
+              throw new DomainError("model-selection-blocked", "用途允许列表为空（fail-closed）");
+            }
+            if (purposeStrategy === "manual-each-run") {
+              throw new DomainError(
+                "model-selection-blocked",
+                "用途策略为 manual-each-run：必须由用户逐次手选模型（运行时不得自动选择）。",
+              );
+            }
             const purposeStateDirectory = options.stateDirectory;
             const switchAuditStore = new ModelSwitchAuditStore({
               baseDirectory: purposeStateDirectory,
@@ -2232,19 +2245,22 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             let switchCount = 0;
             for (const modelProfileId of candidateModelProfileIds) {
               if (previousModelProfileId !== null) {
-                switchCount += 1;
-                assertSwitchBudget(switchCount);
-                await switchAuditStore.append({
-                  switchIdentifier: randomUUID(),
-                  missionId: input.missionId,
-                  agentInstanceId: input.agentInstanceId,
-                  purposeId: purposeForHierarchy(profile.hierarchyLevel),
-                  fromModelProfileId: previousModelProfileId,
-                  toModelProfileId: modelProfileId,
-                  reason: "模型配置不可用（获取/健康检查失败），按有序回退切换",
-                  switchCount,
-                  recordedAtIso: new Date().toISOString(),
-                });
+                if (purposeStrategy === "fixed") break;
+                if (purposeStrategy === "ordered-fallback") {
+                  switchCount += 1;
+                  assertSwitchBudget(switchCount);
+                  await switchAuditStore.append({
+                    switchIdentifier: randomUUID(),
+                    missionId: input.missionId,
+                    agentInstanceId: input.agentInstanceId,
+                    purposeId: purposeForHierarchy(profile.hierarchyLevel),
+                    fromModelProfileId: previousModelProfileId,
+                    toModelProfileId: modelProfileId,
+                    reason: "模型配置不可用（获取/健康检查失败），按有序回退切换",
+                    switchCount,
+                    recordedAtIso: new Date().toISOString(),
+                  });
+                }
               }
               const purposeCandidate = configuredModels.find(
                 (candidate) => candidate.modelIdentifier === modelProfileId,
@@ -2280,7 +2296,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
                 previousModelProfileId = modelProfileId;
               }
             }
-            return null;
+            throw new DomainError(
+              "model-selection-blocked",
+              "用途允许列表耗尽（无可用模型）；不得回落默认 provider。",
+            );
           }
           try {
             const candidate = findModelConfiguration(
