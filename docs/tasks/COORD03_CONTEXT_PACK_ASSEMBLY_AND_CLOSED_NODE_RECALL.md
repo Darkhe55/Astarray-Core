@@ -1,6 +1,16 @@
 # COORD-03：上下文包装配与关闭节点回访（策略层）
 
 **状态**：`implemented-unverified`（2026-11-23 对账：无人工验收；已接入上下文提供者：精确映射+按节点严格度；回访工具端到端可执行；**未做**真实用户会话验收）
+
+## 验收记录（2026-12-12）
+
+- 现状对账：功能存在——`context-prompt-assembler.ts`（`requirementExpansionInstruction` 等）与
+  `context-pack.ts`/`context-pack-resolution` 均在；回访注入路径仍在 `recallClosedContext`。
+- L2 证据：`npx vitest run tests/core/unit/context-pack-assembly-and-recall.test.ts tests/core/unit/context-pack-resolution.test.ts tests/core/unit/context-pack.test.ts tests/core/unit/context-prompt-assembler.test.ts`
+  → 4 files / 43 tests passed。
+- 结论：维持 `implemented-unverified`（缺 L3 真实用户会话回访与 L4 人工验收；无新缺口）。
+- 下一步：由人工发起一次真实"关闭节点回访"会话，核对注入块带来源 revision。
+
 **立卡**：2026-11-17（用户裁决原文见下）
 
 ## 1. 用户裁决（原文保留）

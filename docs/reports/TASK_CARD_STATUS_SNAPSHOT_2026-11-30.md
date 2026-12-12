@@ -9,10 +9,10 @@
 | 状态桶 | 数量 |
 |---|---|
 | done | 0 |
-| implemented-unverified | 26 |
+| implemented-unverified | 25 |
 | in_progress | 17 |
 | pending | 5 |
-| blocked | 0 |
+| blocked | 1 |
 | superseded | 0 |
 | other | 6 |
 | missing | 0 |
@@ -60,7 +60,7 @@
 | PROJECT01_ISOLATION_AND_CROSS_PROJECT_BORROWING_TASK_CARD.md | PROJECT-01：项目隔离与跨项目受控借阅 | implemented-unverified | implemented-unverified |
 | RELEASE01_EGRESS_AND_EXECUTION_ACCEPTANCE.md | RELEASE-01　MCP、Provider 与受控执行的生产入口返修 | implemented-unverified | implemented-unverified |
 | RELOCATE01_COLD_START_PROJECT_RELINK_TASK_CARD.md | RELOCATE-01：冷启动项目定位、重新关联与历史恢复 | implemented-unverified（2026-11-22 对账） | implemented-unverified |
-| REMOTE01_SCOPED_RUN_EVIDENCE_EXPORT.md | REMOTE-01：受控运行记录导出与远程投递契约 | blocked（平台阻塞）（2026-11-23 对账）：01–03 契约部分交付（implemented-unverified） | implemented-unverified |
+| REMOTE01_SCOPED_RUN_EVIDENCE_EXPORT.md | REMOTE-01：受控运行记录导出与远程投递契约 | blocked（平台阻塞）（2026-11-23 对账）：01–03 契约部分交付（implemented-unverified） | blocked |
 | RESUME02_EXPERIMENTAL_SMART_CONTINUATION.md | RESUME-02：实验性断点续接——显式请求与安全恢复 | implemented-unverified（2026-11-24 首版）：检查点 01–03 的本地判定层已落地（`continuation-request.ts` + 12 条反例）：\n配置默认关闭（缺失/损坏/false 一律关闭）、结构化请求、状态推导（needs-selection/still-running/needs-answer/\nneeds-authorization/paused/completed/cancelled/reconciling/resumable）、5 分钟恢复意图回执与执行前复核 | implemented-unverified |
 | SANDBOX_EXECUTION_AND_L3_L4_DEBUGGING_TASK_CARD.md | 三级/四级 Agent 沙箱执行与调试能力任务卡（2026-12-03） | pending | pending |
 | SEC02_LOCAL_SCAN_COVERAGE.md | SEC-02：本地敏感扫描完整性与外发边界 | in_progress（2026-11-23 对账）：01–07 部分交付 | in_progress |

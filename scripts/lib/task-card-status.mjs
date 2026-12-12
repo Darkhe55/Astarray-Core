@@ -51,10 +51,15 @@ export function parseTaskCardStatus(source) {
 /** 归类状态到规范桶（未知状态原样保留在 other）。 */
 export function classifyTaskCardStatus(status) {
   if (status === null) return "missing";
+  /**
+   * 2026-12-12 修正：blocked 优先于 implemented-unverified。
+   * 例如 REMOTE-01 原文是「blocked（平台阻塞）…（implemented-unverified）」——
+   * 它整体是平台阻塞，不应因括号里的词被归入"可验收"桶。
+   */
   if (status.includes("superseded")) return "superseded";
+  if (status.includes("blocked")) return "blocked";
   if (status.includes("implemented-unverified")) return "implemented-unverified";
   if (status.includes("in_progress")) return "in_progress";
-  if (status.includes("blocked")) return "blocked";
   /** 2026-12-09：补 `pending` 桶（此前 pending 被归入 other，导致"未开始"不可见）。 */
   if (status.includes("pending")) return "pending";
   if (status.includes("done")) return "done";
