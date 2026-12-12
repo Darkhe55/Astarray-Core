@@ -2,6 +2,13 @@
 
 状态：`implemented-unverified`（2026-12-09 对账；原状态词不规范）**
 
+## 验收记录（2026-12-12）
+
+- 现状对账：切片 1–7 的实现（mission submission service / task registry / task status monitor / instruction window dispatch）与测试入口均在。
+- L2 证据：`npx vitest run` 11 个相关测试文件（mission-submission-service、mission-task-registry、task-status-monitor-service、instruction-window-*）→ 11 files / 69 tests passed。
+- 结论：维持 `implemented-unverified`（缺 L3 真实 submit/cancel 产品路径与 L4 人工验收）。
+- 下一步：真实会话提交/取消一次任务，核对排队、槽位与终态回执。
+
 状态：**切片 1–7 已完成（编排 + 存储 + 指令窗口 + 任务监视器）**（2026-11-29）。基线：`7141e42c`。
 
 ## 0. 背景
