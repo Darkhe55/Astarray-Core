@@ -32,6 +32,11 @@ export interface ContextAssemblyRuntimeEvent {
   estimatedInjectedTokenCount: number;
   budgetPolicyRevision: number;
   effectiveBudgetTokens: number;
+  /**
+   * ADR-0212 §9（阶段 1）：按装配分区的 token 估算分解（强/弱/存根三档的分析输入；
+   * 分区 → 档位的映射在分析侧完成）。可选：旧事件与未埋点路径缺省，参与覆盖率统计。
+   */
+  sectionTokenEstimates?: Partial<Record<string, number>>;
 }
 
 export interface ProviderCacheUsageObservation {
@@ -60,6 +65,19 @@ export interface ContextRuntimeMetrics {
   invalidationReasonCounts: Record<string, number>;
   providerCacheUsage: ProviderCacheUsageObservation;
   lifecycleMetrics: ContextLifecycleMetrics | null;
+  /**
+   * ADR-0212 §9（阶段 1）：分区 token 分解的观测汇总。
+   * - `decompositionCoverage`：携带分区分解的事件占比——记账覆盖率的当前近似，
+   *   目标是收敛到 1（全部装配都有分解）；
+   * - `sectionTokenTotals`：只统计**携带分解**的事件（缺分解的事件不参与，
+   *   不把未知当零）；无分解事件时为空对象，并在 `note` 说明口径。
+   */
+  substrateObservation: {
+    eventsWithSectionDecomposition: number;
+    decompositionCoverage: number | null;
+    sectionTokenTotals: Record<string, number>;
+    note: string | null;
+  };
   percentageBenefitReportable: boolean;
   percentageBenefitNote: string | null;
 }
@@ -95,6 +113,21 @@ export function computeContextRuntimeMetrics(input: {
   const sampleSize = events.length;
   const percentageBenefitReportable =
     sampleSize >= MINIMUM_SAMPLE_SIZE_FOR_PERCENTAGE_BENEFIT;
+  const eventsWithDecomposition = events.filter(
+    (event) => event.sectionTokenEstimates !== undefined,
+  );
+  const sectionTokenTotals: Record<string, number> = {};
+  for (const event of eventsWithDecomposition) {
+    for (const [sectionIdentifier, tokenCount] of Object.entries(
+      event.sectionTokenEstimates ?? {},
+    )) {
+      if (tokenCount === undefined) {
+        continue;
+      }
+      sectionTokenTotals[sectionIdentifier] =
+        (sectionTokenTotals[sectionIdentifier] ?? 0) + tokenCount;
+    }
+  }
   return {
     metricsVersion: CONTEXT_RUNTIME_METRICS_VERSION,
     eventSchemaVersion: 1,
@@ -121,6 +154,16 @@ export function computeContextRuntimeMetrics(input: {
       input.lifecycleEvents === undefined
         ? null
         : computeContextLifecycleMetrics(input.lifecycleEvents),
+    substrateObservation: {
+      eventsWithSectionDecomposition: eventsWithDecomposition.length,
+      decompositionCoverage:
+        sampleSize === 0 ? null : eventsWithDecomposition.length / sampleSize,
+      sectionTokenTotals,
+      note:
+        eventsWithDecomposition.length === 0
+          ? "本轮事件均未携带分区 token 分解（旧事件或未埋点路径），汇总为空，不把未知当零"
+          : null,
+    },
     percentageBenefitReportable,
     percentageBenefitNote: percentageBenefitReportable
       ? null

@@ -37,6 +37,7 @@ import {
 import { estimateGlobalDecisionTokenCount } from "./global-decision-store.js";
 import { applyAssemblySectionOrder } from "./context-assembly-section-order.js";
 import type { AssemblySectionIdentifier } from "./context-assembly-sections.js";
+import { splitPromptByAssemblySection } from "./context-assembly-section-text.js";
 
 /**
  * 实验性「需求膨胀器」（EXPAND-01）：开启时在上下文装配时插入的要求字段。
@@ -652,6 +653,16 @@ export function createContextPromptProvider(
       if (runtimeEventSink === null) {
         return;
       }
+      /**
+       * ADR-0212 §9（阶段 1 度量埋点）：按分区切分本次提示词并逐区估算 token。
+       * 只观测、不改变装配内容；分区 → 强/弱/存根档位的映射在分析侧完成。
+       */
+      const sectionTokenEstimates: Partial<Record<string, number>> = {};
+      for (const [sectionIdentifier, sectionText] of splitPromptByAssemblySection(
+        assembled.promptText,
+      )) {
+        sectionTokenEstimates[sectionIdentifier] = estimateRecallTokenCount(sectionText);
+      }
       const event: ContextAssemblyRuntimeEvent = {
         schemaVersion: 1,
         eventType: "context-assembly",
@@ -667,6 +678,7 @@ export function createContextPromptProvider(
         estimatedInjectedTokenCount: estimateRecallTokenCount(assembled.promptText),
         budgetPolicyRevision: budget.budgetPolicyRevision,
         effectiveBudgetTokens: effectiveHistoryTokenCount,
+        sectionTokenEstimates,
       };
       void Promise.resolve(runtimeEventSink(event)).catch(() => {});
     };

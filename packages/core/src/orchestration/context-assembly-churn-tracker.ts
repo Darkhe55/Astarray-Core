@@ -12,10 +12,10 @@
 import { createHash } from "node:crypto";
 
 import {
-  ASSEMBLY_SECTION_HEADINGS,
   ASSEMBLY_SECTION_IDENTIFIERS,
   type AssemblySectionIdentifier,
 } from "./context-assembly-sections.js";
+import { splitPromptByAssemblySection } from "./context-assembly-section-text.js";
 import {
   computeSectionModificationFrequencies,
   planSectionOrder,
@@ -28,11 +28,25 @@ export interface AssemblySectionChurnTrackerOptions {
   readonly maximumSnapshots?: number;
 }
 
+/**
+ * ADR-0212 §9（阶段 1 度量）：分区的 churn/再出现指标。
+ * `reappearanceCount`：分区"缺席 → 重新出现"的次数——强相关块反复驱逐-召回的
+ * 当前近似（句柄级抖动指标在阶段 2 页表层落地后替代它）。
+ */
+export interface AssemblySectionChurnMetric {
+  readonly sectionIdentifier: AssemblySectionIdentifier;
+  readonly revision: number;
+  readonly reappearanceCount: number;
+  readonly isPresentInLatest: boolean;
+}
+
 export class AssemblySectionChurnTracker {
   private readonly maximumSnapshots: number;
   private readonly snapshots: AssemblySnapshot[] = [];
   private readonly revisions = new Map<AssemblySectionIdentifier, number>();
   private readonly lastHashes = new Map<AssemblySectionIdentifier, string>();
+  private readonly reappearanceCounts = new Map<AssemblySectionIdentifier, number>();
+  private previousPresence = new Set<AssemblySectionIdentifier>();
 
   constructor(options: AssemblySectionChurnTrackerOptions = {}) {
     this.maximumSnapshots = options.maximumSnapshots ?? DEFAULT_MAXIMUM_SNAPSHOTS;
@@ -40,11 +54,13 @@ export class AssemblySectionChurnTracker {
 
   /** 记录一次装配（提示词全文）。缺标题的分区不计入本次快照。 */
   recordPrompt(promptText: string, capturedAtIso: string): void {
-    const sectionTexts = this.splitBySection(promptText);
+    const sectionTexts = splitPromptByAssemblySection(promptText);
     const sections: Array<{ sectionIdentifier: string; revision: number }> = [];
+    const currentPresence = new Set<AssemblySectionIdentifier>();
     for (const sectionIdentifier of ASSEMBLY_SECTION_IDENTIFIERS) {
       const text = sectionTexts.get(sectionIdentifier);
       if (text === undefined) continue;
+      currentPresence.add(sectionIdentifier);
       const hash = createHash("sha256").update(text).digest("hex");
       const previousHash = this.lastHashes.get(sectionIdentifier);
       if (previousHash !== hash) {
@@ -56,6 +72,18 @@ export class AssemblySectionChurnTracker {
         revision: this.revisions.get(sectionIdentifier) ?? 1,
       });
     }
+    // ADR-0212 §9：首个快照之后的"缺席 → 重新出现"计为再出现（驱逐-召回近似）。
+    if (this.snapshots.length > 0) {
+      for (const sectionIdentifier of currentPresence) {
+        if (!this.previousPresence.has(sectionIdentifier)) {
+          this.reappearanceCounts.set(
+            sectionIdentifier,
+            (this.reappearanceCounts.get(sectionIdentifier) ?? 0) + 1,
+          );
+        }
+      }
+    }
+    this.previousPresence = currentPresence;
     this.snapshots.push({ capturedAtIso, sections });
     while (this.snapshots.length > this.maximumSnapshots) {
       this.snapshots.shift();
@@ -81,31 +109,17 @@ export class AssemblySectionChurnTracker {
     return this.snapshots.length;
   }
 
-  /** 按已知标题切块（未知标题不切分，随其所属块）。 */
-  private splitBySection(promptText: string): Map<AssemblySectionIdentifier, string> {
-    const headingToIdentifier = new Map<string, AssemblySectionIdentifier>();
-    for (const sectionIdentifier of ASSEMBLY_SECTION_IDENTIFIERS) {
-      headingToIdentifier.set(ASSEMBLY_SECTION_HEADINGS[sectionIdentifier], sectionIdentifier);
-    }
-    const result = new Map<AssemblySectionIdentifier, string>();
-    let currentIdentifier: AssemblySectionIdentifier | null = null;
-    const buffer: string[] = [];
-    const flush = (): void => {
-      if (currentIdentifier === null) return;
-      result.set(currentIdentifier, buffer.join("\n"));
-    };
-    for (const line of promptText.split("\n")) {
-      const identifier = headingToIdentifier.get(line.trim());
-      if (identifier !== undefined) {
-        flush();
-        currentIdentifier = identifier;
-        buffer.length = 0;
-        buffer.push(line);
-        continue;
-      }
-      buffer.push(line);
-    }
-    flush();
-    return result;
+  /** ADR-0212 §9：分区的 churn/再出现指标快照（只读观测，不影响装配）。 */
+  churnMetricsSnapshot(): ReadonlyArray<AssemblySectionChurnMetric> {
+    const latest = this.snapshots[this.snapshots.length - 1];
+    const latestPresence = new Set(
+      latest?.sections.map((section) => section.sectionIdentifier) ?? [],
+    );
+    return ASSEMBLY_SECTION_IDENTIFIERS.map((sectionIdentifier) => ({
+      sectionIdentifier,
+      revision: this.revisions.get(sectionIdentifier) ?? 0,
+      reappearanceCount: this.reappearanceCounts.get(sectionIdentifier) ?? 0,
+      isPresentInLatest: latestPresence.has(sectionIdentifier),
+    }));
   }
 }

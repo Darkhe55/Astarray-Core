@@ -9833,3 +9833,15 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - SDK 经 public-sdk 再导出；架构守卫白名单新增条目（copyFile 只写目标侧临时文件、rm 只删校验一致的源痕迹）。
 > - 验证：新增单测 9 条（含冲突/包含关系/超限/符号链接反例）全绿；全量回归 7007 通过 / 5 失败
 >   （与外国基线一致：exec01-02 本机环境 ×2、并行在制品 audit01 ×2 + experiment-catalog ×1）。
+
+
+> **ADR-0212 上下文记忆基底机制·阶段 1（2026-12-12）**
+>
+> - 契约冻结：句柄/块/段定义、五个机制接口（地址空间/页表/Fault/驱逐/回写，策略槽标注）、
+>   双档组装流水线（强相关 pin + 弱相关缓存填充 + 全量存根）、无损公理（机制内无有损路径）、
+>   异常信号清单（working-set-overflow/closure-undercomputed/weak-cache-pressure/stale-revision）。
+> - 度量埋点（只观测不改行为）：装配事件新增按分区 token 分解（sectionTokenEstimates）；
+>   指标复算新增 substrateObservation（分解覆盖率=记账覆盖率近似 + 分区汇总，不把未知当零）；
+>   churn tracker 新增"缺席→再出现"计数（强相关块驱逐-召回的当前近似，阶段 2 句柄级替代）。
+> - 重构：分区切分抽取为共享纯函数 splitPromptByAssemblySection（tracker 与埋点同一口径）。
+> - 验证：新单测 5 条（含首现不计/未知不当零/零事件 null 反例）全绿；tsc/eslint 0。
