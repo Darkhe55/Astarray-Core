@@ -12,6 +12,11 @@ export default defineConfig({
   outDir: "dist",
   clean: true,
   sourcemap: true,
-  dts: false,
+  dts: {
+    // tsup 的 dts worker 内部会设置 baseUrl；TS6 将其列为弃用告警，这里只在声明构建期静默。
+    compilerOptions: {
+      ignoreDeprecations: "6.0",
+    },
+  },
   external: ["ink", "react", "react-dom"],
 });

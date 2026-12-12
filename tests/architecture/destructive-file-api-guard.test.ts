@@ -68,6 +68,14 @@ const ALLOWED_MODULES: Record<string, { tokens: AllowedTokens; reason: string }>
   "core/src/orchestration/continuation-receipt-store.ts": {
     tokens: ["writeFile"],
     reason: "恢复意图回执的元数据写入（状态目录，不含正文/凭据）",
+  },  /**
+   * astarray-dev（2026-12-11）：原始请求/返回日志的有界保留。
+   * 只删自身 `devtools/raw-exchanges/` 下**按保留策略过期/超量**的 JSONL
+   * （本机诊断数据，非用户内容）；写入用 appendFile 追加，不覆盖既有行。
+   */
+  "core/src/orchestration/raw-exchange-store.ts": {
+    tokens: ["rm"],
+    reason: "原始请求/返回诊断日志的保留裁剪：仅删自身日志目录的过期/超量 JSONL（非用户内容）",
   },  "core/src/bridge/mcp-egress-authorization-store.ts": {
     tokens: ["writeFile"],
     reason: "MCP 连接授权绑定与撤销状态的元数据写入（状态目录，不含项目内容）",

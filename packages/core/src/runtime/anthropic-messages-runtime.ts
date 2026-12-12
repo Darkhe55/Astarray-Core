@@ -32,6 +32,9 @@ import {
   describeProviderHttpFailure,
   describeProviderNetworkFailure,
 } from "./provider-failure.js";
+import {
+  createRawExchangeRecorder,
+} from "./raw-exchange-journal.js";
 // 复用既有适配器导出的协议标识与 API 版本，避免第二份定义漂移。
 import {
   ANTHROPIC_MESSAGES_API_VERSION,
@@ -82,7 +85,13 @@ interface AnthropicStreamEvent {
   type?: string;
   index?: number;
   content_block?: { type?: string; id?: string; name?: string };
-  delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string };
+  delta?: {
+    type?: string;
+    text?: string;
+    partial_json?: string;
+    stop_reason?: string;
+    thinking?: string;
+  };
   // `usage` 可为显式 null（与 OpenAI 兼容侧同一类厂商形态），故类型与判空都必须容忍。
   message?: { usage?: AnthropicUsagePayload | null };
   usage?: AnthropicUsagePayload | null;
@@ -142,6 +151,25 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
       agentRunInput.agentId +
       ":" +
       String(this.requestSequence);
+    /**
+     * astarray-dev：原始请求/返回采集（与 OpenAI 兼容侧同一纪律）。
+     * 关闭时不累积正文；开启时内存聚合后交给接收方排队写盘。
+     */
+    const rawRecorder = createRawExchangeRecorder({
+      requestIdentifier,
+      missionIdentifier: agentRunInput.missionId,
+      agentInstanceIdentifier: agentRunInput.agentId,
+      providerIdentifier:
+        this.options.providerIdentifier ?? ANTHROPIC_MESSAGES_PROTOCOL_NAME,
+      modelIdentifier: this.options.model,
+      requestBodyJson: serializedRequestBody,
+    });
+    /** 工具调用块与结束原因在 try 外声明，`finally` 才能拿到最终聚合结果。 */
+    const toolCallsByIndex = new Map<
+      number,
+      { id: string; name: string; arguments: string }
+    >();
+    let finalStopReason: string | null = null;
     const reportUsageOnce = async (): Promise<void> => {
       if (!hasStartedStream || hasReportedUsage) {
         return;
@@ -244,6 +272,7 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
           reason: error instanceof Error ? error.message : String(error),
         });
         if (cancellationSignal.aborted) {
+          rawRecorder.setOutcome("cancelled");
           yield {
             kind: "runFinished",
             agentId: agentRunInput.agentId,
@@ -268,15 +297,14 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
       }
 
       // 按 content block 累积：文本块直接转发；tool_use 块累积 id/name/部分 JSON。
-      const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
       const closedToolBlockIndices = new Set<number>();
       let hasMessageStart = false;
       let hasMessageStop = false;
-      let finalStopReason: string | null = null;
       hasStartedStream = true;
 
       for await (const event of readAnthropicStreamEvents(response.body)) {
         if (cancellationSignal.aborted) {
+          rawRecorder.setOutcome("cancelled");
           yield {
             kind: "runFinished",
             agentId: agentRunInput.agentId,
@@ -323,7 +351,18 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
         }
         if (event.type === "content_block_delta") {
           if (event.delta?.type === "text_delta" && event.delta.text !== undefined) {
+            rawRecorder.appendTextDelta(event.delta.text);
             yield { kind: "textDelta", deltaText: event.delta.text };
+            continue;
+          }
+          /**
+           * 扩展思考（extended thinking）：thinking_delta 与 OpenAI 兼容侧的
+           * reasoning_content 同义，统一走 reasoningDelta 事件并进原始采集；
+           * signature_delta 是签名校验材料，不是正文，忽略。
+           */
+          if (event.delta?.type === "thinking_delta" && event.delta.thinking !== undefined) {
+            rawRecorder.appendReasoningDelta(event.delta.thinking);
+            yield { kind: "reasoningDelta", deltaText: event.delta.thinking };
             continue;
           }
           if (event.delta?.type === "input_json_delta") {
@@ -462,6 +501,7 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
           reason: "tool-calls",
           detail: `请求工具调用 ${String(toolCallsByIndex.size)} 个`,
         };
+        rawRecorder.setOutcome("tool-calls");
         return;
       }
       // Anthropic 正常结束为 end_turn；stop_sequence 亦视为正常收尾。
@@ -484,6 +524,7 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
        * 而不是把取消伪装成协议/网络失败。
        */
       if (cancellationSignal.aborted) {
+        rawRecorder.setOutcome("cancelled");
         yield {
           kind: "runFinished",
           agentId: agentRunInput.agentId,
@@ -496,22 +537,37 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
        * AUDIT-REPAIR-01：超时与协议错误必须使用不同错误类别。
        * 只有内部超时（非外部取消）且尚未形成领域错误时才转成 provider-timeout。
        */
+      let finalError: unknown = error;
       if (
         abortController.signal.aborted &&
         !cancellationSignal.aborted &&
         !(error instanceof DomainError)
       ) {
-        throw new DomainError(
+        finalError = new DomainError(
           "provider-timeout",
           `Provider 流在超时内未完成（${String(this.options.requestTimeoutMilliseconds)}ms）。`,
         );
       }
-      throw error;
+      rawRecorder.captureError(finalError);
+      throw finalError;
     } finally {
       clearTimeout(timeoutHandle);
       cancellationSignal.removeEventListener("abort", cancellationListener);
       // 无论正常收尾还是取消，只要拿到过流就把用量事实交给观测端口（幂等，只报一次）。
       await reportUsageOnce();
+      rawRecorder.recordOnce({
+        finishReason: finalStopReason,
+        toolCalls: [...toolCallsByIndex.values()].map((toolCall) => ({
+          id: toolCall.id,
+          name: toolCall.name,
+          argumentsJson: toolCall.arguments,
+        })),
+        usage: {
+          inputTokenCount: observedInputTokenCount,
+          outputTokenCount: observedOutputTokenCount,
+          cachedInputTokenCount: observedCachedInputTokenCount,
+        },
+      });
     }
   }
 }

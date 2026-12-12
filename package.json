@@ -12,6 +12,7 @@
   },
   "exports": {
     ".": {
+      "types": "./dist/public-sdk.d.ts",
       "import": "./dist/public-sdk.js"
     }
   },

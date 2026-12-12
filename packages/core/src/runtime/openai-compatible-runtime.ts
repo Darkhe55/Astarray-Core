@@ -29,6 +29,9 @@ import {
   describeProviderHttpFailure,
   describeProviderNetworkFailure,
 } from "./provider-failure.js";
+import {
+  createRawExchangeRecorder,
+} from "./raw-exchange-journal.js";
 
 export interface OpenAiCompatibleRuntimeOptions {
   baseUrl: string;
@@ -129,6 +132,24 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
       agentRunInput.agentId +
       ":" +
       String(this.requestSequence);
+    /**
+     * astarray-dev：原始请求/返回采集（缺省关闭；由装配层 `public-sdk` 安装接收方）。
+     * 关闭时**不累积正文**；开启时也只是在内存里聚合，最终交给接收方排队写盘。
+     */
+    const rawRecorder = createRawExchangeRecorder({
+      requestIdentifier,
+      missionIdentifier: agentRunInput.missionId,
+      agentInstanceIdentifier: agentRunInput.agentId,
+      providerIdentifier: this.options.providerIdentifier ?? "openai-compatible",
+      modelIdentifier: this.options.model,
+      requestBodyJson: serializedRequestBody,
+    });
+    /** 工具调用与结束原因在 try 外声明，`finally` 才能拿到最终聚合结果。 */
+    const accumulatedToolCalls = new Map<
+      number,
+      { id: string; name: string; arguments: string }
+    >();
+    let finalFinishReason: string | null = null;
     const reportUsageOnce = async (): Promise<void> => {
       if (!hasStartedStream || hasReportedUsage) {
         return;
@@ -214,6 +235,7 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
         });
         // 只有调用方取消才算 cancelled；本适配器超时（abortController）必须报超时失败。
         if (cancellationSignal.aborted) {
+          rawRecorder.setOutcome("cancelled");
           yield {
             kind: "runFinished",
             agentId: agentRunInput.agentId,
@@ -239,14 +261,10 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
         throw await describeProviderHttpFailure(response);
       }
       const chunks = readOpenAiStreamChunks(response.body);
-      const accumulatedToolCalls = new Map<
-        number,
-        { id: string; name: string; arguments: string }
-      >();
-      let finalFinishReason: string | null = null;
       hasStartedStream = true;
       for await (const chunk of chunks) {
         if (cancellationSignal.aborted) {
+          rawRecorder.setOutcome("cancelled");
           yield {
             kind: "runFinished",
             agentId: agentRunInput.agentId,
@@ -282,6 +300,7 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
         }
         const delta = choice.delta;
         if (delta?.content !== undefined && delta.content !== null) {
+          rawRecorder.appendTextDelta(delta.content);
           yield { kind: "textDelta", deltaText: delta.content };
         }
         /**
@@ -300,6 +319,7 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
               ? reasoningDelta.reasoning
               : null;
         if (reasoningText !== null && reasoningText !== "") {
+          rawRecorder.appendReasoningDelta(reasoningText);
           yield { kind: "reasoningDelta", deltaText: reasoningText };
         }
         for (const toolCallDelta of delta?.tool_calls ?? []) {
@@ -368,6 +388,7 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
         };
       }
       if (accumulatedToolCalls.size > 0) {
+        rawRecorder.setOutcome("tool-calls");
         yield {
           kind: "runFinished",
           agentId: agentRunInput.agentId,
@@ -389,11 +410,31 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
         "provider-timeout",
         `Provider 异常结束: finish_reason=${finalFinishReason ?? "未知"}`,
       );
+    } catch (error) {
+      /**
+       * 原始请求/返回采集：把**真实抛出的**错误记进记录（不改变原有错误语义）。
+       * 取消已在各返回点标记，这里只处理失败路径。
+       */
+      rawRecorder.captureError(error);
+      throw error;
     } finally {
       clearTimeout(timeoutHandle);
       cancellationSignal.removeEventListener("abort", cancellationListener);
       // 无论正常收尾还是取消，只要拿到过流就把用量事实交给观测端口（幂等，只报一次）。
       await reportUsageOnce();
+      rawRecorder.recordOnce({
+        finishReason: finalFinishReason,
+        toolCalls: [...accumulatedToolCalls.values()].map((toolCall) => ({
+          id: toolCall.id,
+          name: toolCall.name,
+          argumentsJson: toolCall.arguments,
+        })),
+        usage: {
+          inputTokenCount: observedInputTokenCount,
+          outputTokenCount: observedOutputTokenCount,
+          cachedInputTokenCount: observedCachedInputTokenCount,
+        },
+      });
     }
   }
 }

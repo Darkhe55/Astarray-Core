@@ -92,6 +92,11 @@ import type { ParameterAuthorizationRule } from "./tools/parameter-authorization
 
 // 装配层内部使用（不是再导出）：把真实用量观测接到账目存储上（2026-10-06 接线）。
 import { createProviderUsageLedgerObserver } from "./orchestration/provider-usage-ledger-observer.js";
+import {
+  RawExchangeStore,
+  createRawExchangeSink,
+} from "./orchestration/raw-exchange-store.js";
+import { setRawExchangeSink } from "./runtime/raw-exchange-journal.js";
 // GUI-02-02：存档域目录名是 `sanitizePathSegment` 的转义形式，列表返回时必须解码回身份。
 import { decodePathSegment } from "./orchestration/work-archive-store.js";
 // GUI-02-01 片②：权限询问的请求实体与公共事件（门面统一负责"登记 + 广播"）。
@@ -2052,6 +2057,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           agentInstanceId: string | null;
         }) => Promise<MissionRuntimeLease | null>)
       | undefined;
+    /** 本门面安装的原始请求/返回存储（null ⇒ 未安装）；shutdown 时卸载并 flush。 */
+    let rawExchangeStore: RawExchangeStore | null = null;
     if (runtimeKind === "provider") {
       const registry = options.providerRuntimeRegistry;
       if (registry === undefined) {
@@ -2076,6 +2083,21 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         const providerUsageObserver = createProviderUsageLedgerObserver({
           store: new UsageLedgerStore({ baseDirectory: options.stateDirectory }),
         });
+        /**
+         * astarray-dev（2026-12-11）：**原始请求/返回**落盘。
+         *
+         * 只在 provider 模式下安装；`ASTARRAY_RAW_EXCHANGE_LOG=0` 可显式关闭。
+         * 落盘为 `<state>/devtools/raw-exchanges/*.jsonl`，有界保留在 store 内处理；
+         * 采集失败不影响任何模型请求（运行时侧吞掉异常）。
+         * store 交给门面持有：`shutdown()` 时卸载接收方并 flush 排队写入，
+         * 避免门面关闭后记录仍写入旧状态目录。
+         */
+        if (process.env["ASTARRAY_RAW_EXCHANGE_LOG"] !== "0") {
+          rawExchangeStore = new RawExchangeStore({
+            baseDirectory: options.stateDirectory,
+          });
+          setRawExchangeSink(createRawExchangeSink(rawExchangeStore));
+        }
         const resolved = await registry.resolveRuntime({
           providerId: provider.providerId,
           modelIdentifier: provider.modelIdentifier,
@@ -2420,6 +2442,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           }
         };
       } catch (error) {
+        /** 装配失败即没有门面可 shutdown：这里卸载已安装的采集接收方，避免泄漏。 */
+        if (rawExchangeStore !== null) {
+          setRawExchangeSink(null);
+          await rawExchangeStore.flush().catch(() => undefined);
+        }
         if (error instanceof ProviderConfigurationError) {
           throw new PublicApplicationError(error.errorCode, error.message);
         }
@@ -2603,6 +2630,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ? {}
         : { gitIntegration: options.gitIntegration }),
       modelCandidates: modelCandidatesForFacade,
+      rawExchangeStore,
           toolDocumentationRegistry: options.toolDocumentationRegistry,
       statusPollIntervalMilliseconds: options.statusPollIntervalMilliseconds ?? 25,
       stateDirectory: options.stateDirectory,
@@ -2891,6 +2919,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     modelIdentifier: string;
     configurationId?: string;
   }>;
+  /** astarray-dev：本门面安装的原始请求/返回存储（null ⇒ 未安装）。 */
+  private readonly rawExchangeStore: RawExchangeStore | null;
 
   constructor(
 
@@ -2913,6 +2943,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         modelIdentifier: string;
         configurationId?: string;
       }>;
+      /** astarray-dev：本门面安装的原始请求/返回存储（null/缺省 ⇒ 未安装）；shutdown 时卸载并 flush。 */
+      rawExchangeStore?: RawExchangeStore | null;
   /**
    * G4（2026-11-08 第 281 轮）：**工具公开用法登记**（缺省空 ⇒ 不注入任何说明）。
    *
@@ -2926,6 +2958,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       options.statusPollIntervalMilliseconds ?? 25;
     this.stateDirectory = options.stateDirectory ?? null;
     this.modelCandidates = options.modelCandidates ?? [];
+    this.rawExchangeStore = options.rawExchangeStore ?? null;
     this.gitIntegration = options.gitIntegration ?? null;
     this.crossProjectResourceIo = options.crossProjectResourceIo ?? null;
     /**
@@ -7999,6 +8032,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       return;
     }
     this.isClosedFlag = true;
+    /**
+     * astarray-dev：卸载本门面安装的原始请求/返回接收方并 flush 排队写入。
+     * 不卸载的话，门面关闭后同进程的运行时记录仍会写入本门面的状态目录。
+     */
+    if (this.rawExchangeStore !== null) {
+      setRawExchangeSink(null);
+      await this.rawExchangeStore.flush().catch(() => undefined);
+    }
     for (const [sessionId, state] of this.sessionStates) {
       state.status = "closed";
       this.emit({
