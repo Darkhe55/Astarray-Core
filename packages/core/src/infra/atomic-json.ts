@@ -72,7 +72,7 @@ export async function writeAtomicJson(
  * - 非可重试错误码**立即**抛出，不掩盖真实错误；
  * - 预算耗尽后照旧抛出最后一次错误，不静默吞掉。
  */
-async function renameWithRetryOnWindowsContention(
+export async function renameWithRetryOnWindowsContention(
   tempFilePath: string,
   targetFilePath: string,
 ): Promise<void> {

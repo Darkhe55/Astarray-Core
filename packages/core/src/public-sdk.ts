@@ -8301,6 +8301,24 @@ export { ProjectRelocationController } from "./orchestration/project-relocation-
 export { ProjectLocationRegistrationStore } from "./orchestration/project-location-registration-store.js";
 export { classifyProjectRelocation } from "./orchestration/project-relocation-classification.js";
 
+/**
+ * ADR-0211（2026-12-12）：项目痕迹搬迁——把 agent 记忆/运行历史/对话历史/上下文图等
+ * 工作痕迹从项目内状态目录（历史布局 `<项目>/.astarray/`）整体搬到软件自有状态目录；
+ * fail-closed（目标已有不同内容 ⇒ 冲突报告，绝不覆盖），move 模式校验一致后才删源。
+ */
+export {
+  PROJECT_TRACE_DEFAULT_EXCLUDED_PATHS,
+  PROJECT_TRACE_WALK_FILE_LIMIT,
+  relocateProjectTraces,
+} from "./orchestration/project-trace-relocation-service.js";
+export type {
+  ProjectTraceConflict,
+  ProjectTraceConflictReason,
+  ProjectTraceRelocationInput,
+  ProjectTraceRelocationMode,
+  ProjectTraceRelocationReport,
+} from "./orchestration/project-trace-relocation-service.js";
+
 
 
 

@@ -194,6 +194,11 @@ export type DomainErrorCode =
   /** LESSON-01-03（2026-11-30）：经验记录存档层——跨个体写入与损坏文件。 */
   | "lesson-cross-agent-write-forbidden"
   | "lesson-record-corrupted"
+  /**
+   * 项目痕迹搬迁（2026-12-12）：源/目标目录非法（相同、互相包含或目标不可写前的输入校验失败）。
+   * 校验失败发生在任何写盘之前，不产生副作用。
+   */
+  | "project-trace-relocation-invalid"
   | "unknown";
 
 export class DomainError extends Error {

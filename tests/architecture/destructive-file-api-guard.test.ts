@@ -76,6 +76,18 @@ const ALLOWED_MODULES: Record<string, { tokens: AllowedTokens; reason: string }>
   "core/src/orchestration/raw-exchange-store.ts": {
     tokens: ["rm"],
     reason: "原始请求/返回诊断日志的保留裁剪：仅删自身日志目录的过期/超量 JSONL（非用户内容）",
+  },
+  /**
+   * ADR-0211（2026-12-12）：项目痕迹搬迁。
+   * 理由：copyFile 只写**目标侧**临时文件（随即由 atomic-json 的 rename 提交，
+   * 临时文件清理复用同模块纪律）；rm 只删除**已成功搬迁且写后字节校验一致**的
+   * 源侧痕迹文件（含目标侧已有字节一致副本的冗余源文件）；冲突文件双方都不动。
+   * 不覆盖任何目标已有内容，不触碰项目源码与 envs/ 运行环境。
+   */
+  "core/src/orchestration/project-trace-relocation-service.ts": {
+    tokens: ["copyFile", "rm"],
+    reason:
+      "项目痕迹搬迁：copyFile 仅写目标侧临时文件；rm 仅删已搬迁并字节校验一致的源侧痕迹（冲突不动）",
   },  "core/src/bridge/mcp-egress-authorization-store.ts": {
     tokens: ["writeFile"],
     reason: "MCP 连接授权绑定与撤销状态的元数据写入（状态目录，不含项目内容）",

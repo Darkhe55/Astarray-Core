@@ -9823,3 +9823,13 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 > - 门禁：typecheck/lint 0；中心任务相关 10 文件 45 用例 ×3 轮全过。
 
 
+> **ADR-0211 项目痕迹搬迁（2026-12-12）**
+>
+> - 新增 `orchestration/project-trace-relocation-service.ts`：把 agent 记忆/运行历史/对话历史/上下文图等
+>   工作痕迹从项目内 `.astarray/` 搬到软件自有状态目录；fail-closed（目标同名不同内容 ⇒ 冲突不覆盖），
+>   move 模式写后字节校验一致才删源，幂等可重跑；默认排除 `envs/`（运行环境属项目可用文件，用户裁决）。
+> - 污染源定位：core 全部 store 以注入 stateDirectory 为根，真正入口是 GUI CLI 缺省 `.astarray`
+>   （相对 cwd）；已改为 `astarrayStateDirectory()`（Astarray-UI 仓），与 TUI/桌面端对齐。
+> - SDK 经 public-sdk 再导出；架构守卫白名单新增条目（copyFile 只写目标侧临时文件、rm 只删校验一致的源痕迹）。
+> - 验证：新增单测 9 条（含冲突/包含关系/超限/符号链接反例）全绿；全量回归 7007 通过 / 5 失败
+>   （与外国基线一致：exec01-02 本机环境 ×2、并行在制品 audit01 ×2 + experiment-catalog ×1）。
