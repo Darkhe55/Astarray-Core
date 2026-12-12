@@ -5,6 +5,7 @@
  * API key 绝不进入日志/错误/事件：错误消息仅含稳定领域信息。
  */
 import { DomainError } from "../core/errors.js";
+import { extractToolCallAnnotations } from "./tool-call-annotations.js";
 import path from "node:path";
 import { appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -380,11 +381,17 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
         }
       }
       for (const toolCall of accumulatedToolCalls.values()) {
+        const annotations = extractToolCallAnnotations(toolCall.arguments);
         yield {
           kind: "toolCallRequested",
           callId: toolCall.id,
           toolName: toolCall.name,
-          argumentsJson: toolCall.arguments,
+          argumentsJson: annotations.argumentsJson,
+          ...(annotations.estimatedDurationMilliseconds === undefined
+            ? {}
+            : { estimatedDurationMilliseconds: annotations.estimatedDurationMilliseconds }),
+          ...(annotations.dependsOn === undefined ? {} : { dependsOn: annotations.dependsOn }),
+          ...(annotations.inputFrom === undefined ? {} : { inputFrom: annotations.inputFrom }),
         };
       }
       if (accumulatedToolCalls.size > 0) {

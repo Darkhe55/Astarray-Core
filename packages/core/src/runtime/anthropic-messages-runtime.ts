@@ -15,6 +15,7 @@
  * API key 绝不进入日志/错误/事件：错误消息只含稳定领域信息。
  */
 import { DomainError } from "../core/errors.js";
+import { extractToolCallAnnotations } from "./tool-call-annotations.js";
 import {
   DEFAULT_PROVIDER_EGRESS_SCAN_MODE,
   applyProviderEgressScan,
@@ -488,11 +489,17 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
           validatedToolCalls.push(toolCall);
         }
         for (const toolCall of validatedToolCalls) {
+          const annotations = extractToolCallAnnotations(toolCall.arguments);
           yield {
             kind: "toolCallRequested",
             callId: toolCall.id,
             toolName: toolCall.name,
-            argumentsJson: toolCall.arguments,
+            argumentsJson: annotations.argumentsJson,
+            ...(annotations.estimatedDurationMilliseconds === undefined
+              ? {}
+              : { estimatedDurationMilliseconds: annotations.estimatedDurationMilliseconds }),
+            ...(annotations.dependsOn === undefined ? {} : { dependsOn: annotations.dependsOn }),
+            ...(annotations.inputFrom === undefined ? {} : { inputFrom: annotations.inputFrom }),
           };
         }
         yield {
