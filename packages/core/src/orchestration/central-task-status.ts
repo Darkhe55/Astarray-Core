@@ -11,7 +11,12 @@ import {
   buildCenterTaskContext,
 } from "./central-task-context.js";
 import type { CenterTaskContext } from "./central-task-contract.js";
-import { CentralTaskStore, type CentralTaskSequenceDocument } from "./central-task-store.js";
+import {
+  CENTRAL_TASK_DEFER_AUTO_RESET_LIMIT,
+  CentralTaskStore,
+  type CentralTaskSequenceDocument,
+  type DeferredTaskSummary,
+} from "./central-task-store.js";
 
 export interface CentralTaskStatusView {
   readonly sequenceId: string;
@@ -29,6 +34,27 @@ export interface CentralTaskStatusView {
     readonly reason: string;
     readonly isAutomatic: boolean;
   } | null;
+  /**
+   * 当前挂起的顺延任务（空 ⇒ 无顺延）。
+   * 全顺延（无 active/retry-wait 且本列表非空）时 status 为 idle 但本列表非空——
+   * "空闲"与"全部顺延"由此可区分；autoResetExhausted 的任务只能人工激活。
+   */
+  readonly deferredTasks: ReadonlyArray<DeferredTaskSummary>;
+}
+
+function collectDeferredTasks(
+  document: CentralTaskSequenceDocument,
+): DeferredTaskSummary[] {
+  return document.nodes
+    .filter((node) => node.status === "deferred")
+    .map((node) => ({
+      taskId: node.taskId,
+      title: node.title,
+      deferCount: node.deferCount ?? 0,
+      lastDeferReason: node.lastDeferReason ?? null,
+      autoResetExhausted:
+        (node.deferCount ?? 0) >= CENTRAL_TASK_DEFER_AUTO_RESET_LIMIT,
+    }));
 }
 
 function retryReason(retryClass: string): string {
@@ -51,6 +77,7 @@ function retryReason(retryClass: string): string {
 export function buildCentralTaskStatus(
   document: CentralTaskSequenceDocument,
 ): CentralTaskStatusView {
+  const deferredTasks = collectDeferredTasks(document);
   const active = document.nodes.find((node) => node.status === "active");
   const waiting = document.nodes.find((node) => node.status === "retry-wait");
   if (active !== undefined) {
@@ -65,6 +92,7 @@ export function buildCentralTaskStatus(
       closureRequiredOnReentry: context.closureRequiredOnReentry,
       neighbors: context.neighborTasks,
       retry: null,
+      deferredTasks,
     };
   }
   if (waiting !== undefined) {
@@ -92,6 +120,7 @@ export function buildCentralTaskStatus(
               reason: retryReason(retry.retryClass),
               isAutomatic: retry.isAutomatic,
             },
+      deferredTasks,
     };
   }
   return {
@@ -104,6 +133,7 @@ export function buildCentralTaskStatus(
     closureRequiredOnReentry: false,
     neighbors: [],
     retry: null,
+    deferredTasks,
   };
 }
 

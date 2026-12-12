@@ -99,6 +99,20 @@ closeCentralTask({
      - `next`：移到序列下一个可执行位置；
      - `keep`：保留当前位置，等待条件或发布者处理；
    - 任务未被归档，不释放后继依赖；发布者可重新激活。
+   - **顺延重置（2026-12-12 用户决策）**：
+     - 同一序列内任一任务 `complete` ⇒ 在**同一事务**内把所有未达上限的 `deferred`
+       节点重置回 `pending`（"另一任务成功改变了项目状态，条件可能已满足"）；
+       `adjust` 不触发重置（替代任务本身已入队）；
+     - 位置语义在重置时落地：`next` 保留原 `createdAtIso`（同优先级最前）；
+       `keep` 以重新激活时间排就绪队尾；
+     - 每个节点记录 `deferCount`/`lastDeferReason`/`lastDeferPosition`/`lastReactivatedAtIso`，
+       闭合记录持久化 `blockReason`/`deferredPosition`；
+     - **自动重置上限 3 次**：用尽的节点保持 `deferred`，只能由发布者/用户经
+       `reactivateDeferredTask` 显式激活（防"重置→条件仍不足→再顺延"乒乓活锁）；
+       上限不阻止 defer 本身（未闭合不得抽下一任务，拒绝闭合即构造性死锁）；
+     - 没有可抽取的 pending 但仍有顺延任务时，抽取返回 `only-deferred`（携带任务摘要与
+       缺口），循环进入空闲/等待事件，**不得**忙轮询或自动拉起顺延任务；
+       状态视图以 `deferredTasks` 呈报，使"全顺延"与"全完成"可区分。
 3. `closureMode=adjust`：
    - 必须提供 `adjustedTask.title/content/reason`；
    - 必须提供发布者答复；
@@ -270,7 +284,9 @@ isAutomatic
 
 - 闭合前不得抽取下一任务；
 - `adjust` 后立即把新任务作为下一中心任务；
-- `defer` 后根据位置选择下一可执行节点；
+- `defer` 后根据位置选择下一可执行节点；顺延任务的唤醒源只有**两个事件**：
+  同序列另一任务 `complete`（事务内重置，见 §3.3）与发布者/用户显式激活；
+  不顺延任务配定时器、不做忙轮询重试；
 - 没有可执行节点时进入空闲/等待事件，不忙轮询。
 
 ## 4. 不变量

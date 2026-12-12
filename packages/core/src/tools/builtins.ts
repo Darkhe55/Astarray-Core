@@ -442,7 +442,10 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
   },
   {
     name: "closeCentralTask",
-    summary: "闭合当前中心任务（complete/defer/adjust）；必须引用已登记的发布者答复",
+    summary:
+      "闭合当前中心任务（complete/defer/adjust）；必须引用已登记的发布者答复。" +
+      "complete 会同时把所有顺延任务重置回待执行；defer 的条件缺口会持久化，" +
+      "顺延任务在下次有任务完成时被重新激活（同一任务最多自动激活 3 次）",
     category: "restricted",
     mutationKind: "none",
     backupPolicy: "not-required",

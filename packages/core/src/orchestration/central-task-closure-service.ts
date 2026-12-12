@@ -135,6 +135,10 @@ export class CentralTaskClosureService {
       supersededByTaskId: adjustedTaskId,
       adjustedTaskId,
       auditRevision: document.revision + 1,
+      // defer 的条件缺口与位置语义随记录持久化（此前校验后丢弃，重新激活时无从查起）。
+      blockReason: request.closureMode === "defer" ? (request.blockReason ?? null) : null,
+      deferredPosition:
+        request.closureMode === "defer" ? (request.deferredPosition ?? null) : null,
     };
     const updated = await this.store.closeCentralTask({
       ownerAgentInstanceId: input.ownerAgentInstanceId,

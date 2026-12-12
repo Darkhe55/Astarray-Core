@@ -124,6 +124,12 @@ export const centralTaskClosureRecordSchema = z
     supersededByTaskId: z.string().min(1).nullable(),
     adjustedTaskId: z.string().min(1).nullable(),
     auditRevision: z.number().int().min(0),
+    /**
+     * defer 闭合的条件缺口与位置语义（2026-12-12 起持久化）。
+     * 此前只在输入侧校验、记录里丢弃；旧闭合记录没有这两字段 ⇒ 读取方按缺失处理。
+     */
+    blockReason: z.string().min(1).nullable().optional(),
+    deferredPosition: deferredPositionSchema.nullable().optional(),
   })
   .superRefine((value, context) => {
     if (value.closureMode === "complete" && value.archivedAtIso === null) {
@@ -190,6 +196,9 @@ export const centerTaskContextSchema = z
       taskId: z.string().min(1),
       title: z.string().min(1),
       status: z.literal("active"),
+      /** 重新激活后带给模型：此前顺延次数与最近一次条件缺口（未曾顺延 ⇒ 缺省）。 */
+      deferCount: z.number().int().min(0).optional(),
+      lastDeferReason: z.string().min(1).nullable().optional(),
     }),
     neighborTasks: z.array(centerTaskNeighborSchema),
     allowedMutationTaskIds: z.array(z.string().min(1)),

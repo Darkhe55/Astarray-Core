@@ -26,12 +26,23 @@ import {
   type CentralTaskClosureRecord,
   type CentralTaskStatus,
   type CloseCentralTaskInput,
+  type DeferredPosition,
   type PublisherReply,
   type RetryClass,
   type RetryState,
 } from "./central-task-contract.js";
 
 export const CENTRAL_TASK_SCHEMA_VERSION = 1;
+
+/**
+ * 顺延任务被"完成事件"自动重新激活的次数上限（2026-12-12 用户决策）。
+ *
+ * 达到上限后任务保持 deferred，只能由发布者/用户经 `reactivateDeferredTask`
+ * 显式激活——防止"完成 → 重置 → 条件仍不足 → 再顺延"的乒乓活锁。
+ * 注意上限**不**阻止 defer 本身：未闭合不得抽取下一任务（ADR-0209 §3.6），
+ * 拒绝闭合会构造出"不能完成也不能顺延"的死锁。
+ */
+export const CENTRAL_TASK_DEFER_AUTO_RESET_LIMIT = 3;
 
 export interface CentralTaskNode {
   readonly taskId: string;
@@ -47,6 +58,16 @@ export interface CentralTaskNode {
   readonly lastCenterEntryAtIso: string | null;
   readonly externalReference?: string | null;
   readonly retryState?: RetryState;
+  /** 顺延次数（defer 闭合时 +1；缺省/缺失按 0）。 */
+  readonly deferCount?: number;
+  /** 最近一次顺延的条件缺口（供重新激活后的上下文二次判断；缺省 ⇒ 未曾顺延或旧文档）。 */
+  readonly lastDeferReason?: string | null;
+  /** 最近一次顺延时间。 */
+  readonly lastDeferredAtIso?: string | null;
+  /** 最近一次顺延的位置语义：next=重置后尽快重试；keep=重置后排就绪队尾等待条件。 */
+  readonly lastDeferPosition?: DeferredPosition;
+  /** 最近一次被重新激活（完成事件重置或发布者激活）的时间；keep 类任务以此排就绪队尾。 */
+  readonly lastReactivatedAtIso?: string | null;
 }
 
 export interface CentralTaskArchiveRecord {
@@ -69,10 +90,29 @@ export interface CentralTaskSequenceDocument {
   readonly updatedAtIso: string;
 }
 
+/** 顺延任务的只读摘要（only-deferred 结果与状态视图共用；不含正文）。 */
+export interface DeferredTaskSummary {
+  readonly taskId: string;
+  readonly title: string;
+  readonly deferCount: number;
+  readonly lastDeferReason: string | null;
+  /** true ⇒ 自动重置次数已用尽，只能靠发布者/用户显式激活。 */
+  readonly autoResetExhausted: boolean;
+}
+
 export type ClaimCenterTaskResult =
   | { readonly kind: "claimed"; readonly document: CentralTaskSequenceDocument; readonly taskId: string }
   | { readonly kind: "active-exists"; readonly taskId: string }
   | { readonly kind: "retry-wait-exists"; readonly taskId: string }
+  | {
+      /**
+       * 没有可抽取的 pending 任务、但仍有顺延任务挂着。
+       * 调用方应进入空闲/等待事件（ADR-0209 §3.10），不得忙轮询，
+       * 也不得把顺延任务自动拉起来——唤醒源只有"另一任务完成"或发布者激活。
+       */
+      readonly kind: "only-deferred";
+      readonly deferredTasks: ReadonlyArray<DeferredTaskSummary>;
+    }
   | { readonly kind: "no-ready-task" };
 
 function safeSegment(value: string): string {
@@ -281,6 +321,16 @@ export class CentralTaskStore {
         return { kind: "retry-wait-exists", taskId: waiting.taskId };
       }
       const satisfiedIds = new Set(current.archive.map((record) => record.task.taskId));
+      /**
+       * 就绪排序：优先级层级 → 有效就绪时间。
+       * 顺延位置语义在此落地：`keep` 类任务被重新激活后排就绪队尾
+       * （用 lastReactivatedAtIso），`next` 类保留原 createdAtIso（同层级最前）。
+       */
+      const effectiveReadyAtIso = (node: CentralTaskNode): string =>
+        node.lastDeferPosition === "keep" &&
+        typeof node.lastReactivatedAtIso === "string"
+          ? node.lastReactivatedAtIso
+          : node.createdAtIso;
       const ready = current.nodes
         .filter(
           (node) =>
@@ -289,11 +339,24 @@ export class CentralTaskStore {
         )
         .sort((left, right) =>
           left.priorityTier === right.priorityTier
-            ? left.createdAtIso.localeCompare(right.createdAtIso)
+            ? effectiveReadyAtIso(left).localeCompare(effectiveReadyAtIso(right))
             : left.priorityTier - right.priorityTier,
         );
       const selected = ready[0];
       if (selected === undefined) {
+        const deferredTasks = current.nodes
+          .filter((node) => node.status === "deferred")
+          .map((node) => ({
+            taskId: node.taskId,
+            title: node.title,
+            deferCount: node.deferCount ?? 0,
+            lastDeferReason: node.lastDeferReason ?? null,
+            autoResetExhausted:
+              (node.deferCount ?? 0) >= CENTRAL_TASK_DEFER_AUTO_RESET_LIMIT,
+          }));
+        if (deferredTasks.length > 0) {
+          return { kind: "only-deferred", deferredTasks };
+        }
         return { kind: "no-ready-task" };
       }
       const claimed: CentralTaskNode = {
@@ -530,15 +593,32 @@ export class CentralTaskStore {
         closure.closureMode === "complete"
           ? this.archiveTask(current, node.taskId, closure, input.nowIso)
           : closure.closureMode === "defer"
-            ? {
-                ...current,
-                nodes: current.nodes.map((candidate) =>
-                  candidate.taskId === node.taskId
-                    ? { ...candidate, status: "deferred" as const, updatedAtIso: input.nowIso }
-                    : candidate,
-                ),
-                closures: [...current.closures, closure],
-              }
+            ? (() => {
+                /**
+                 * 记录自洽化：闭合记录必须携带条件缺口与位置语义
+                 * （服务层已写入；直接构造闭合记录的调用方由这里从请求回填）。
+                 */
+                const recordedClosure: CentralTaskClosureRecord = {
+                  ...closure,
+                  blockReason: closure.blockReason ?? request.blockReason ?? null,
+                  deferredPosition:
+                    closure.deferredPosition ?? request.deferredPosition ?? null,
+                };
+                return {
+                  ...current,
+                  nodes: current.nodes.map((candidate) =>
+                    candidate.taskId === node.taskId
+                      ? CentralTaskStore.markDeferredNode(
+                          candidate,
+                          recordedClosure.blockReason ?? null,
+                          recordedClosure.deferredPosition ?? null,
+                          input.nowIso,
+                        )
+                      : candidate,
+                  ),
+                  closures: [...current.closures, recordedClosure],
+                };
+              })()
             : this.adjustTask(current, node, closure, request, input.nowIso);
       const document: CentralTaskSequenceDocument = {
         ...next,
@@ -598,6 +678,24 @@ export class CentralTaskStore {
     });
   }
 
+  /** defer 两处入口共用的节点打标：计数 +1、记录条件缺口与位置语义。 */
+  private static markDeferredNode(
+    node: CentralTaskNode,
+    blockReason: string | null,
+    deferredPosition: DeferredPosition | null,
+    nowIso: string,
+  ): CentralTaskNode {
+    return {
+      ...node,
+      status: "deferred",
+      updatedAtIso: nowIso,
+      deferCount: (node.deferCount ?? 0) + 1,
+      lastDeferReason: blockReason,
+      lastDeferredAtIso: nowIso,
+      ...(deferredPosition === null ? {} : { lastDeferPosition: deferredPosition }),
+    };
+  }
+
   async closeDeferred(input: {
     readonly ownerAgentInstanceId: string;
     readonly sequenceId: string;
@@ -618,10 +716,53 @@ export class CentralTaskStore {
         ...current,
         nodes: current.nodes.map((candidate) =>
           candidate.taskId === input.taskId
-            ? { ...candidate, status: "deferred", updatedAtIso: input.nowIso }
+            ? CentralTaskStore.markDeferredNode(
+                candidate,
+                closure.blockReason ?? null,
+                closure.deferredPosition ?? null,
+                input.nowIso,
+              )
             : candidate,
         ),
         closures: [...current.closures, closure],
+      };
+    });
+  }
+
+  /**
+   * 发布者控制面：显式重新激活一个 deferred 任务（非模型工具）。
+   *
+   * 这是自动重置次数用尽（或全顺延无完成事件）时的人工出口；
+   * 激活后按该任务 lastDeferPosition 参与就绪排序。
+   */
+  async reactivateDeferredTask(input: {
+    readonly ownerAgentInstanceId: string;
+    readonly sequenceId: string;
+    readonly expectedRevision: number;
+    readonly taskId: string;
+    readonly nowIso: string;
+  }): Promise<CentralTaskSequenceDocument> {
+    return await this.update(input, (current) => {
+      const node = current.nodes.find((candidate) => candidate.taskId === input.taskId);
+      if (node === undefined) throw new DomainError("central-task-not-found", "中心任务不存在");
+      if (node.status !== "deferred") {
+        throw new DomainError(
+          "central-task-not-deferred",
+          `只能重新激活 deferred 中心任务（当前 ${node.status}）`,
+        );
+      }
+      return {
+        ...current,
+        nodes: current.nodes.map((candidate) =>
+          candidate.taskId === input.taskId
+            ? {
+                ...candidate,
+                status: "pending" as const,
+                lastReactivatedAtIso: input.nowIso,
+                updatedAtIso: input.nowIso,
+              }
+            : candidate,
+        ),
       };
     });
   }
@@ -705,9 +846,28 @@ export class CentralTaskStore {
       archivedAtIso: nowIso,
       supersededByTaskId: closure.supersededByTaskId,
     };
+    /**
+     * 完成事件重置（2026-12-12 用户决策）：一个任务完成 ⇒ 项目状态已被成功改变，
+     * 所有顺延任务的条件可能已满足，在同一事务内清掉顺延标记（回到 pending）。
+     * 顺延次数达到 CENTRAL_TASK_DEFER_AUTO_RESET_LIMIT 的任务不再自动重置，
+     * 留在 deferred 等发布者/用户显式激活（防"重置→再顺延"乒乓活锁）。
+     */
+    const remainingNodes = current.nodes
+      .filter((candidate) => candidate.taskId !== taskId)
+      .map((candidate) =>
+        candidate.status === "deferred" &&
+        (candidate.deferCount ?? 0) < CENTRAL_TASK_DEFER_AUTO_RESET_LIMIT
+          ? {
+              ...candidate,
+              status: "pending" as const,
+              lastReactivatedAtIso: nowIso,
+              updatedAtIso: nowIso,
+            }
+          : candidate,
+      );
     return {
       ...current,
-      nodes: current.nodes.filter((candidate) => candidate.taskId !== taskId),
+      nodes: remainingNodes,
       archive: [...current.archive, record],
       closures: [...current.closures, closure],
     };

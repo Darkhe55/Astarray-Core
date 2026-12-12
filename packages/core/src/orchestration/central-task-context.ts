@@ -76,6 +76,13 @@ export function buildCenterTaskContext(
       taskId: center.taskId,
       title: center.title,
       status: "active",
+      // 重新激活的任务带上顺延历史：模型据此低成本判断条件是否已满足。
+      ...((center.deferCount ?? 0) > 0
+        ? {
+            deferCount: center.deferCount ?? 0,
+            lastDeferReason: center.lastDeferReason ?? null,
+          }
+        : {}),
     },
     neighborTasks,
     allowedMutationTaskIds: [center.taskId],
@@ -114,6 +121,16 @@ export function formatCenterTaskContext(context: CenterTaskContext): string {
   }
   if (context.closureInstruction !== null && context.closureInstruction !== undefined) {
     lines.push("", context.closureInstruction);
+  }
+  if (context.centerTask.deferCount !== undefined && context.centerTask.deferCount > 0) {
+    lines.push(
+      "",
+      "该任务此前已顺延 " +
+        String(context.centerTask.deferCount) +
+        " 次；上次条件缺口：" +
+        (context.centerTask.lastDeferReason ?? "（未记录）") +
+        "。若条件仍不足，请再次 closeCentralTask(defer) 并更新条件缺口说明。",
+    );
   }
   return lines.join("\n");
 }

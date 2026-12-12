@@ -9808,3 +9808,18 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   未装配 ⇒ 仍"命中即丢弃"；运行时已注入保险库。
 > - 反例 3 条（打码+揭示 / 无库拒绝 / 无胶囊不产占位符）；端到端补"每个 Provider 请求体不含原文"。
 > - 全量 1120 files / 6870+ tests 全过（详见提交记录）。
+
+> **2026-12-12 用户决策：中心任务顺延重置（ADR-0209 增补）**
+>
+> - 语义：同序列任一任务 `complete` ⇒ 同事务重置所有未达上限的 deferred 节点回 pending；
+>   顺延任务唤醒源只有"他任务完成"与发布者显式激活（`reactivateDeferredTask`），不配定时器、不忙轮询。
+> - 防锁：`deferCount` 上限 3 次（用尽后只能人工激活）；`deferredPosition` 落地
+>   （next=同优先级最前 / keep=重置后排就绪队尾）；`claimNextCenterTask` 新增 `only-deferred`
+>   结果，状态视图新增 `deferredTasks`，"全顺延"不再显示为普通空闲。
+> - 持久化补齐：节点记 `deferCount/lastDeferReason/lastDeferPosition/lastReactivatedAtIso`；
+>   闭合记录不再丢弃 `blockReason/deferredPosition`；重新激活的中心任务上下文带顺延历史。
+> - 反例：新单测 5 条 + 验收 ③（顺延→跳过→重置→再激活→完成）；顺手加固 ② 的异步时序等待
+>   （点火式 resume 用有界轮询代替单拍 setTimeout，并行负载下曾抖动）。
+> - 门禁：typecheck/lint 0；中心任务相关 10 文件 45 用例 ×3 轮全过。
+
+

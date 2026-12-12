@@ -123,6 +123,8 @@ export type DomainErrorCode =
   /** ADR-0209（2026-12-11）：中心任务不存在/非活动/闭合非法。 */
   | "central-task-not-found"
   | "central-task-not-active"
+  /** 重新激活仅接受 deferred 状态（2026-12-12）。 */
+  | "central-task-not-deferred"
   | "central-task-invalid-closure"
   | "task-priority-denied"
   | "context-pack-invalid"

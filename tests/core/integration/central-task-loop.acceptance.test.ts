@@ -192,8 +192,116 @@ describe("中心任务循环验收（C8）", () => {
     });
     now = "2026-12-11T05:00:00.000Z";
     timers[0]?.();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect((await store.read(owner, sequenceId))?.nodes[0]?.status).toBe("active");
+    /**
+     * resume 是"点火后异步落盘"（互斥锁 + 原子写，回调内 void 掉 Promise），
+     * 单个 setTimeout(0) 在并行负载下等不到写完 ⇒ 有界轮询代替固定等待。
+     */
+    let resumed = false;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      if ((await store.read(owner, sequenceId))?.nodes[0]?.status === "active") {
+        resumed = true;
+        break;
+      }
+    }
+    expect(resumed).toBe(true);
     scheduler.release();
+  });
+
+  it("③ 顺延 → 循环跳过 → 他任务完成重置 → 重新激活并完成", async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), "astarray-loop-defer-"));
+    directories.push(base);
+    const store = new CentralTaskStore({ stateDirectory: path.join(base, "state") });
+    const owner = "agent-worker";
+    const sequenceId = "central-agent-worker";
+    let id = 0;
+    let tick = 0;
+    const nowIso = () =>
+      "2026-12-12T00:00:" + String(++tick).padStart(2, "0") + ".000Z";
+    const service = new CentralTaskClosureService({
+      store,
+      nowIso,
+      createIdentifier: () => "id-" + String(++id),
+    });
+    await store.createSequence({ ownerAgentInstanceId: owner, sequenceId, nowIso: nowIso() });
+    let document = await store.addTask({
+      ownerAgentInstanceId: owner,
+      sequenceId,
+      expectedRevision: 0,
+      task: task("T-1"),
+    });
+    await store.addTask({
+      ownerAgentInstanceId: owner,
+      sequenceId,
+      expectedRevision: document.revision,
+      task: task("T-2"),
+    });
+
+    const closeActive = async (
+      mode: "complete" | "defer",
+    ): Promise<void> => {
+      const current = await store.read(owner, sequenceId);
+      const active = current?.nodes.find((node) => node.status === "active");
+      if (current === null || active === undefined) throw new Error("没有 active 中心任务");
+      const replied = await service.replyToTaskPublisher({
+        ownerAgentInstanceId: owner,
+        sequenceId,
+        expectedRevision: current.revision,
+        taskId: active.taskId,
+        summary: mode === "complete" ? "完成" : "条件不足",
+        status: mode === "complete" ? "completed" : "deferred",
+      });
+      await service.closeCentralTask({
+        ownerAgentInstanceId: owner,
+        sequenceId,
+        expectedRevision: replied.document.revision,
+        request: {
+          taskSequenceId: sequenceId,
+          ownerAgentInstanceId: owner,
+          centerTaskId: active.taskId,
+          expectedRevision: replied.document.revision,
+          closureMode: mode,
+          summary: mode === "complete" ? "完成" : "条件不足",
+          publisherReplyIdentifier: replied.reply.replyIdentifier,
+          ...(mode === "defer"
+            ? { deferredPosition: "next" as const, blockReason: "等待外部条件" }
+            : {}),
+        },
+      });
+    };
+    const claimNext = async () => {
+      const current = await store.read(owner, sequenceId);
+      return await store.claimNextCenterTask({
+        ownerAgentInstanceId: owner,
+        sequenceId,
+        expectedRevision: current?.revision ?? 0,
+        nowIso: nowIso(),
+      });
+    };
+
+    // T-1 条件不足 ⇒ 顺延；循环跳过它，抽取 T-2。
+    expect((await claimNext()).kind).toBe("claimed");
+    await closeActive("defer");
+    let view = buildCentralTaskStatus((await store.read(owner, sequenceId))!);
+    expect(view.deferredTasks).toHaveLength(1);
+    const second = await claimNext();
+    expect(second.kind).toBe("claimed");
+    if (second.kind !== "claimed") return;
+    expect(second.taskId).toBe("T-2");
+
+    // T-2 完成 ⇒ 同一事务内重置 T-1；循环重新抽取 T-1 并完成。
+    await closeActive("complete");
+    const third = await claimNext();
+    expect(third.kind).toBe("claimed");
+    if (third.kind !== "claimed") return;
+    expect(third.taskId).toBe("T-1");
+    await closeActive("complete");
+
+    document = (await store.read(owner, sequenceId))!;
+    expect(document.archive).toHaveLength(2);
+    view = buildCentralTaskStatus(document);
+    expect(view.status).toBe("idle");
+    expect(view.deferredTasks).toHaveLength(0);
+    expect((await claimNext()).kind).toBe("no-ready-task");
   });
 });
