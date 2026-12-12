@@ -2,6 +2,12 @@
 
 状态：`implemented-unverified`（2026-12-09 对账；原状态词不规范）**
 
+## 验收记录（2026-12-12）
+
+- 现状对账：启动恢复扫描/runner/facade/并发相关实现与 `startup-recovery-*` 测试入口均在。
+- L2 证据：`npx vitest run` 全部 `startup-recovery-*` + `resume02-*` → 19 files / 104 tests passed。
+- 结论：维持 `implemented-unverified`（缺 L3 真实启动恢复与 L4 人工验收）。
+- 下一步：真实重启一次，核对恢复扫描→runner→facade 全链路。
 > 2026-11-10 拆分归档：已验证的核心检查点见 [归档记录](archive/completed-checkpoints/STARTUP_RECOVERY_CORE_COMPLETED.md)。以下原始阶段记录保留，不作整卡验收通过依据；sequence-only 自动派发、默认启用口径及其余未验证边界仍在本卡跟进。早期“待做”与后续“已交付”须按时间和范围区分。
 
 日期：2026-11-05。状态：**四阶段 + GUI 已交付（2026-11-06 更正）**。
