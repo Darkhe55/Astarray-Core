@@ -62,7 +62,10 @@ describe("ContextSubstratePageTable", () => {
     events = [];
     table = new ContextSubstratePageTable({
       eventSink: (event) => {
-        events.push(event);
+        // 页表只发句柄事件；overflow 信号由召回流水线直接写 sink
+        if (event.eventType !== "working-set-overflow") {
+          events.push(event);
+        }
       },
     });
   });

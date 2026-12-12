@@ -9860,3 +9860,20 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   对账；事件 sink 异步写出且异常吞掉，绝不向装配链路抛错。
 > - 验证：新单测 14 条（含重复登记不重复事件/已驻留只发 hit/未知句柄不抛错/驱逐-召回再 fault/
 >   损坏行跳过等反例）全绿；destructive-file-api-guard 通过；tsc/eslint 0。
+
+
+> **ADR-0212 上下文记忆基底机制·阶段 3 fault 链路与双档组装（2026-12-12）**
+>
+> - fault 链路：新增 `context-substrate-fault-handler.ts`（dereference → L1 会话缓存 minor fault →
+>   L2/L3 端口 major fault，major 累计 recallCount 作晋升输入；全部未命中返回显式
+>   content-unavailable，不伪造内容不抛装配异常）；handle-fault 事件带 fetchPath 完成成本入账。
+> - 双档组装：新增 `context-substrate-recall-pipeline.ts`（点名块=强档 pin；上轮驻留未点名块
+>   按最冷优先填弱档预算）。缺省弱档预算 0 ⇒ 行为与此前逐字一致；强档超预算发
+>   working-set-overflow 信号，isWorkingSetOverflowBlockingEnabled 缺省 false ⇒ 只观测。
+> - 无损防线：注入文本与后备登记字节一致性校验，不一致 fail-closed 抛
+>   context-substrate-lossless-violation；强档取回失败抛 content-unavailable（不注入替身）。
+> - 隔离修正：syncResidency 按个体对账（消除交替装配互相驱逐的 fault 搅动）。
+> - 记账：装配运行事件新增 recalledBlockTierTokenEstimates（强/弱档 token 分解）；
+>   新选项 weakContextBlockBudgetTokens/recallStrongBudgetTokens/substrateSessionCacheTokenBudget。
+> - 验证：新单测 21 条（含缺省行为不变/篡改内容/取回失败/溢出阻塞/跨个体隔离等反例）全绿；
+>   tsc/eslint 0。

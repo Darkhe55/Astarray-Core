@@ -108,6 +108,8 @@ export interface AssembleContextPromptInput {
     readonly contextNodeIdentifier: string;
     readonly sourceRevision: number;
     readonly text: string;
+    /** ADR-0212 §1.2：强档（pin）/ 弱档（缓存填充）。缺省视为强档（旧行为）。 */
+    readonly tier?: "strong" | "weak";
   }>;
   /**
    * COMM-01（2026-11-14 用户裁决第 3 条）：**协调消息分区**。
@@ -159,13 +161,20 @@ export function mergeRecalledContextBlocks(
     readonly contextNodeIdentifier: string;
     readonly sourceRevision: number;
     readonly text: string;
+    readonly tier?: "strong" | "weak";
   }>,
   autoBlocks: ReadonlyArray<{
     readonly contextNodeIdentifier: string;
     readonly sourceRevision: number;
     readonly text: string;
+    readonly tier?: "strong" | "weak";
   }>,
-): Array<{ readonly contextNodeIdentifier: string; readonly sourceRevision: number; readonly text: string }> {
+): Array<{
+  readonly contextNodeIdentifier: string;
+  readonly sourceRevision: number;
+  readonly text: string;
+  readonly tier?: "strong" | "weak";
+}> {
   const merged = [...explicitBlocks];
   for (const candidate of autoBlocks) {
     if (
@@ -436,6 +445,7 @@ export interface ContextPromptProviderOptions {
       readonly contextNodeIdentifier: string;
       readonly sourceRevision: number;
       readonly text: string;
+      readonly tier?: "strong" | "weak";
     }>
   >;
   /**
@@ -461,6 +471,7 @@ export interface ContextPromptProviderOptions {
       readonly contextNodeIdentifier: string;
       readonly sourceRevision: number;
       readonly text: string;
+      readonly tier?: "strong" | "weak";
     }>
   >;
   /**
@@ -649,6 +660,13 @@ export function createContextPromptProvider(
     );
     const frontier = graph === null ? null : buildPromptActiveFrontier(graph);
     const runtimeEventSink = options.runtimeEventSink ?? null;
+    /**
+     * ADR-0212 §9（阶段 3）：召回块强/弱档分解（在召回块合并后填入；
+     * 缺省路径无档位标注 ⇒ 保持 undefined，事件与旧格式一致）。
+     */
+    let recalledTierTokenEstimates:
+      | { readonly strongTokens: number; readonly weakTokens: number }
+      | undefined;
     const emitRuntimeEvent = (assembled: AssembledContextPrompt): void => {
       if (runtimeEventSink === null) {
         return;
@@ -679,6 +697,9 @@ export function createContextPromptProvider(
         budgetPolicyRevision: budget.budgetPolicyRevision,
         effectiveBudgetTokens: effectiveHistoryTokenCount,
         sectionTokenEstimates,
+        ...(recalledTierTokenEstimates === undefined
+          ? {}
+          : { recalledBlockTierTokenEstimates: recalledTierTokenEstimates }),
       };
       void Promise.resolve(runtimeEventSink(event)).catch(() => {});
     };
@@ -756,6 +777,17 @@ export function createContextPromptProvider(
             missionTaskIdentifier: input.task.id,
           });
     const recalledContextBlocks = mergeRecalledContextBlocks(explicitRecallBlocks, autoRecallBlocks);
+    /** ADR-0212 §9（阶段 3）：有档位标注时按强/弱分解记账；全缺省 ⇒ 不填（旧行为）。 */
+    if (recalledContextBlocks.some((block) => block.tier !== undefined)) {
+      recalledTierTokenEstimates = {
+        strongTokens: recalledContextBlocks
+          .filter((block) => block.tier !== "weak")
+          .reduce((total, block) => total + estimateRecallTokenCount(block.text), 0),
+        weakTokens: recalledContextBlocks
+          .filter((block) => block.tier === "weak")
+          .reduce((total, block) => total + estimateRecallTokenCount(block.text), 0),
+      };
+    }
     const assembledRaw = assembleContextPrompt({
       ...(resolvedPack === null ? {} : { contextPacks: [resolvedPack] }),
       ...(recalledContextBlocks.length === 0 ? {} : { recalledContextBlocks }),

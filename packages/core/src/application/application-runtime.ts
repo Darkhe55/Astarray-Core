@@ -18,9 +18,7 @@ import { HistorySegmentLabelStore } from "../orchestration/history-segment-label
 import { InMemoryRecallIntentStore } from "../orchestration/in-memory-recall-intent-store.js";
 import { buildRecalledBlocksForNodes } from "../orchestration/context-recall-intent-blocks.js";
 import { planNextRecallIntent } from "../orchestration/context-recall-runtime-coordinator.js";
-import { mergeRecalledContextBlocks,
-  REQUIREMENT_EXPANDER_INSTRUCTION,
-} from "../orchestration/context-prompt-assembler.js";
+import { REQUIREMENT_EXPANDER_INSTRUCTION } from "../orchestration/context-prompt-assembler.js";
 import { createDeterministicHistorySegmentLabeler } from "../orchestration/history-segment-labeler.js";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
@@ -326,10 +324,7 @@ import { ExperimentSettingsStore } from "../orchestration/experiment-catalog.js"
 import { ToolPackageLifecycleService } from "../toolkit/tool-package-lifecycle-service.js";
 import { ToolPackageZipInstaller } from "../toolkit/tool-package-zip-installer.js";
 import { ContextClosureCapsuleStore } from "../orchestration/context-closure-capsule-store.js";
-import {
-  ContextRecallController,
-  estimateRecallTokenCount,
-} from "../orchestration/context-recall-controller.js";
+import { ContextRecallController } from "../orchestration/context-recall-controller.js";
 import { FileContextRecallLedgerStore } from "../orchestration/context-recall-ledger-store.js";
 import {
   HumanVerificationController,
@@ -363,8 +358,9 @@ import { RecalledContextBlockStore } from "../orchestration/recalled-context-blo
 import { ContextSubstrateEventStore } from "../orchestration/context-substrate-event-store.js";
 import {
   ContextSubstratePageTable,
-  deriveContextBlockHandle,
 } from "../orchestration/context-substrate-page-table.js";
+import { ContextSubstrateFaultHandler } from "../orchestration/context-substrate-fault-handler.js";
+import { runSubstrateRecallPipeline } from "../orchestration/context-substrate-recall-pipeline.js";
 import {
   createContextPromptProvider,
   type ContextPromptProvider,
@@ -1144,6 +1140,24 @@ export interface ApplicationRuntimeOptions {
   contextPromptProvider?: ContextPromptProvider;
   /** T09A-R1-02：Provider 可用输入空间（token）；缺省不缩减。 */
   modelInputSpaceTokens?: number | null;
+  /**
+   * ADR-0212 阶段 3：召回块**弱档填充预算**（token，缺省 0）。
+   * 0 ⇒ 与阶段 2 之前的行为逐字一致（上轮驻留块本轮未点名即驱逐）；
+   * > 0 ⇒ 未点名的驻留块按最冷优先填进预算（可随时驱逐的缓存档）。
+   */
+  weakContextBlockBudgetTokens?: number;
+  /**
+   * ADR-0212 阶段 3：召回块**强档容量预算**（token）。
+   * 缺省沿用 globalContextBudgetTokens ?? 4096；超出 ⇒ 发 working-set-overflow 信号。
+   */
+  recallStrongBudgetTokens?: number;
+  /**
+   * ADR-0212 阶段 3（缺省 false）：强档溢出是否**阻塞**本次组装。
+   * 缺省只发信号、不改装配行为；指标充分后可显式打开（ADR-0212 §5 第 2 步）。
+   */
+  isWorkingSetOverflowBlockingEnabled?: boolean;
+  /** ADR-0212 阶段 3：fault 链路 L1 会话缓存预算（token，缺省 4096；0 = 不缓存）。 */
+  substrateSessionCacheTokenBudget?: number;
   /** AUTH-SCOPE-03：显式登记的工程根（缺省为创建时 cwd；范围判定不再隐式读 cwd）。 */
   workspaceRootPath?: string;
   /** AUTH-SCOPE-03：登记工程根标识。 */
@@ -3269,6 +3283,14 @@ export async function createApplicationRuntime(
     eventSink: (event) => contextSubstrateEventStore.append(event),
   });
   /**
+   * ADR-0212 阶段 3：fault 链路（L1 会话缓存 → L2 后备 → L3 长期 → 显式 unavailable）。
+   * 取回端口按每次装配的候选集注入（见 recalledContextBlocksProvider）。
+   */
+  const contextSubstrateFaultHandler = new ContextSubstrateFaultHandler({
+    pageTable: contextSubstratePageTable,
+    sessionCacheTokenBudget: options.substrateSessionCacheTokenBudget ?? 4096,
+  });
+  /**
    * ALIGN-04-05（2026-10-28）：**胶囊 → 回访**的真实消费者。
    *
    * 此前胶囊只被写入、从未被读回；这里按调用者构造回访控制器（每个调用者独立账本，
@@ -3344,23 +3366,6 @@ export async function createApplicationRuntime(
           text: block.text,
         }));
         /**
-         * ADR-0212 阶段 2（只观测）：显式回访块登记为 L2 后备目录项。
-         * 句柄由内容身份派生，幂等登记不改变装配输出。
-         */
-        const observationNowIso = new Date().toISOString();
-        for (const block of explicitBlocks) {
-          contextSubstratePageTable.registerBackingBlock({
-            identity: {
-              agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
-              contextNodeIdentifier: block.contextNodeIdentifier,
-              sourceRevision: block.sourceRevision,
-            },
-            costTier: "L2",
-            tokenSize: estimateRecallTokenCount(block.text),
-            nowIso: observationNowIso,
-          });
-        }
-        /**
          * W3（用户决策）：装配前取**上一次触发**的召回意图 —— 只注入该意图点名的节点，
          * 内容来自本 Agent 的关闭胶囊；意图是一次性的（取走即清），跨 Agent 不生效。
          */
@@ -3368,61 +3373,36 @@ export async function createApplicationRuntime(
           agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
           missionTaskIdentifier: providerInput.missionTaskIdentifier,
         });
-        if (intent === null) {
-          contextSubstratePageTable.syncResidency(
-            new Set(
-              explicitBlocks.map((block) =>
-                deriveContextBlockHandle({
-                  agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
-                  contextNodeIdentifier: block.contextNodeIdentifier,
-                  sourceRevision: block.sourceRevision,
-                }),
-              ),
-            ),
-            observationNowIso,
-          );
-          return explicitBlocks;
-        }
-        const capsules = await contextClosureCapsuleStore.listCapsules(
-          providerInput.agentInstanceIdentifier,
-        );
-        const recalledBlocks = buildRecalledBlocksForNodes({
-          nodeIdentifiers: intent.nodeIdentifiers,
-          capsules,
-        });
-        /** ADR-0212 阶段 2（只观测）：意图召回块登记为 L3（关闭胶囊后备）。 */
-        for (const block of recalledBlocks) {
-          contextSubstratePageTable.registerBackingBlock({
-            identity: {
-              agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
-              contextNodeIdentifier: block.contextNodeIdentifier,
-              sourceRevision: block.sourceRevision,
-            },
-            costTier: "L3",
-            tokenSize: estimateRecallTokenCount(block.text),
-            nowIso: observationNowIso,
-          });
-        }
-        const mergedBlocks = mergeRecalledContextBlocks(explicitBlocks, recalledBlocks);
+        const intentBlocks =
+          intent === null
+            ? []
+            : buildRecalledBlocksForNodes({
+                nodeIdentifiers: intent.nodeIdentifiers,
+                capsules: await contextClosureCapsuleStore.listCapsules(
+                  providerInput.agentInstanceIdentifier,
+                ),
+              });
         /**
-         * ADR-0212 阶段 2（只观测）：本次注入的全部句柄标驻留
-         * （evicted→resident 即一次句柄级 fault），随后对账缺席者记 evicted。
-         * 只记录事件，不影响返回给装配器的块集合。
+         * ADR-0212 阶段 3：召回块双档组装（强 pin + 弱填充），内容经 fault 链路
+         * 取回并做字节一致性校验。缺省弱档预算 0 ⇒ 行为与此前逐字一致；
+         * 强档溢出缺省只发 working-set-overflow 信号、不阻塞。
          */
-        const mergedHandles = new Set(
-          mergedBlocks.map((block) =>
-            deriveContextBlockHandle({
-              agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
-              contextNodeIdentifier: block.contextNodeIdentifier,
-              sourceRevision: block.sourceRevision,
-            }),
-          ),
-        );
-        for (const handle of mergedHandles) {
-          contextSubstratePageTable.markResident(handle, observationNowIso);
-        }
-        contextSubstratePageTable.syncResidency(mergedHandles, observationNowIso);
-        return mergedBlocks;
+        return await runSubstrateRecallPipeline({
+          agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
+          missionTaskIdentifier: providerInput.missionTaskIdentifier,
+          explicitBlocks,
+          intentBlocks,
+          pageTable: contextSubstratePageTable,
+          faultHandler: contextSubstrateFaultHandler,
+          weakBudgetTokens: options.weakContextBlockBudgetTokens ?? 0,
+          strongBudgetTokens:
+            options.recallStrongBudgetTokens ??
+            options.globalContextBudgetTokens ??
+            4096,
+          isOverflowBlocking: options.isWorkingSetOverflowBlockingEnabled === true,
+          signalSink: (event) => contextSubstrateEventStore.append(event),
+          nowIso: new Date().toISOString(),
+        });
       },
       /**
        * WIRING-04-04（返修卡方案 C）：当前任务包经 **mission↔序列精确映射** 解析。

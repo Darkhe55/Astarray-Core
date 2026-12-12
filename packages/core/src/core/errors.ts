@@ -117,6 +117,12 @@ export type DomainErrorCode =
   | "completion-not-authorized"
   /** WIRING-04-04：必要上下文包超预算（不截断）。 */
   | "context-pack-budget-exceeded"
+  /** ADR-0212（阶段 3）：强相关召回块超预算（显式降级信号，不静默截断）。 */
+  | "working-set-overflow"
+  /** ADR-0212（阶段 3）：强相关召回块无法从后备取回（不注入替身）。 */
+  | "context-substrate-content-unavailable"
+  /** ADR-0212（阶段 3）：召回块取回内容与后备登记不一致（无损公理被破坏）。 */
+  | "context-substrate-lossless-violation"
   | "tool-execution-failed"
   | "path-escape-attempt"
   | "task-sequence-not-found"

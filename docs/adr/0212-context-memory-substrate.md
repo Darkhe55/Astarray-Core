@@ -178,7 +178,8 @@ victimize(n) 顺序：
        现有 store 降级为 L2 后备设备，不改内部——已完成（只观测：
        登记/驻留对账发出句柄级事件，装配输出不变）
 阶段 3 fault 链路：召回块首个迁移 dereference → 分级取回 → 成本入账；
-       组装流水线接入双档（强 pin + 弱填充）
+       组装流水线接入双档（强 pin + 弱填充）——已完成（双档为纯增量：
+       缺省弱档预算 0 且溢出只发信号 ⇒ 行为与此前逐字一致）
 阶段 4 驱逐与晋升：EvictionPolicy 上线；recallCount 晋升接 agent-individual-memory
 阶段 5 收尾：无损抽样校验常态化；按指标决定预取策略
 ```
@@ -189,6 +190,20 @@ sha256 前 24 hex，`ctxblk-` 前缀；驻留状态 resident/evicted；`markResi
 （事件落 `<state>/context-substrate/handle-events.jsonl`）、
 `application-runtime.ts` 的 `recalledContextBlocksProvider` 接线
 （显式回访块登记为 L2，意图召回块登记为 L3；合并注入后对账驻留）。
+
+阶段 3 实现落点：`context-substrate-fault-handler.ts`（dereference →
+L1 会话缓存 minor fault → L2/L3 端口 major fault，recallCount+1 作晋升输入；
+全部未命中返回显式 `content-unavailable`）、`context-substrate-recall-pipeline.ts`
+（双档组装：点名块 = 强档 pin；上轮驻留未点名块按最冷优先填弱档预算，
+缺省 0 ⇒ 行为不变；强档超预算发 `working-set-overflow` 信号，
+`isWorkingSetOverflowBlockingEnabled` 缺省 false ⇒ 只观测；注入文本与后备登记
+做字节一致性校验，不一致 fail-closed 抛 `context-substrate-lossless-violation`）、
+页表扩展（`handle-fault` 事件带 `fetchPath` 入账；`syncResidency` 按个体隔离对账）、
+装配事件新增 `recalledBlockTierTokenEstimates` 强/弱档 token 分解。
+新运行时选项：`weakContextBlockBudgetTokens`（缺省 0）、
+`recallStrongBudgetTokens`（缺省沿用全局预算）、
+`isWorkingSetOverflowBlockingEnabled`（缺省 false）、
+`substrateSessionCacheTokenBudget`（缺省 4096）。
 
 ## 11. 验收标准
 

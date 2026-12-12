@@ -7,7 +7,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
-import type { SubstrateHandleEvent } from "./context-substrate-page-table.js";
+import type { SubstrateEvent } from "./context-substrate-page-table.js";
 
 export class ContextSubstrateEventStore {
   private readonly filePath: string;
@@ -20,26 +20,26 @@ export class ContextSubstrateEventStore {
     );
   }
 
-  async append(event: SubstrateHandleEvent): Promise<void> {
+  async append(event: SubstrateEvent): Promise<void> {
     await fs.mkdir(path.dirname(this.filePath), { recursive: true });
     await fs.appendFile(this.filePath, JSON.stringify(event) + "\n", "utf8");
   }
 
-  async readAll(): Promise<SubstrateHandleEvent[]> {
+  async readAll(): Promise<SubstrateEvent[]> {
     let rawContent: string;
     try {
       rawContent = await fs.readFile(this.filePath, "utf8");
     } catch {
       return [];
     }
-    const events: SubstrateHandleEvent[] = [];
+    const events: SubstrateEvent[] = [];
     for (const line of rawContent.split("\n")) {
       const trimmed = line.trim();
       if (trimmed === "") {
         continue;
       }
       try {
-        events.push(JSON.parse(trimmed) as SubstrateHandleEvent);
+        events.push(JSON.parse(trimmed) as SubstrateEvent);
       } catch {
         // 损坏行跳过（不阻塞其余事件）
       }

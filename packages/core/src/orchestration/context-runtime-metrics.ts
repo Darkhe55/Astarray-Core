@@ -37,6 +37,14 @@ export interface ContextAssemblyRuntimeEvent {
    * 分区 → 档位的映射在分析侧完成）。可选：旧事件与未埋点路径缺省，参与覆盖率统计。
    */
   sectionTokenEstimates?: Partial<Record<string, number>>;
+  /**
+   * ADR-0212 §9（阶段 3）：召回块的强/弱档 token 分解（三档记账的召回块部分）。
+   * 可选：仅当本次召回块带档位标注时给出（缺省路径不填，旧事件不受影响）。
+   */
+  recalledBlockTierTokenEstimates?: {
+    readonly strongTokens: number;
+    readonly weakTokens: number;
+  };
 }
 
 export interface ProviderCacheUsageObservation {

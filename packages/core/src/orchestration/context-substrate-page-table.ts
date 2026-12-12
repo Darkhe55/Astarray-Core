@@ -44,6 +44,9 @@ export function deriveContextBlockHandle(identity: ContextBlockIdentity): Contex
 
 export type HandleResidency = "resident" | "evicted";
 
+/** fault 取回路径（成本入账）：L1 会话缓存 minor / L2 后备 major / L3 长期 major。 */
+export type FaultFetchPath = "L1" | "L2" | "L3";
+
 export interface PageTableEntry {
   readonly handle: ContextBlockHandle;
   readonly identity: ContextBlockIdentity;
@@ -51,6 +54,9 @@ export interface PageTableEntry {
   readonly tokenSize: number;
   readonly residency: HandleResidency;
   readonly lastTransitionIso: string;
+  /** L2/L3 major fault 召回次数（ADR-0212 §3 晋升判定输入，阶段 4 消费）。 */
+  readonly recallCount: number;
+  readonly lastRecallAtIso: string | null;
 }
 
 export type SubstrateHandleEventType =
@@ -69,7 +75,28 @@ export interface SubstrateHandleEvent {
   readonly sourceRevision: number;
   readonly costTier: ContextBlockCostTier;
   readonly tokenSize: number;
+  /** 仅 handle-fault：本次取回路径（成本入账，ADR-0212 §6）。 */
+  readonly fetchPath?: FaultFetchPath;
 }
+
+/**
+ * ADR-0212 §8：强相关闭包超预算的显式信号（降级显式化，机制不偷偷降级）。
+ * 非句柄级事件，与句柄事件同流落盘。
+ */
+export interface SubstrateOverflowSignalEvent {
+  readonly schemaVersion: 1;
+  readonly eventType: "working-set-overflow";
+  readonly recordedAtIso: string;
+  readonly agentInstanceIdentifier: string;
+  readonly missionTaskIdentifier: string | null;
+  readonly requiredTokens: number;
+  readonly budgetTokens: number;
+  readonly strongHandleCount: number;
+  /** true ⇒ 本次组装被阻塞（ADR-0212 §5 第 2 步）；false ⇒ 只观测。 */
+  readonly isBlocking: boolean;
+}
+
+export type SubstrateEvent = SubstrateHandleEvent | SubstrateOverflowSignalEvent;
 
 export type MarkResidentResult =
   | { readonly kind: "resident"; readonly wasFault: boolean }
@@ -82,9 +109,11 @@ interface MutableEntry {
   tokenSize: number;
   residency: HandleResidency;
   lastTransitionIso: string;
+  recallCount: number;
+  lastRecallAtIso: string | null;
 }
 
-export type SubstrateEventSink = (event: SubstrateHandleEvent) => void | Promise<void>;
+export type SubstrateEventSink = (event: SubstrateEvent) => void | Promise<void>;
 
 export class ContextSubstratePageTable {
   private readonly entries = new Map<ContextBlockHandle, MutableEntry>();
@@ -94,7 +123,7 @@ export class ContextSubstratePageTable {
     this.eventSink = options.eventSink ?? null;
   }
 
-  private emit(event: SubstrateHandleEvent): void {
+  private emit(event: SubstrateEvent): void {
     if (this.eventSink === null) {
       return;
     }
@@ -143,6 +172,8 @@ export class ContextSubstratePageTable {
       tokenSize: input.tokenSize,
       residency: "evicted",
       lastTransitionIso: input.nowIso,
+      recallCount: 0,
+      lastRecallAtIso: null,
     };
     this.entries.set(handle, entry);
     this.emit(this.buildEvent(entry, "handle-registered", input.nowIso));
@@ -151,11 +182,16 @@ export class ContextSubstratePageTable {
 
   /**
    * 块进入窗口（本次装配包含它）。
-   * `evicted → resident` 即一次召回：发出 `handle-fault`（含成本档与 tokenSize）；
-   * 已驻留 ⇒ `handle-hit`（弱档命中率与复用统计的输入）；
+   * `evicted → resident` 即一次召回：发出 `handle-fault`（含成本档、tokenSize 与
+   * 取回路径 fetchPath）；major fault（L2/L3 取回）同时累计 `recallCount`
+   * （ADR-0212 §3 晋升判定输入）。已驻留 ⇒ `handle-hit`；
    * 未知句柄 ⇒ `unknown-handle`（不抛错、不发事件：诊断不破坏装配）。
    */
-  markResident(handle: ContextBlockHandle, nowIso: string): MarkResidentResult {
+  markResident(
+    handle: ContextBlockHandle,
+    nowIso: string,
+    options: { readonly fetchPath?: FaultFetchPath } = {},
+  ): MarkResidentResult {
     const entry = this.entries.get(handle);
     if (entry === undefined) {
       return { kind: "unknown-handle" };
@@ -166,7 +202,14 @@ export class ContextSubstratePageTable {
     }
     entry.residency = "resident";
     entry.lastTransitionIso = nowIso;
-    this.emit(this.buildEvent(entry, "handle-fault", nowIso));
+    if (options.fetchPath === "L2" || options.fetchPath === "L3") {
+      entry.recallCount += 1;
+      entry.lastRecallAtIso = nowIso;
+    }
+    const event = this.buildEvent(entry, "handle-fault", nowIso);
+    this.emit(
+      options.fetchPath === undefined ? event : { ...event, fetchPath: options.fetchPath },
+    );
     return { kind: "resident", wasFault: true };
   }
 
@@ -184,9 +227,21 @@ export class ContextSubstratePageTable {
   /**
    * 装配对账：所有**驻留但不在本次集合**中的条目记 evicted（逐出发事件）。
    * 调用方负责先 `markResident` 本次注入的全部句柄，再调用本方法。
+   * 传入 `agentInstanceIdentifier` 时只对账该个体的条目——地址空间按个体隔离，
+   * 避免交替装配互相驱逐（ADR-0212 §7 共享语义的当前粒度）。
    */
-  syncResidency(currentHandles: ReadonlySet<ContextBlockHandle>, nowIso: string): void {
+  syncResidency(
+    currentHandles: ReadonlySet<ContextBlockHandle>,
+    nowIso: string,
+    options: { readonly agentInstanceIdentifier?: string } = {},
+  ): void {
     for (const entry of this.entries.values()) {
+      if (
+        options.agentInstanceIdentifier !== undefined &&
+        entry.identity.agentInstanceIdentifier !== options.agentInstanceIdentifier
+      ) {
+        continue;
+      }
       if (entry.residency === "resident" && !currentHandles.has(entry.handle)) {
         this.markEvicted(entry.handle, nowIso);
       }
