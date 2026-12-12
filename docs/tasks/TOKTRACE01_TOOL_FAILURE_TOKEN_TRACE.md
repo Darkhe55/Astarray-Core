@@ -2,6 +2,12 @@
 
 状态：`implemented-unverified`（2026-12-09 对账；原状态词不规范）**
 
+## 验收记录（2026-12-13）
+
+- 现状对账：token 追踪实现与测试入口仍在（`tool-failure-token-trace`、`token-trace-command`）。
+- L2 证据：合跑 8 files / 48 tests passed。
+- 结论：维持 `implemented-unverified`（缺 L3 真实失败→成功 token 关联与 L4 人工验收）。
+
 状态：**已实现（1–4 + CLI 子命令完成；未做热路径埋点/跨 mission 合并，见 §2）**（2026-11-29）。基线：`9331528b`。
 
 ## 0. 需求（用户原话）
