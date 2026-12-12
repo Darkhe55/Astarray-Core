@@ -28,7 +28,7 @@ function candidate(nodeId: string, revision = 1, text = `内容-${nodeId}`): Sub
   return { contextNodeIdentifier: nodeId, sourceRevision: revision, text };
 }
 
-function buildFixture(): {
+function buildFixture(cacheBudget = 4096): {
   events: SubstrateEvent[];
   pageTable: ContextSubstratePageTable;
   faultHandler: ContextSubstrateFaultHandler;
@@ -42,7 +42,10 @@ function buildFixture(): {
   return {
     events,
     pageTable,
-    faultHandler: new ContextSubstrateFaultHandler({ pageTable }),
+    faultHandler: new ContextSubstrateFaultHandler({
+      pageTable,
+      sessionCacheTokenBudget: cacheBudget,
+    }),
   };
 }
 
@@ -227,13 +230,18 @@ describe("runSubstrateRecallPipeline · 弱档填充", () => {
     }
   });
 
-  it("弱档预算只够一块 ⇒ 填最冷的一块，其余被驱逐", async () => {
+  it("Clock 顺序：引用位为 0 的候选先让位，命中过的保留（二次机会）", async () => {
     const fixture = buildFixture();
     await runSubstrateRecallPipeline(
       baseInput(fixture, {
         explicitBlocks: [candidate("node-1", 1, "甲"), candidate("node-2", 1, "乙乙")],
       }),
     );
+    // node-2 引用位清 0（本轮未被访问）；node-1 保持引用位 1
+    const entries = fixture.pageTable.listEntries();
+    const handle2 = entries.find((e) => e.identity.contextNodeIdentifier === "node-2")
+      ?.handle as string;
+    fixture.pageTable.clearReferenceBit(handle2);
     const budget = estimateRecallTokenCount("甲");
     const second = await runSubstrateRecallPipeline(
       baseInput(fixture, {
@@ -300,5 +308,138 @@ describe("runSubstrateRecallPipeline · 弱档填充", () => {
     expect(blocks.filter((b) => b.tier === "weak")).toHaveLength(0);
     // 跨个体驻留不被本个体对账驱逐
     expect(fixture.pageTable.lookup(foreignHandle)?.residency).toBe("resident");
+  });
+});
+
+describe("runSubstrateRecallPipeline · 晋升（阶段 4）", () => {
+  /**
+   * 缓存预算 0 ⇒ L1 不持有副本，每次驱逐后重新点名都是 major fault，
+   * recallCount 才能跨轮累计（生产语义：major 召回才计数）。
+   */
+  async function runThreeRounds(
+    fixture: ReturnType<typeof buildFixture>,
+    promotion?: Parameters<typeof runSubstrateRecallPipeline>[0]["promotion"],
+  ): Promise<void> {
+    await runSubstrateRecallPipeline(
+      baseInput(fixture, {
+        explicitBlocks: [candidate("node-a", 1, "反复召回的原文")],
+        ...(promotion === undefined ? {} : { promotion }),
+      }),
+    );
+    await runSubstrateRecallPipeline(
+      baseInput(fixture, { explicitBlocks: [candidate("node-b")] }),
+    );
+    await runSubstrateRecallPipeline(
+      baseInput(fixture, {
+        explicitBlocks: [candidate("node-a", 1, "反复召回的原文")],
+        ...(promotion === undefined ? {} : { promotion }),
+      }),
+    );
+  }
+
+  it("recallCount 达阈值 ⇒ 调用晋升端口（带原文与 recallCount），档位升 L3 并发 handle-promoted", async () => {
+    const fixture = buildFixture(0);
+    const promotions: Array<{ content: string; recallCount: number }> = [];
+    await runThreeRounds(fixture, {
+      recallThreshold: 2,
+      port: async (input) => {
+        promotions.push({ content: input.content, recallCount: input.recallCount });
+        return "promoted";
+      },
+    });
+    expect(promotions).toEqual([
+      { content: "反复召回的原文", recallCount: 2 },
+    ]);
+    const entry = fixture.pageTable
+      .listEntries()
+      .find((e) => e.identity.contextNodeIdentifier === "node-a");
+    expect(entry?.costTier).toBe("L3");
+    const promotedEvent = fixture.events.find(
+      (e) => e.eventType === "handle-promoted",
+    );
+    expect(promotedEvent).toMatchObject({
+      eventType: "handle-promoted",
+      contextNodeIdentifier: "node-a",
+      costTier: "L3",
+    });
+  });
+
+  it("反例：未达阈值 ⇒ 不晋升", async () => {
+    const fixture = buildFixture(0);
+    let calls = 0;
+    await runThreeRounds(fixture, {
+      recallThreshold: 3,
+      port: async () => {
+        calls += 1;
+        return "promoted";
+      },
+    });
+    expect(calls).toBe(0);
+    expect(
+      fixture.pageTable.listEntries().find(
+        (e) => e.identity.contextNodeIdentifier === "node-a",
+      )?.costTier,
+    ).toBe("L2");
+  });
+
+  it("反例：长期记忆拒绝 ⇒ 保持原档位、不发事件、装配照常", async () => {
+    const fixture = buildFixture(0);
+    const blocks = await (async () => {
+      await runThreeRounds(fixture, {
+        recallThreshold: 2,
+        port: async () => "rejected",
+      });
+      return runSubstrateRecallPipeline(
+        baseInput(fixture, { explicitBlocks: [candidate("node-c")] }),
+      );
+    })();
+    expect(blocks).toHaveLength(1);
+    expect(
+      fixture.pageTable.listEntries().find(
+        (e) => e.identity.contextNodeIdentifier === "node-a",
+      )?.costTier,
+    ).toBe("L2");
+    expect(
+      fixture.events.filter((e) => e.eventType === "handle-promoted"),
+    ).toHaveLength(0);
+  });
+
+  it("反例：晋升端口抛异常 ⇒ 不阻断装配、保持原档位", async () => {
+    const fixture = buildFixture(0);
+    await expect(
+      runThreeRounds(fixture, {
+        recallThreshold: 2,
+        port: async () => {
+          throw new Error("记忆存储不可用");
+        },
+      }),
+    ).resolves.toBeUndefined();
+    expect(
+      fixture.pageTable.listEntries().find(
+        (e) => e.identity.contextNodeIdentifier === "node-a",
+      )?.costTier,
+    ).toBe("L2");
+  });
+
+  it("反例：已是 L3（意图召回块）⇒ 不重复晋升", async () => {
+    const fixture = buildFixture(0);
+    let calls = 0;
+    const promotion = {
+      recallThreshold: 1,
+      port: async () => {
+        calls += 1;
+        return "promoted" as const;
+      },
+    };
+    await runSubstrateRecallPipeline(
+      baseInput(fixture, {
+        intentBlocks: [candidate("node-z", 1, "胶囊原文")],
+        promotion,
+      }),
+    );
+    expect(calls).toBe(0);
+    expect(
+      fixture.events.filter((e) => e.eventType === "handle-promoted"),
+    ).toHaveLength(0);
   });
 });

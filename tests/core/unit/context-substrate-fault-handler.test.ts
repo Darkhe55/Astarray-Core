@@ -31,7 +31,7 @@ function buildFixture(cacheBudget = 4096): {
   const events: SubstrateHandleEvent[] = [];
   const pageTable = new ContextSubstratePageTable({
     eventSink: (event) => {
-      if (event.eventType !== "working-set-overflow") {
+      if (event.eventType !== "working-set-overflow" && event.eventType !== "weak-cache-pressure") {
         events.push(event);
       }
     },
@@ -160,7 +160,7 @@ describe("deriveContextBlockHandle 与 fault 事件（阶段 3 扩展）", () =>
     const events: SubstrateHandleEvent[] = [];
     const pageTable = new ContextSubstratePageTable({
       eventSink: (event) => {
-        if (event.eventType !== "working-set-overflow") {
+        if (event.eventType !== "working-set-overflow" && event.eventType !== "weak-cache-pressure") {
           events.push(event);
         }
       },

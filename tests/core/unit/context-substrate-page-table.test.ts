@@ -62,8 +62,8 @@ describe("ContextSubstratePageTable", () => {
     events = [];
     table = new ContextSubstratePageTable({
       eventSink: (event) => {
-        // 页表只发句柄事件；overflow 信号由召回流水线直接写 sink
-        if (event.eventType !== "working-set-overflow") {
+        // 页表只发句柄事件；overflow/pressure 信号由召回流水线直接写 sink
+        if (event.eventType !== "working-set-overflow" && event.eventType !== "weak-cache-pressure") {
           events.push(event);
         }
       },

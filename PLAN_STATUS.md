@@ -9877,3 +9877,17 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   新选项 weakContextBlockBudgetTokens/recallStrongBudgetTokens/substrateSessionCacheTokenBudget。
 > - 验证：新单测 21 条（含缺省行为不变/篡改内容/取回失败/溢出阻塞/跨个体隔离等反例）全绿；
 >   tsc/eslint 0。
+
+
+> **ADR-0212 上下文记忆基底机制·阶段 4 驱逐与晋升（2026-12-12）**
+>
+> - EvictionPolicy 上线：新增 `context-substrate-eviction-policy.ts`（Clock 二次机会——引用位 0
+>   的弱档候选最冷先逐；引用位 1 清位保留，仍不足才让位；两轮扫完报 isPressure）。
+>   页表新增 referenceBit（markResident/dereference 命中置位）与 set/clearReferenceBit/promote。
+> - 流水线弱档从"贪心最冷填充"改为 Clock 逐出-准入；两轮不足发 weak-cache-pressure 信号事件
+>   （只记指标）；pinned 强档永不进入候选（流水线先行排除）。
+> - 晋升：major fault 累计 recallCount 达阈值 ⇒ 经端口写 AgentIndividualMemoryStore
+>   （原文作 summary 不改编 + sha256 指纹登记），成功后档位升 L3 发 handle-promoted；
+>   记忆侧拒绝/异常保持原档位不阻断装配。substratePromotionRecallThreshold 缺省 0 = 不晋升。
+> - 验证：新单测 11 条（Clock 顺序/二次机会/压力上报/达阈值晋升/未达阈值/拒绝/异常/已是 L3
+>   不重复晋升等反例）全绿；tsc/eslint 0。

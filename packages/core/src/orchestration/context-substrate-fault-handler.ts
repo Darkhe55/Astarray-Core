@@ -100,6 +100,8 @@ export class ContextSubstrateFaultHandler {
     if (entry.residency === "resident") {
       if (cached !== undefined) {
         cached.lastTouchedIso = nowIso;
+        // Clock 引用位：驻留命中也是一次访问（ADR-0212 §6）
+        this.pageTable.setReferenceBit(handle);
         return { kind: "resident-hit", content: cached.content };
       }
       /**

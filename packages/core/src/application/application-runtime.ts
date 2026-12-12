@@ -1158,6 +1158,12 @@ export interface ApplicationRuntimeOptions {
   isWorkingSetOverflowBlockingEnabled?: boolean;
   /** ADR-0212 阶段 3：fault 链路 L1 会话缓存预算（token，缺省 4096；0 = 不缓存）。 */
   substrateSessionCacheTokenBudget?: number;
+  /**
+   * ADR-0212 阶段 4（缺省 0 = 不晋升）：recallCount 晋升阈值。
+   * major fault 召回达阈值的块经 AgentIndividualMemoryStore 写入长期记忆，
+   * 成功后页表档位升 L3；记忆侧拒绝（内容检查）⇒ 保持原档位不阻断装配。
+   */
+  substratePromotionRecallThreshold?: number;
   /** AUTH-SCOPE-03：显式登记的工程根（缺省为创建时 cwd；范围判定不再隐式读 cwd）。 */
   workspaceRootPath?: string;
   /** AUTH-SCOPE-03：登记工程根标识。 */
@@ -3400,6 +3406,34 @@ export async function createApplicationRuntime(
             options.globalContextBudgetTokens ??
             4096,
           isOverflowBlocking: options.isWorkingSetOverflowBlockingEnabled === true,
+          ...((options.substratePromotionRecallThreshold ?? 0) > 0
+            ? {
+                promotion: {
+                  recallThreshold: options.substratePromotionRecallThreshold as number,
+                  port: async (promotionInput) => {
+                    /**
+                     * ADR-0212 §3：晋升写入个体长期记忆（原文作 summary，字节不改编；
+                     * 附件哈希登记内容指纹供追溯）。记忆侧拒绝 ⇒ rejected，保持原档位。
+                     */
+                    try {
+                      await agentIndividualMemoryStore.appendObservation({
+                        runtimeAgentInstanceId:
+                          promotionInput.identity.agentInstanceIdentifier,
+                        summary: promotionInput.content,
+                        sourceAgentInstanceId:
+                          promotionInput.identity.agentInstanceIdentifier,
+                        sourceAttachmentHash: `sha256:${createHash("sha256")
+                          .update(promotionInput.content)
+                          .digest("hex")}`,
+                      });
+                      return "promoted" as const;
+                    } catch {
+                      return "rejected" as const;
+                    }
+                  },
+                },
+              }
+            : {}),
           signalSink: (event) => contextSubstrateEventStore.append(event),
           nowIso: new Date().toISOString(),
         });

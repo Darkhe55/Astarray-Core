@@ -57,13 +57,16 @@ export interface PageTableEntry {
   /** L2/L3 major fault 召回次数（ADR-0212 §3 晋升判定输入，阶段 4 消费）。 */
   readonly recallCount: number;
   readonly lastRecallAtIso: string | null;
+  /** Clock 引用位（ADR-0212 §6）：任何访问置位；置换扫描时清位给二次机会。 */
+  readonly referenceBit: boolean;
 }
 
 export type SubstrateHandleEventType =
   | "handle-registered"
   | "handle-fault"
   | "handle-hit"
-  | "handle-evicted";
+  | "handle-evicted"
+  | "handle-promoted";
 
 export interface SubstrateHandleEvent {
   readonly schemaVersion: 1;
@@ -96,7 +99,22 @@ export interface SubstrateOverflowSignalEvent {
   readonly isBlocking: boolean;
 }
 
-export type SubstrateEvent = SubstrateHandleEvent | SubstrateOverflowSignalEvent;
+export type SubstrateEvent = SubstrateHandleEvent | SubstrateOverflowSignalEvent | SubstratePressureSignalEvent;
+
+/**
+ * ADR-0212 §8：弱档全部扫完仍腾不出帧（Clock 两轮扫描耗尽）。
+ * 只记指标；持续出现说明预算与任务粒度失配。
+ */
+export interface SubstratePressureSignalEvent {
+  readonly schemaVersion: 1;
+  readonly eventType: "weak-cache-pressure";
+  readonly recordedAtIso: string;
+  readonly agentInstanceIdentifier: string;
+  readonly missionTaskIdentifier: string | null;
+  readonly neededFreeTokens: number;
+  readonly freedTokens: number;
+  readonly victimCount: number;
+}
 
 export type MarkResidentResult =
   | { readonly kind: "resident"; readonly wasFault: boolean }
@@ -105,12 +123,13 @@ export type MarkResidentResult =
 interface MutableEntry {
   readonly handle: ContextBlockHandle;
   readonly identity: ContextBlockIdentity;
-  readonly costTier: ContextBlockCostTier;
+  costTier: ContextBlockCostTier;
   tokenSize: number;
   residency: HandleResidency;
   lastTransitionIso: string;
   recallCount: number;
   lastRecallAtIso: string | null;
+  referenceBit: boolean;
 }
 
 export type SubstrateEventSink = (event: SubstrateEvent) => void | Promise<void>;
@@ -174,6 +193,7 @@ export class ContextSubstratePageTable {
       lastTransitionIso: input.nowIso,
       recallCount: 0,
       lastRecallAtIso: null,
+      referenceBit: false,
     };
     this.entries.set(handle, entry);
     this.emit(this.buildEvent(entry, "handle-registered", input.nowIso));
@@ -197,11 +217,13 @@ export class ContextSubstratePageTable {
       return { kind: "unknown-handle" };
     }
     if (entry.residency === "resident") {
+      entry.referenceBit = true;
       this.emit(this.buildEvent(entry, "handle-hit", nowIso));
       return { kind: "resident", wasFault: false };
     }
     entry.residency = "resident";
     entry.lastTransitionIso = nowIso;
+    entry.referenceBit = true;
     if (options.fetchPath === "L2" || options.fetchPath === "L3") {
       entry.recallCount += 1;
       entry.lastRecallAtIso = nowIso;
@@ -246,6 +268,40 @@ export class ContextSubstratePageTable {
         this.markEvicted(entry.handle, nowIso);
       }
     }
+  }
+
+  /**
+   * Clock 引用位操作（ADR-0212 §6）：dereference 驻留命中时置位；
+   * 置换扫描给二次机会时清位。未知句柄静默（诊断不破坏装配）。
+   */
+  setReferenceBit(handle: ContextBlockHandle): void {
+    const entry = this.entries.get(handle);
+    if (entry !== undefined) {
+      entry.referenceBit = true;
+    }
+  }
+
+  clearReferenceBit(handle: ContextBlockHandle): void {
+    const entry = this.entries.get(handle);
+    if (entry !== undefined) {
+      entry.referenceBit = false;
+    }
+  }
+
+  /**
+   * 晋升到 L3 老年代（ADR-0212 §3，阶段 4）：recallCount 驱动，
+   * 由调用方在完成长期记忆写入后调用；发 handle-promoted 事件。
+   * 幂等：已是 L3 不再发事件。未知句柄返回 false。
+   */
+  promote(handle: ContextBlockHandle, nowIso: string): boolean {
+    const entry = this.entries.get(handle);
+    if (entry === undefined || entry.costTier === "L3") {
+      return false;
+    }
+    entry.costTier = "L3";
+    entry.lastTransitionIso = nowIso;
+    this.emit(this.buildEvent(entry, "handle-promoted", nowIso));
+    return true;
   }
 
   lookup(handle: ContextBlockHandle): PageTableEntry | undefined {
