@@ -46,6 +46,12 @@ import {
   RECALL_CLOSED_CONTEXT_TOOL_DESCRIPTOR,
 } from "../tools/builtins.js";
 import { PolicyWrapper } from "../tools/policy-wrapper.js";
+import {
+  PAINT_COMPOSE_TOOL_DESCRIPTOR,
+  PAINT_COMPOSE_TOOL_NAME,
+  executePaintCompose,
+  type PaintComposeToolContext,
+} from "../tools/paint-tool.js";
 import { WorkspaceBoundary } from "../tools/workspace-boundary.js";
 import { FolderGrantStore } from "../orchestration/folder-grant-store.js";
 import { detectFileSystemCaseSensitivity } from "../tools/cross-platform-path-canonicalization.js";
@@ -1255,6 +1261,16 @@ export async function createApplicationRuntime(
   }
   registry.registerMany(BUILTIN_TOOL_DESCRIPTORS);
   /**
+   * PAINT-01（实验「图像合成与作画」）：随实验开关注册。
+   * 关闭时**不注册** ⇒ 对模型与工具说明完全不可见，而不是"注册了再拒绝"。
+   */
+  const paintExperimentStore = new ExperimentSettingsStore({ baseDirectory: stateDirectory });
+  const paintExperimentSettings = await paintExperimentStore.read();
+  const isPaintComposeEnabled = paintExperimentSettings.enabledExperimentIdentifiers.includes("PAINT-01");
+  if (isPaintComposeEnabled) {
+    registry.register(PAINT_COMPOSE_TOOL_DESCRIPTOR);
+  }
+  /**
    * AUDIT-REPAIR-01：目标提议工具也走注册表（权限目录已映射 goal.propose），
    * 但对主 Agent 预览隐藏（主 Agent 不获得该写工具）。
    */
@@ -1272,6 +1288,27 @@ export async function createApplicationRuntime(
     registeredProjectRoots[0]?.rootPath ?? process.cwd(),
   );
   const temporaryDirectoryPath = path.join(stateDirectory, "temp");
+  /**
+   * PAINT-01：图像合成工具的共享处理器（主 Agent 端口与任务执行端口共用同一实例）。
+   * 画布/笔触中间态写软件自有状态目录；产物排他新建到工作区。
+   * 实验关闭时工具不注册，此处理器不可达。
+   */
+  const paintComposeToolHandler = async (argumentsJson: string, callId: string) => {
+    const paintContext: PaintComposeToolContext = {
+      workspaceBoundary,
+      stateDirectory,
+    };
+    const result = await executePaintCompose(argumentsJson, paintContext);
+    return {
+      kind: "success" as const,
+      callId,
+      outputText: result.outputText,
+      isSideEffectFree: result.isSideEffectFree,
+      ...(result.producedArtifacts === undefined
+        ? {}
+        : { producedArtifacts: result.producedArtifacts }),
+    };
+  };
 
   let supervisor: FeedbackProcessSupervisor | null = null;
   let feedbackClient: ForkFeedbackClient | null = null;
@@ -5626,6 +5663,10 @@ const controller = new MainController({
           customToolHandlers: new Map([
             [GOAL_PROPOSAL_TOOL_NAME, goalProposalHandler],
             /**
+             * PAINT-01：图像合成工具走自定义处理器。实验关闭时工具未注册，不会走到这里。
+             */
+            [PAINT_COMPOSE_TOOL_NAME, paintComposeToolHandler],
+            /**
              * WIRING-04-05：**回访工具**。调用者身份取 harness 注入的 agentInstanceId；
              * 模型参数里的同名字段由 `executeRecallToolCall` 拒绝。
              */
@@ -5780,6 +5821,13 @@ const controller = new MainController({
           factVerificationClaimIdentifier: null,
           taskExecutionId: null,
           useConfigurablePermissionProfileEngine: false,
+          /**
+           * PAINT-01：主 Agent 直接调用图像合成时同走自定义处理器；
+           * 实验关闭时工具未注册，保持"不可见也不可达"。
+           */
+          ...(isPaintComposeEnabled
+            ? { customToolHandlers: new Map([[PAINT_COMPOSE_TOOL_NAME, paintComposeToolHandler]]) }
+            : {}),
         }),
       };
     },

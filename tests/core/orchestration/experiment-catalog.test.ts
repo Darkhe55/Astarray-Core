@@ -27,7 +27,12 @@ describe("实验能力目录", () => {
     const store = await createStore();
     const initial = await store.read();
     expect(initial.enabledExperimentIdentifiers).toEqual([]);
-    expect(EXPERIMENT_CATALOG.every((entry) => !entry.runtimeConsumerWired)).toBe(true);
+    /** 未接线的实验必须带阻断原因（EXPAND-01/PAINT-01 已接线，可启用）。 */
+    expect(
+      EXPERIMENT_CATALOG.every(
+        (entry) => entry.runtimeConsumerWired || entry.blockedReason !== null,
+      ),
+    ).toBe(true);
     await expect(
       store.update({
         expectedRevision: 1,

@@ -61,6 +61,16 @@ export const EXPERIMENT_CATALOG: ReadonlyArray<ExperimentCatalogEntry> = [
     runtimeConsumerWired: false,
     blockedReason: "契约/执行判定已实现，周期调度与历史视图未接线。",
   },
+  {
+    experimentIdentifier: "PAINT-01",
+    displayName: "图像合成与作画",
+    description:
+      "paintCompose 工具：矢量场景渲染 SVG，或按像素块逐块合成 PNG；笔触由基础部件组合（中锋/飞白/晕染/双钩等），组合不够的笔触可登记外部完全定义兜底。",
+    defaultEnabled: false,
+    contractStatus: "runtime-ready",
+    runtimeConsumerWired: true,
+    blockedReason: null,
+  },
 ];
 
 export interface ExperimentSettingsDocument {

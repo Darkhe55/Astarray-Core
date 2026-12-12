@@ -144,6 +144,11 @@ const DEFAULT_TOOL_CAPABILITY_MAPPINGS: Record<string, string[]> = {
    * 且取最严的 `process.execute-sandboxed`，避免"未登记 action 反而更宽松"。
    */
   processExecution: ["process.execute-sandboxed"],
+  /**
+   * PAINT-01：图像合成产物一律排他新建到工作区（不覆盖），
+   * 画布/笔触中间态写软件自有状态目录，不触项目写权限以外的面。
+   */
+  paintCompose: ["project.create"],
 };
 
 /**

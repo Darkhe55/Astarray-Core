@@ -5,6 +5,16 @@
  */
 
 export type DomainErrorCode =
+  /** PAINT-01（2026-12-13）：图像合成工具的输入/状态类错误（全部 fail-closed 前置拒绝）。 */
+  | "paint-invalid-action"
+  | "paint-invalid-scene"
+  | "paint-invalid-canvas"
+  | "paint-invalid-tile"
+  | "paint-invalid-color"
+  | "paint-invalid-stroke"
+  | "paint-canvas-missing"
+  | "paint-canvas-corrupted"
+  | "paint-encode-failed"
   /** D5（2026-11-23）：执行输出未通过敏感扫描，按 block 策略不释放正文。 */
   | "execution-output-scan-blocked"
   /** D2（2026-11-23）：派发前已取消的序列节点，禁止创建 mission。 */
