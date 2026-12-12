@@ -9845,3 +9845,18 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   churn tracker 新增"缺席→再出现"计数（强相关块驱逐-召回的当前近似，阶段 2 句柄级替代）。
 > - 重构：分区切分抽取为共享纯函数 splitPromptByAssemblySection（tracker 与埋点同一口径）。
 > - 验证：新单测 5 条（含首现不计/未知不当零/零事件 null 反例）全绿；tsc/eslint 0。
+
+
+> **ADR-0212 上下文记忆基底机制·阶段 2 页表层（2026-12-12）**
+>
+> - 新增 `context-substrate-page-table.ts`：统一句柄空间（句柄由内容身份 个体×节点×sourceRevision
+>   的 sha256 前 24 hex 派生，`ctxblk-` 前缀，幂等跨进程稳定）；驻留状态 resident/evicted；
+>   `evicted → resident` 迁移发 `handle-fault`（带 costTier/tokenSize，即句柄级召回成本与
+>   驱逐-召回循环指标，替代阶段 1 分区级近似）；未知句柄返回 `unknown-handle` 不抛错。
+> - 新增 `context-substrate-event-store.ts`：句柄事件 JSONL 追加落
+>   `<state>/context-substrate/handle-events.jsonl`，损坏行跳过（同 ContextRuntimeEventStore 纪律）。
+> - 接线 application-runtime 的 recalledContextBlocksProvider（**只观测不改行为**）：
+>   显式回访块登记为 L2、意图召回块（关闭胶囊）登记为 L3；合并注入后 markResident + syncResidency
+>   对账；事件 sink 异步写出且异常吞掉，绝不向装配链路抛错。
+> - 验证：新单测 14 条（含重复登记不重复事件/已驻留只发 hit/未知句柄不抛错/驱逐-召回再 fault/
+>   损坏行跳过等反例）全绿；destructive-file-api-guard 通过；tsc/eslint 0。

@@ -326,7 +326,10 @@ import { ExperimentSettingsStore } from "../orchestration/experiment-catalog.js"
 import { ToolPackageLifecycleService } from "../toolkit/tool-package-lifecycle-service.js";
 import { ToolPackageZipInstaller } from "../toolkit/tool-package-zip-installer.js";
 import { ContextClosureCapsuleStore } from "../orchestration/context-closure-capsule-store.js";
-import { ContextRecallController } from "../orchestration/context-recall-controller.js";
+import {
+  ContextRecallController,
+  estimateRecallTokenCount,
+} from "../orchestration/context-recall-controller.js";
 import { FileContextRecallLedgerStore } from "../orchestration/context-recall-ledger-store.js";
 import {
   HumanVerificationController,
@@ -357,6 +360,11 @@ import { RecoveryCheckpointStore } from "../orchestration/recovery-checkpoint-st
 import { ContinuationBreakpointStore } from "../orchestration/continuation-breakpoint.js";
 import { LocalContextGraphStore } from "../orchestration/local-context-graph-store.js";
 import { RecalledContextBlockStore } from "../orchestration/recalled-context-block-store.js";
+import { ContextSubstrateEventStore } from "../orchestration/context-substrate-event-store.js";
+import {
+  ContextSubstratePageTable,
+  deriveContextBlockHandle,
+} from "../orchestration/context-substrate-page-table.js";
 import {
   createContextPromptProvider,
   type ContextPromptProvider,
@@ -3250,6 +3258,17 @@ export async function createApplicationRuntime(
     baseDirectory: stateDirectory,
   });
   /**
+   * ADR-0212 阶段 2：页表层（统一句柄空间 + 驻留状态，罩在回访块 store 之前）。
+   * **只观测**：登记后备块、按每次注入对账驻留并发出句柄级事件；
+   * 装配输出与既有行为不变。事件落 `<state>/context-substrate/handle-events.jsonl`。
+   */
+  const contextSubstrateEventStore = new ContextSubstrateEventStore({
+    baseDirectory: stateDirectory,
+  });
+  const contextSubstratePageTable = new ContextSubstratePageTable({
+    eventSink: (event) => contextSubstrateEventStore.append(event),
+  });
+  /**
    * ALIGN-04-05（2026-10-28）：**胶囊 → 回访**的真实消费者。
    *
    * 此前胶囊只被写入、从未被读回；这里按调用者构造回访控制器（每个调用者独立账本，
@@ -3325,6 +3344,23 @@ export async function createApplicationRuntime(
           text: block.text,
         }));
         /**
+         * ADR-0212 阶段 2（只观测）：显式回访块登记为 L2 后备目录项。
+         * 句柄由内容身份派生，幂等登记不改变装配输出。
+         */
+        const observationNowIso = new Date().toISOString();
+        for (const block of explicitBlocks) {
+          contextSubstratePageTable.registerBackingBlock({
+            identity: {
+              agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
+              contextNodeIdentifier: block.contextNodeIdentifier,
+              sourceRevision: block.sourceRevision,
+            },
+            costTier: "L2",
+            tokenSize: estimateRecallTokenCount(block.text),
+            nowIso: observationNowIso,
+          });
+        }
+        /**
          * W3（用户决策）：装配前取**上一次触发**的召回意图 —— 只注入该意图点名的节点，
          * 内容来自本 Agent 的关闭胶囊；意图是一次性的（取走即清），跨 Agent 不生效。
          */
@@ -3332,7 +3368,21 @@ export async function createApplicationRuntime(
           agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
           missionTaskIdentifier: providerInput.missionTaskIdentifier,
         });
-        if (intent === null) return explicitBlocks;
+        if (intent === null) {
+          contextSubstratePageTable.syncResidency(
+            new Set(
+              explicitBlocks.map((block) =>
+                deriveContextBlockHandle({
+                  agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
+                  contextNodeIdentifier: block.contextNodeIdentifier,
+                  sourceRevision: block.sourceRevision,
+                }),
+              ),
+            ),
+            observationNowIso,
+          );
+          return explicitBlocks;
+        }
         const capsules = await contextClosureCapsuleStore.listCapsules(
           providerInput.agentInstanceIdentifier,
         );
@@ -3340,7 +3390,39 @@ export async function createApplicationRuntime(
           nodeIdentifiers: intent.nodeIdentifiers,
           capsules,
         });
-        return mergeRecalledContextBlocks(explicitBlocks, recalledBlocks);
+        /** ADR-0212 阶段 2（只观测）：意图召回块登记为 L3（关闭胶囊后备）。 */
+        for (const block of recalledBlocks) {
+          contextSubstratePageTable.registerBackingBlock({
+            identity: {
+              agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
+              contextNodeIdentifier: block.contextNodeIdentifier,
+              sourceRevision: block.sourceRevision,
+            },
+            costTier: "L3",
+            tokenSize: estimateRecallTokenCount(block.text),
+            nowIso: observationNowIso,
+          });
+        }
+        const mergedBlocks = mergeRecalledContextBlocks(explicitBlocks, recalledBlocks);
+        /**
+         * ADR-0212 阶段 2（只观测）：本次注入的全部句柄标驻留
+         * （evicted→resident 即一次句柄级 fault），随后对账缺席者记 evicted。
+         * 只记录事件，不影响返回给装配器的块集合。
+         */
+        const mergedHandles = new Set(
+          mergedBlocks.map((block) =>
+            deriveContextBlockHandle({
+              agentInstanceIdentifier: providerInput.agentInstanceIdentifier,
+              contextNodeIdentifier: block.contextNodeIdentifier,
+              sourceRevision: block.sourceRevision,
+            }),
+          ),
+        );
+        for (const handle of mergedHandles) {
+          contextSubstratePageTable.markResident(handle, observationNowIso);
+        }
+        contextSubstratePageTable.syncResidency(mergedHandles, observationNowIso);
+        return mergedBlocks;
       },
       /**
        * WIRING-04-04（返修卡方案 C）：当前任务包经 **mission↔序列精确映射** 解析。

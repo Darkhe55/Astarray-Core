@@ -173,14 +173,22 @@ victimize(n) 顺序：
 ## 10. 落地路线
 
 ```text
-阶段 1（本 ADR 随附）：契约冻结 + 度量埋点（只观测，不改行为）
+阶段 1（本 ADR 随附）：契约冻结 + 度量埋点（只观测，不改行为）——已完成
 阶段 2 页表层：recalled-context-block-store 前罩统一 PageTable/句柄空间，
-       现有 store 降级为 L2 后备设备，不改内部
+       现有 store 降级为 L2 后备设备，不改内部——已完成（只观测：
+       登记/驻留对账发出句柄级事件，装配输出不变）
 阶段 3 fault 链路：召回块首个迁移 dereference → 分级取回 → 成本入账；
        组装流水线接入双档（强 pin + 弱填充）
 阶段 4 驱逐与晋升：EvictionPolicy 上线；recallCount 晋升接 agent-individual-memory
 阶段 5 收尾：无损抽样校验常态化；按指标决定预取策略
 ```
+
+阶段 2 实现落点：`context-substrate-page-table.ts`（句柄派生 = 内容身份
+sha256 前 24 hex，`ctxblk-` 前缀；驻留状态 resident/evicted；`markResident` 的
+`evicted → resident` 迁移发 `handle-fault`）、`context-substrate-event-store.ts`
+（事件落 `<state>/context-substrate/handle-events.jsonl`）、
+`application-runtime.ts` 的 `recalledContextBlocksProvider` 接线
+（显式回访块登记为 L2，意图召回块登记为 L3；合并注入后对账驻留）。
 
 ## 11. 验收标准
 
