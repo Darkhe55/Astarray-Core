@@ -2,6 +2,13 @@
 
 日期：2026-10-17；**状态：implemented-unverified（2026-11-22 对账）**。检查点表：01/02 本地可证部分 done（2026-10-18）；03 纯模块 + 运行时 apply done（2026-10-24，GUI 共用服务待接）；04 CLI 入口 + tarball 双进程证据 done，**TUI/GUI 与人工体验未完成**。
 
+## 验收记录（2026-12-13）
+
+- 现状对账：冷启动定位/重新关联/恢复实现与 `relocate01-*` 测试入口均在（含 CLI/命令测试）。
+- L2 证据：与 PROJECT-01 合跑 43 files / 258 tests passed。
+- 结论：维持 `implemented-unverified`（卡内"TUI/GUI 与人工体验未完成"仍成立）。
+- 下一步：真实冷启动一次（项目移动后），核对重新关联与历史恢复。
+
 > **状态口径（2026-10-18）**：01–03 **本地可证部分 done**（03 的路径解析/恢复门禁**尚未接线**，见该行）；
 > 04 的 **CLI 入口**与 **tarball 双进程证据**均已完成（证据
 > `docs/reports/RELOCATE01_04_TARBALL_DUAL_PROCESS_EVIDENCE_2026-10-18.md`）。
