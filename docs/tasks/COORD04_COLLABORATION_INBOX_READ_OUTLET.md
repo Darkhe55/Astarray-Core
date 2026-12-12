@@ -1,6 +1,14 @@
 # COORD-04：协作收件箱只读读取出口（跟随任务列表统一读取）
 
 **状态**：`implemented-unverified`（2026-11-23 对账：只读出口已接、有反例；无人工验收）
+
+## 验收记录（2026-12-12）
+
+- 现状对账：只读读取出口仍在（`coord04-collaboration-read-product-path` 测试入口、`comm02-inbox-feedback-process`）。
+- L2 证据：`npx vitest run tests/core/integration/coord04-collaboration-read-product-path.test.ts tests/core/integration/comm02-inbox-feedback-process.test.ts`
+  → 与 COORD-02 合跑 4 files / 8 tests passed。
+- 结论：维持 `implemented-unverified`（缺 L3 真实任务列表读取与 L4 人工验收；读取须保持只读、不改变四态机）。
+- 下一步：真实会话中读取任务列表，确认协作请求出现在同一出口且状态未变。
 **立卡**：2026-11-21
 **来源**：用户裁决 A —— "协作消息应该也根据任务列表的统一读取调用出口调用"。
 **相关**：COMM-01（寻址/转达）、COORD-01（准入 ≠ 投递）、COORD-02（授权章与投递复核）、

@@ -1,6 +1,14 @@
 # COORD-02：消息版本与授权标记（生产者前置）
 
 **状态**：`implemented-unverified`（2026-11-23 对账：D7 已确认协作请求为宿主专用，非模型工具；§7 五段均已实现并有反例；反馈进程 fork 链路已端到端验证；生产发送入口已落地（门面 + CLI），剩余 Agent 工具入口与跨项目网络通道）
+
+## 验收记录（2026-12-12）
+
+- 现状对账：授权标记与消息版本相关实现仍在（`authorization-stamping-producer` 测试入口、`coord02-stamped-fork-link`）。
+- L2 证据：`npx vitest run tests/core/integration/coord02-stamped-fork-link.test.ts tests/core/integration/authorization-stamping-producer.test.ts`
+  → 与 COORD-04 合跑 4 files / 8 tests passed。
+- 结论：维持 `implemented-unverified`（缺 L3 真实生产发送入口与跨项目网络通道的端到端验证）。
+- 下一步：在真实宿主里发一次带授权章的消息，核对版本/授权字段与投递回执。
 **立卡日期**：2026-11-17
 **来源**：P1-3 返修时发现的硬前置（见 `COORD01_TASK_FEEDBACK_CONSUMPTION_REPAIR.md` P1-3 要求 7）
 
