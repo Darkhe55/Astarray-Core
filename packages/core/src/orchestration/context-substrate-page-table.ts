@@ -66,7 +66,9 @@ export type SubstrateHandleEventType =
   | "handle-fault"
   | "handle-hit"
   | "handle-evicted"
-  | "handle-promoted";
+  | "handle-promoted"
+  | "handle-prefetched"
+  | "handle-audited";
 
 export interface SubstrateHandleEvent {
   readonly schemaVersion: 1;
@@ -80,6 +82,8 @@ export interface SubstrateHandleEvent {
   readonly tokenSize: number;
   /** 仅 handle-fault：本次取回路径（成本入账，ADR-0212 §6）。 */
   readonly fetchPath?: FaultFetchPath;
+  /** 仅 handle-audited：无损抽样校验结果（ADR-0212 §9，阶段 5）。 */
+  readonly auditOutcome?: "match" | "mismatch" | "unverifiable";
 }
 
 /**
@@ -301,6 +305,37 @@ export class ContextSubstratePageTable {
     entry.costTier = "L3";
     entry.lastTransitionIso = nowIso;
     this.emit(this.buildEvent(entry, "handle-promoted", nowIso));
+    return true;
+  }
+
+  /**
+   * 预取记账（ADR-0212 §4 预取策略槽，阶段 5）：内容暖入 L1 会话缓存后调用，
+   * 发 handle-prefetched 事件（驻留状态不变——预取不进窗口，不改装配输出）。
+   * 未知句柄返回 false。
+   */
+  recordPrefetch(handle: ContextBlockHandle, nowIso: string): boolean {
+    const entry = this.entries.get(handle);
+    if (entry === undefined) {
+      return false;
+    }
+    this.emit(this.buildEvent(entry, "handle-prefetched", nowIso));
+    return true;
+  }
+
+  /**
+   * 无损抽样校验记账（ADR-0212 §9，阶段 5）：发 handle-audited 事件
+   * （match/mismatch/unverifiable）。未知句柄返回 false。
+   */
+  recordAudit(
+    handle: ContextBlockHandle,
+    outcome: "match" | "mismatch" | "unverifiable",
+    nowIso: string,
+  ): boolean {
+    const entry = this.entries.get(handle);
+    if (entry === undefined) {
+      return false;
+    }
+    this.emit({ ...this.buildEvent(entry, "handle-audited", nowIso), auditOutcome: outcome });
     return true;
   }
 

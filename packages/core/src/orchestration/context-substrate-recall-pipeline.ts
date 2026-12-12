@@ -21,6 +21,7 @@ import {
   planWeakVictimization,
 } from "./context-substrate-eviction-policy.js";
 import type { ContextSubstrateFaultHandler } from "./context-substrate-fault-handler.js";
+import { planPrefetch } from "./context-substrate-prefetch-policy.js";
 import {
   deriveContextBlockHandle,
   type ContextBlockHandle,
@@ -57,6 +58,15 @@ export type SubstratePromotionPort = (input: {
   readonly nowIso: string;
 }) => Promise<"promoted" | "rejected">;
 
+/**
+ * ADR-0212 §9（阶段 5）：无损抽样校验端口——把取回内容与后备真源比对。
+ * "unverifiable" = 后备侧查不到该身份（不算违规，只记账）。
+ */
+export type SubstrateLosslessAuditPort = (
+  identity: ContextBlockIdentity,
+  content: string,
+) => Promise<"match" | "mismatch" | "unverifiable">;
+
 export interface SubstrateRecallPipelineInput {
   readonly agentInstanceIdentifier: string;
   readonly missionTaskIdentifier: string;
@@ -80,6 +90,29 @@ export interface SubstrateRecallPipelineInput {
   readonly promotion?: {
     readonly recallThreshold: number;
     readonly port: SubstratePromotionPort;
+  };
+  /**
+   * ADR-0212 §9（阶段 5）：无损抽样校验（只作用于弱档——强档已 100% 校验）。
+   * sampleRate ∈ [0,1]；mismatch ⇒ 驱逐该块、不注入（宁可缺块不注入坏内容），
+   * 并记 handle-audited 事件（常态化字节比对指标）。缺省不启用。
+   */
+  readonly losslessAudit?: {
+    readonly sampleRate: number;
+    readonly port: SubstrateLosslessAuditPort;
+    /** 抽样随机源（测试注入；缺省 Math.random）。 */
+    readonly random?: () => number;
+  };
+  /**
+   * ADR-0212 §4 预取策略槽（阶段 5）：按召回指标（recallCount）把最可能
+   * 再次被点名的已驱逐块内容暖入 L1 缓存。只暖缓存不进窗口，装配输出不变。
+   * fetch 按内容身份从后备真源取原文；取不到 ⇒ 跳过（预取失败不是错误）。
+   * 缺省 maxCount = 0 ⇒ 不预取。
+   */
+  readonly prefetch?: {
+    readonly maxCount: number;
+    readonly fetch: (
+      identity: ContextBlockIdentity,
+    ) => Promise<string | null> | string | null;
   };
   readonly signalSink?: SubstrateOverflowSignalSink;
   readonly nowIso: string;
@@ -301,6 +334,27 @@ export async function runSubstrateRecallPipeline(
         pageTable.markEvicted(entry.handle, nowIso);
         continue;
       }
+      /**
+       * 阶段 5（ADR-0212 §9）：弱档抽样无损校验。mismatch ⇒ 驱逐不注入
+       * （宁可缺块不注入坏内容）；端口异常按 unverifiable 记账，不影响注入。
+       */
+      if (
+        input.losslessAudit !== undefined &&
+        input.losslessAudit.sampleRate > 0 &&
+        (input.losslessAudit.random ?? Math.random)() < input.losslessAudit.sampleRate
+      ) {
+        let outcome: "match" | "mismatch" | "unverifiable";
+        try {
+          outcome = await input.losslessAudit.port(entry.identity, result.content);
+        } catch {
+          outcome = "unverifiable";
+        }
+        pageTable.recordAudit(entry.handle, outcome, nowIso);
+        if (outcome === "mismatch") {
+          pageTable.markEvicted(entry.handle, nowIso);
+          continue;
+        }
+      }
       weakHandles.add(entry.handle);
       weakBlocks.push({
         contextNodeIdentifier: entry.identity.contextNodeIdentifier,
@@ -316,5 +370,33 @@ export async function runSubstrateRecallPipeline(
     nowIso,
     { agentInstanceIdentifier },
   );
+  /**
+   * 7. 预取（阶段 5，ADR-0212 §4 策略槽）：按召回指标把最可能再次被点名的
+   * 已驱逐块暖入 L1 缓存。**只暖缓存不进窗口**——驻留状态与装配输出不变。
+   * 后备已查不到的内容跳过（预取失败不是错误）。
+   */
+  if (input.prefetch !== undefined && input.prefetch.maxCount > 0) {
+    const prefetchHandles = planPrefetch({
+      candidates: pageTable
+        .listEntries()
+        .filter(
+          (entry) =>
+            entry.identity.agentInstanceIdentifier === agentInstanceIdentifier,
+        ),
+      maxCount: input.prefetch.maxCount,
+    });
+    for (const handle of prefetchHandles) {
+      const entry = pageTable.lookup(handle);
+      if (entry === undefined) {
+        continue;
+      }
+      const text = await input.prefetch.fetch(entry.identity);
+      if (text === null) {
+        continue;
+      }
+      faultHandler.rememberContent(handle, text, entry.tokenSize, nowIso);
+      pageTable.recordPrefetch(handle, nowIso);
+    }
+  }
   return [...strongBlocks, ...weakBlocks];
 }

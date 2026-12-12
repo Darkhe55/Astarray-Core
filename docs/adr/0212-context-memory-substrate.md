@@ -183,7 +183,9 @@ victimize(n) 顺序：
 阶段 4 驱逐与晋升：EvictionPolicy 上线；recallCount 晋升接 agent-individual-memory
        ——已完成（Clock 二次机会置换 + weak-cache-pressure 信号；
        晋升缺省关（阈值 0），开启后记忆侧拒绝不阻断装配）
-阶段 5 收尾：无损抽样校验常态化；按指标决定预取策略
+阶段 5 收尾：无损抽样校验常态化；按指标决定预取策略——已完成
+       （弱档抽样字节比对 + recallCount 驱动预取暖 L1；均缺省关，
+       预取只暖缓存不进窗口，装配输出不变）
 ```
 
 阶段 2 实现落点：`context-substrate-page-table.ts`（句柄派生 = 内容身份
@@ -217,6 +219,15 @@ L1 会话缓存 minor fault → L2/L3 端口 major fault，recallCount+1 作晋�
 （原文作 summary、sha256 指纹登记），成功后档位升 L3；
 拒绝/异常保持原档位不阻断装配）。新运行时选项：
 `substratePromotionRecallThreshold`（缺省 0 = 不晋升）。
+
+阶段 5 实现落点：页表新事件 `handle-audited`（带 auditOutcome）与
+`handle-prefetched`；流水线弱档抽样无损校验（mismatch ⇒ 驱逐不注入并记账，
+端口异常按 unverifiable）；`context-substrate-prefetch-policy.ts`
+（recallCount 降序、并列取最近召回者）+ 流水线预取段（经独立端口按身份
+从 L2 真源取原文暖入 L1，`RecalledContextBlockStore.findByContentIdentity`
+为此时新增；只暖缓存不进窗口）。新运行时选项：
+`substrateLosslessAuditSampleRate`（缺省 0）、
+`substratePrefetchMaxCount`（缺省 0）。
 
 ## 11. 验收标准
 

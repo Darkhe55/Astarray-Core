@@ -88,6 +88,26 @@ export class RecalledContextBlockStore {
     );
   }
 
+  /**
+   * ADR-0212 阶段 5：按内容身份（个体 × 节点 × revision）精确查找
+   * （预取/无损审计端口用；找不到 ⇒ null，跨 mission/任务范围检索）。
+   */
+  async findByContentIdentity(input: {
+    readonly agentInstanceIdentifier: string;
+    readonly contextNodeIdentifier: string;
+    readonly sourceRevision: number;
+  }): Promise<RecalledContextBlockRecord | null> {
+    const document = await this.readDocument();
+    return (
+      document.blocks.find(
+        (block) =>
+          block.agentInstanceIdentifier === input.agentInstanceIdentifier &&
+          block.contextNodeIdentifier === input.contextNodeIdentifier &&
+          block.sourceRevision === input.sourceRevision,
+      ) ?? null
+    );
+  }
+
   private async readDocument(): Promise<RecalledContextBlockDocument> {
     /** readJsonWithBackupRecovery 返回的是**已解析对象**（content: unknown），不是字符串。 */
     const recovered = await readJsonWithBackupRecovery(

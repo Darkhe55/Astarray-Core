@@ -1164,6 +1164,16 @@ export interface ApplicationRuntimeOptions {
    * 成功后页表档位升 L3；记忆侧拒绝（内容检查）⇒ 保持原档位不阻断装配。
    */
   substratePromotionRecallThreshold?: number;
+  /**
+   * ADR-0212 阶段 5（缺省 0 = 不抽样）：弱档无损抽样校验率 ∈ [0,1]。
+   * 命中抽样的弱档块与 L2 后备真源字节比对；mismatch ⇒ 驱逐不注入并记账。
+   */
+  substrateLosslessAuditSampleRate?: number;
+  /**
+   * ADR-0212 阶段 5（缺省 0 = 不预取）：每次装配后按召回指标暖入 L1 缓存的
+   * 最大块数。只暖缓存不进窗口，装配输出不变。
+   */
+  substratePrefetchMaxCount?: number;
   /** AUTH-SCOPE-03：显式登记的工程根（缺省为创建时 cwd；范围判定不再隐式读 cwd）。 */
   workspaceRootPath?: string;
   /** AUTH-SCOPE-03：登记工程根标识。 */
@@ -3435,6 +3445,37 @@ export async function createApplicationRuntime(
               }
             : {}),
           signalSink: (event) => contextSubstrateEventStore.append(event),
+          ...((options.substrateLosslessAuditSampleRate ?? 0) > 0
+            ? {
+                losslessAudit: {
+                  sampleRate: options.substrateLosslessAuditSampleRate as number,
+                  /**
+                   * ADR-0212 §9：弱档抽样与 L2 后备真源（回访块 store 按身份精确
+                   * 查找）字节比对；后备查不到该身份 ⇒ unverifiable（不算违规）。
+                   */
+                  port: async (identity, content) => {
+                    const found =
+                      await recalledContextBlockStore.findByContentIdentity(identity);
+                    return found === null
+                      ? ("unverifiable" as const)
+                      : found.text === content
+                        ? ("match" as const)
+                        : ("mismatch" as const);
+                  },
+                },
+              }
+            : {}),
+          ...((options.substratePrefetchMaxCount ?? 0) > 0
+            ? {
+                prefetch: {
+                  maxCount: options.substratePrefetchMaxCount as number,
+                  /** 预取原文只来自 L2 后备真源（按身份精确查找）。 */
+                  fetch: async (identity) =>
+                    (await recalledContextBlockStore.findByContentIdentity(identity))
+                      ?.text ?? null,
+                },
+              }
+            : {}),
           nowIso: new Date().toISOString(),
         });
       },

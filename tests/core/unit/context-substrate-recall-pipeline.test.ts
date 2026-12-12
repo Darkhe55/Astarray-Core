@@ -443,3 +443,186 @@ describe("runSubstrateRecallPipeline · 晋升（阶段 4）", () => {
     ).toHaveLength(0);
   });
 });
+
+describe("runSubstrateRecallPipeline · 无损抽样校验（阶段 5）", () => {
+  async function seedWeakBlock(
+    fixture: ReturnType<typeof buildFixture>,
+  ): Promise<void> {
+    await runSubstrateRecallPipeline(
+      baseInput(fixture, { explicitBlocks: [candidate("node-weak", 1, "弱档原文")] }),
+    );
+  }
+
+  it("抽样命中且 match ⇒ 照常注入并记 handle-audited(match)", async () => {
+    const fixture = buildFixture();
+    await seedWeakBlock(fixture);
+    const blocks = await runSubstrateRecallPipeline(
+      baseInput(fixture, {
+        explicitBlocks: [candidate("node-new")],
+        weakBudgetTokens: 100000,
+        losslessAudit: {
+          sampleRate: 1,
+          random: () => 0,
+          port: async () => "match",
+        },
+      }),
+    );
+    expect(blocks.filter((b) => b.tier === "weak")).toHaveLength(1);
+    const audited = fixture.events.find((e) => e.eventType === "handle-audited");
+    expect(audited).toMatchObject({
+      eventType: "handle-audited",
+      contextNodeIdentifier: "node-weak",
+      auditOutcome: "match",
+    });
+  });
+
+  it("反例：mismatch ⇒ 驱逐不注入（宁可缺块不注入坏内容）", async () => {
+    const fixture = buildFixture();
+    await seedWeakBlock(fixture);
+    const blocks = await runSubstrateRecallPipeline(
+      baseInput(fixture, {
+        explicitBlocks: [candidate("node-new")],
+        weakBudgetTokens: 100000,
+        losslessAudit: {
+          sampleRate: 1,
+          random: () => 0,
+          port: async () => "mismatch",
+        },
+      }),
+    );
+    expect(blocks.filter((b) => b.tier === "weak")).toHaveLength(0);
+    expect(
+      fixture.events.find((e) => e.eventType === "handle-audited"),
+    ).toMatchObject({ auditOutcome: "mismatch" });
+    expect(
+      fixture.pageTable.listEntries().find(
+        (e) => e.identity.contextNodeIdentifier === "node-weak",
+      )?.residency,
+    ).toBe("evicted");
+  });
+
+  it("未命中抽样（random >= sampleRate）⇒ 不校验、照常注入", async () => {
+    const fixture = buildFixture();
+    await seedWeakBlock(fixture);
+    let portCalls = 0;
+    const blocks = await runSubstrateRecallPipeline(
+      baseInput(fixture, {
+        explicitBlocks: [candidate("node-new")],
+        weakBudgetTokens: 100000,
+        losslessAudit: {
+          sampleRate: 0.5,
+          random: () => 0.9,
+          port: async () => {
+            portCalls += 1;
+            return "mismatch";
+          },
+        },
+      }),
+    );
+    expect(portCalls).toBe(0);
+    expect(blocks.filter((b) => b.tier === "weak")).toHaveLength(1);
+    expect(
+      fixture.events.filter((e) => e.eventType === "handle-audited"),
+    ).toHaveLength(0);
+  });
+
+  it("反例：校验端口抛异常 ⇒ 按 unverifiable 记账，不影响注入", async () => {
+    const fixture = buildFixture();
+    await seedWeakBlock(fixture);
+    const blocks = await runSubstrateRecallPipeline(
+      baseInput(fixture, {
+        explicitBlocks: [candidate("node-new")],
+        weakBudgetTokens: 100000,
+        losslessAudit: {
+          sampleRate: 1,
+          random: () => 0,
+          port: async () => {
+            throw new Error("后备不可用");
+          },
+        },
+      }),
+    );
+    expect(blocks.filter((b) => b.tier === "weak")).toHaveLength(1);
+    expect(
+      fixture.events.find((e) => e.eventType === "handle-audited"),
+    ).toMatchObject({ auditOutcome: "unverifiable" });
+  });
+});
+
+describe("runSubstrateRecallPipeline · 预取（阶段 5）", () => {
+  it("按 recallCount 暖入 L1：下次点名为 minor fault；驻留与输出不变", async () => {
+    // 预算恰容 node-a 一块：第二轮 node-b 取回会把 node-a 挤出 L1，
+    // 只有预取把它暖回来，第三轮才是 minor fault（否则 recallCount 会再累计）。
+    const fixture = buildFixture(estimateRecallTokenCount("预取原文"));
+    // 第一轮：node-a 被点名（major，recallCount 1）
+    await runSubstrateRecallPipeline(
+      baseInput(fixture, { explicitBlocks: [candidate("node-a", 1, "预取原文")] }),
+    );
+    // 第二轮：只点名 node-b ⇒ node-a 被驱逐；预取端口按身份取回原文暖入 L1
+    await runSubstrateRecallPipeline(
+      baseInput(fixture, {
+        explicitBlocks: [candidate("node-b")],
+        prefetch: {
+          maxCount: 1,
+          fetch: (identity) =>
+            identity.contextNodeIdentifier === "node-a" ? "预取原文" : null,
+        },
+      }),
+    );
+    const prefetchEvent = fixture.events.find(
+      (e) => e.eventType === "handle-prefetched",
+    );
+    expect(prefetchEvent).toMatchObject({
+      eventType: "handle-prefetched",
+      contextNodeIdentifier: "node-a",
+    });
+    // 驻留状态不变：node-a 仍是 evicted（预取不进窗口）
+    const entryA = fixture.pageTable
+      .listEntries()
+      .find((e) => e.identity.contextNodeIdentifier === "node-a");
+    expect(entryA?.residency).toBe("evicted");
+    // 第三轮：node-a 再次被点名 ⇒ L1 命中（minor fault），recallCount 不累计
+    await runSubstrateRecallPipeline(
+      baseInput(fixture, { explicitBlocks: [candidate("node-a", 1, "预取原文")] }),
+    );
+    expect(entryA && fixture.pageTable.lookup(entryA.handle)?.recallCount).toBe(1);
+    const l1Fault = fixture.events
+      .filter(
+        (e) =>
+          e.eventType === "handle-fault" &&
+          e.contextNodeIdentifier === "node-a" &&
+          e.fetchPath === "L1",
+      );
+    expect(l1Fault).toHaveLength(1);
+  });
+
+  it("反例：缺省 maxCount 0 ⇒ 不预取、无事件", async () => {
+    const fixture = buildFixture();
+    await runSubstrateRecallPipeline(
+      baseInput(fixture, { explicitBlocks: [candidate("node-a")] }),
+    );
+    await runSubstrateRecallPipeline(
+      baseInput(fixture, { explicitBlocks: [candidate("node-b")] }),
+    );
+    expect(
+      fixture.events.filter((e) => e.eventType === "handle-prefetched"),
+    ).toHaveLength(0);
+  });
+
+  it("反例：后备已查不到的内容跳过预取（不是错误）", async () => {
+    const fixture = buildFixture(0);
+    await runSubstrateRecallPipeline(
+      baseInput(fixture, { explicitBlocks: [candidate("node-a", 1, "原文")] }),
+    );
+    // 预取端口查不到文本（后备侧移除）⇒ 跳过，无事件、不抛错
+    await runSubstrateRecallPipeline(
+      baseInput(fixture, {
+        explicitBlocks: [candidate("node-b")],
+        prefetch: { maxCount: 1, fetch: () => null },
+      }),
+    );
+    expect(
+      fixture.events.filter((e) => e.eventType === "handle-prefetched"),
+    ).toHaveLength(0);
+  });
+});

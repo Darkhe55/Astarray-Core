@@ -9891,3 +9891,17 @@ RELIABILITY-01-03、AR-07、B6R-10、SMART-01、BRIDGE-01 —— 只缺 **macOS*
 >   记忆侧拒绝/异常保持原档位不阻断装配。substratePromotionRecallThreshold 缺省 0 = 不晋升。
 > - 验证：新单测 11 条（Clock 顺序/二次机会/压力上报/达阈值晋升/未达阈值/拒绝/异常/已是 L3
 >   不重复晋升等反例）全绿；tsc/eslint 0。
+
+
+> **ADR-0212 上下文记忆基底机制·阶段 5 收尾（无损审计与预取）（2026-12-12）**
+>
+> - 无损抽样校验常态化：弱档按 sampleRate 抽样与 L2 后备真源字节比对（强档阶段 3 已 100%
+>   校验）；mismatch ⇒ 驱逐不注入并记 handle-audited 事件，端口异常按 unverifiable 记账
+>   不影响注入。substrateLosslessAuditSampleRate 缺省 0 = 不抽样。
+> - 指标驱动预取：新增 `context-substrate-prefetch-policy.ts`（recallCount 降序、并列取最近
+>   召回者）；流水线装配后经独立端口按身份从 L2 真源取原文暖入 L1（handle-prefetched 事件），
+>   未来的 major fault 降级为 minor。**只暖缓存不进窗口**，驻留状态与装配输出不变；
+>   substratePrefetchMaxCount 缺省 0 = 不预取。
+> - 支撑：RecalledContextBlockStore 新增 findByContentIdentity（按内容身份跨范围精确查找）。
+> - 验证：新单测 11 条（抽样命中/未命中/mismatch 驱逐/端口异常/recallCount 排序/驻留排除/
+>   预取后 minor fault 且 recallCount 不累计/后备查不到跳过等反例）全绿；tsc/eslint 0。
