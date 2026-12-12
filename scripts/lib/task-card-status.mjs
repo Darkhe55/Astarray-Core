@@ -30,12 +30,17 @@ export function parseTaskCardStatus(source) {
   if (evidenceLine === null) {
     return { title, status: null, evidenceLine: null };
   }
-  const backticked = evidenceLine.match(/状态[：:]\s*`([^`]+)`/);
+  /**
+   * 2026-12-12 修正：状态行常写成 `**状态**：` 或 `**状态：**`（星号夹在「状态」与冒号之间），
+   * 直接匹配 `状态：` 会解析失败。先去掉加粗星号再取反引号值。
+   */
+  const normalizedEvidenceLine = evidenceLine.replaceAll("**", "");
+  const backticked = normalizedEvidenceLine.match(/状态[：:]\s*`([^`]+)`/);
   if (backticked !== null) {
     return { title, status: backticked[1].trim(), evidenceLine };
   }
   /** 无反引号时取"状态："后到中文分号/句末为止。 */
-  const raw = evidenceLine.match(/状态[：:]\s*([^；;。\n]+)/);
+  const raw = normalizedEvidenceLine.match(/状态[：:]\s*([^；;。\n]+)/);
   return {
     title,
     status: raw === null ? null : raw[1].trim(),

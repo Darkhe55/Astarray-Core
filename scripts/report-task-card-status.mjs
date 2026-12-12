@@ -13,8 +13,33 @@ const rootDirectory = process.cwd();
 const tasksDirectory = path.join(rootDirectory, "docs", "tasks");
 const outputPath = path.join(rootDirectory, "docs", "reports", "TASK_CARD_STATUS_SNAPSHOT_2026-11-30.md");
 
+/**
+ * 非任务卡：索引、计划、交接、基线、规格、审计报告、覆盖矩阵等。
+ * 它们没有（也不需要）"状态行"，若参与解析会长期占据 missing，掩盖真任务卡的缺口。
+ */
+const NON_TASK_CARD_FILES = new Set([
+  "README.md",
+  "ACCEPTANCE_PLAYBOOK.md",
+  "AGENT_WORKFLOW_80_ROUND_ROADMAP.md",
+  "AGENT_WORKFLOW_BASELINE_2026-12-03.md",
+  "ALIGN_CORE_HANDOFF.md",
+  "B6R00_BASELINE.md",
+  "LINUX_MATRIX_EVIDENCE_SPEC.md",
+  "MULTI_LEVEL_AGENT_RUNTIME_AUDIT_2026-12-02.md",
+  "NEXT60_PLAN_2026-10-29.md",
+  "NEXT60_WIRING_CLOSURE_PLAN.md",
+  "PRODUCT_INTEGRATION_ROLLOUT.md",
+  "RESUME02_IMPLEMENTATION_HANDOFF.md",
+  "SEC02_CHANNEL_MATRIX.md",
+  "SEC02_CREDENTIAL_COVERAGE.md",
+  "SMART01_INSTRUCTION_WINDOW_AND_DEADLINE.md",
+  "SPLIT_ARCHIVE_REMAINING.md",
+  "T07D00_PROVIDER_AUDIT.md",
+]);
+
 const fileNames = (await fs.readdir(tasksDirectory))
   .filter((name) => name.endsWith(".md"))
+  .filter((name) => !NON_TASK_CARD_FILES.has(name))
   .sort();
 
 const rows = [];
