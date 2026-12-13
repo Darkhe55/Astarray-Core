@@ -26,7 +26,7 @@ import path from "node:path";
 
 import { DomainError } from "../core/errors.js";
 import type { ToolDescriptor } from "../core/types.js";
-import { readJsonWithBackupRecovery } from "../infra/atomic-json.js";
+import { readJsonWithBackupRecovery, writeAtomicJson } from "../infra/atomic-json.js";
 
 /* ──────────────────────────────── 定义 schema ──────────────────────────────── */
 
@@ -72,6 +72,35 @@ interface TemporaryToolBase {
    * 展示层信息，不参与归约指纹；登记时不得撞任何工具标识/别名。
    */
   readonly aliases?: string[];
+  /**
+   * 微调活缝（META-TOOL-01 分期三期）：声明哪些参数允许按实际情况微调。
+   * 未列出的参数视为固化（frozenRationale 说明固化理由）；活缝是"泛化与
+   * 可创新性"的落地口 —— 环境/目标/标准微调时只动活缝参数，不重造工具。
+   * 元数据不参与归约指纹（执行语义不变，只是可调性声明不同）。
+   */
+  readonly tunableParameters?: string[];
+  /** 固化理由：说明未列入 tunableParameters 的参数为何不可微调。 */
+  readonly frozenRationale?: string;
+  /**
+   * 适用域声明：工具被设计覆盖的适用范围。漂移探针（分期五期）据此
+   * 检测实际入参是否偏离声明域（只记录不拒绝）。
+   */
+  readonly applicableDomain?: TemporaryToolApplicableDomain;
+}
+
+/** 适用域声明（分期三期）：自由文本说明 + 可选的逐参数域约束。 */
+export interface TemporaryToolApplicableDomain {
+  /** 适用范围的自然语言说明（必填）。 */
+  readonly notes: string;
+  readonly parameterDomains?: Array<{
+    readonly parameter: string;
+    /** 允许的取值集合（可选；与 pattern/maxLength 至少给一个）。 */
+    readonly allowedValues?: string[];
+    /** 取值必须匹配的正则（可选；登记时编译一次，非法即拒）。 */
+    readonly pattern?: string;
+    /** 字符串最大长度（可选；正整数）。 */
+    readonly maxLength?: number;
+  }>;
 }
 
 export type TemporaryToolDefinition = TemporaryToolBase &
@@ -117,6 +146,8 @@ export type TemporaryToolDefinition = TemporaryToolBase &
 
 export const TEMPORARY_TOOL_IDENTIFIER_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
 const STEP_IDENTIFIER_PATTERN = /^[a-z][a-z0-9_]{0,32}$/;
+/** 参数名模式：工具参数多为 camelCase（如 filePath），与工具标识的小写命名区分开。 */
+const PARAMETER_NAME_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
 
 function assertString(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || value.length === 0) {
@@ -215,6 +246,105 @@ export function parseTemporaryToolDefinition(raw: unknown): TemporaryToolDefinit
     }
     aliases = rawAliases as string[];
   }
+  const rawTunable = (candidate as { tunableParameters?: unknown }).tunableParameters;
+  let tunableParameters: string[] | undefined;
+  if (rawTunable !== undefined) {
+    if (!Array.isArray(rawTunable) || rawTunable.length === 0) {
+      throw new DomainError("temp-tool-invalid", "tunableParameters 必须是非空字符串数组（或缺省）");
+    }
+    const seenTunable = new Set<string>();
+    for (const tunableEntry of rawTunable) {
+      if (typeof tunableEntry !== "string" || !PARAMETER_NAME_PATTERN.test(tunableEntry)) {
+        throw new DomainError(
+          "temp-tool-invalid",
+          `tunableParameters 元素必须是合法标识符: ${String(tunableEntry)}`,
+        );
+      }
+      if (seenTunable.has(tunableEntry)) {
+        throw new DomainError("temp-tool-invalid", `tunableParameters 内重复: ${tunableEntry}`);
+      }
+      seenTunable.add(tunableEntry);
+    }
+    tunableParameters = rawTunable as string[];
+  }
+  const rawFrozenRationale = (candidate as { frozenRationale?: unknown }).frozenRationale;
+  if (rawFrozenRationale !== undefined &&
+      (typeof rawFrozenRationale !== "string" || rawFrozenRationale.length === 0)) {
+    throw new DomainError("temp-tool-invalid", "frozenRationale 必须是非空字符串（或缺省）");
+  }
+  const rawDomain = (candidate as { applicableDomain?: unknown }).applicableDomain;
+  let applicableDomain: TemporaryToolApplicableDomain | undefined;
+  if (rawDomain !== undefined) {
+    if (rawDomain === null || typeof rawDomain !== "object" || Array.isArray(rawDomain)) {
+      throw new DomainError("temp-tool-invalid", "applicableDomain 必须是对象");
+    }
+    const domainCandidate = rawDomain as Partial<TemporaryToolApplicableDomain>;
+    assertString(domainCandidate.notes, "applicableDomain.notes");
+    const rawParameterDomains = domainCandidate.parameterDomains;
+    let parameterDomains: TemporaryToolApplicableDomain["parameterDomains"];
+    if (rawParameterDomains !== undefined) {
+      if (!Array.isArray(rawParameterDomains) || rawParameterDomains.length === 0) {
+        throw new DomainError("temp-tool-invalid", "applicableDomain.parameterDomains 必须是非空数组（或缺省）");
+      }
+      const seenDomainParameters = new Set<string>();
+      parameterDomains = rawParameterDomains.map((entry, index) => {
+        const where = `applicableDomain.parameterDomains[${index}]`;
+        if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+          throw new DomainError("temp-tool-invalid", `${where} 必须是对象`);
+        }
+        const domainEntry = entry as {
+          parameter?: unknown; allowedValues?: unknown; pattern?: unknown; maxLength?: unknown;
+        };
+        assertString(domainEntry.parameter, `${where}.parameter`);
+        if (!PARAMETER_NAME_PATTERN.test(domainEntry.parameter!)) {
+          throw new DomainError("temp-tool-invalid", `${where}.parameter 标识符非法`);
+        }
+        if (seenDomainParameters.has(domainEntry.parameter!)) {
+          throw new DomainError("temp-tool-invalid", `${where}.parameter 重复`);
+        }
+        seenDomainParameters.add(domainEntry.parameter!);
+        let allowedValues: string[] | undefined;
+        if (domainEntry.allowedValues !== undefined) {
+          if (!Array.isArray(domainEntry.allowedValues) || domainEntry.allowedValues.length === 0 ||
+              !domainEntry.allowedValues.every((value) => typeof value === "string")) {
+            throw new DomainError("temp-tool-invalid", `${where}.allowedValues 必须是非空字符串数组`);
+          }
+          allowedValues = domainEntry.allowedValues as string[];
+        }
+        let pattern: string | undefined;
+        if (domainEntry.pattern !== undefined) {
+          assertString(domainEntry.pattern, `${where}.pattern`);
+          // 正则先编译一次，非法模式在登记时即拒（fail-closed）
+          new RegExp(domainEntry.pattern!);
+          pattern = domainEntry.pattern!;
+        }
+        let maxLength: number | undefined;
+        if (domainEntry.maxLength !== undefined) {
+          if (typeof domainEntry.maxLength !== "number" ||
+              !Number.isInteger(domainEntry.maxLength) || domainEntry.maxLength <= 0) {
+            throw new DomainError("temp-tool-invalid", `${where}.maxLength 必须是正整数`);
+          }
+          maxLength = domainEntry.maxLength;
+        }
+        if (allowedValues === undefined && pattern === undefined && maxLength === undefined) {
+          throw new DomainError(
+            "temp-tool-invalid",
+            `${where} 至少声明一个约束（allowedValues/pattern/maxLength）`,
+          );
+        }
+        return {
+          parameter: domainEntry.parameter!,
+          ...(allowedValues === undefined ? {} : { allowedValues }),
+          ...(pattern === undefined ? {} : { pattern }),
+          ...(maxLength === undefined ? {} : { maxLength }),
+        };
+      });
+    }
+    applicableDomain = {
+      notes: domainCandidate.notes!,
+      ...(parameterDomains === undefined ? {} : { parameterDomains }),
+    };
+  }
   const base = {
     schemaVersion: 1 as const,
     identifier: candidate.identifier!,
@@ -222,6 +352,9 @@ export function parseTemporaryToolDefinition(raw: unknown): TemporaryToolDefinit
     summary: candidate.summary!,
     sourceSkillIdentifier: candidate.sourceSkillIdentifier ?? null,
     ...(aliases === undefined ? {} : { aliases }),
+    ...(tunableParameters === undefined ? {} : { tunableParameters }),
+    ...(rawFrozenRationale === undefined ? {} : { frozenRationale: rawFrozenRationale as string }),
+    ...(applicableDomain === undefined ? {} : { applicableDomain }),
   };
   switch (candidate.kind) {
     case "derived":
@@ -918,5 +1051,111 @@ export class TemporaryToolStore {
       definitions.push(parseTemporaryToolDefinition(recovery.content));
     }
     return definitions;
+  }
+}
+
+
+/* ──────────────────────────────── 微调记录（分期三期） ──────────────────────────────── */
+
+/** 一条微调记录：活缝参数的一次实际调整（追加语义，revision 单调递增）。 */
+export interface TuningRecord {
+  readonly revision: number;
+  readonly toolIdentifier: string;
+  readonly parameter: string;
+  readonly previousValue: unknown;
+  readonly nextValue: unknown;
+  /** 调整理由（必填，说明为什么这次微调是合理的）。 */
+  readonly rationale: string;
+  /** 调整后的效果备注（可选，事后回填）。 */
+  readonly result?: string;
+  readonly recordedAtIso: string;
+}
+
+/**
+ * 微调记录存储（META-TOOL-01 分期三期）。
+ *
+ * 只追加不改写：记录是"工作流在实践中被如何微调"的审计轨迹，也是漂移
+ * 探针（分期五期）判断"微调是否越来越频繁 ⇒ 工具可能不再贴合环境"的
+ * 数据源。持久化在 stateDirectory/tuning-records/records.json（原子写），
+ * 损坏 fail-closed。
+ */
+export class TuningRecordStore {
+  private readonly filePath: string;
+
+  constructor(options: { stateDirectory: string }) {
+    this.filePath = path.join(options.stateDirectory, "tuning-records", "records.json");
+  }
+
+  private async readAll(): Promise<TuningRecord[]> {
+    let recovery: Awaited<ReturnType<typeof readJsonWithBackupRecovery>>;
+    try {
+      recovery = await readJsonWithBackupRecovery(this.filePath, this.filePath + ".bak");
+    } catch (error) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `微调记录文件损坏（${(error as Error).message}）`,
+      );
+    }
+    if (recovery === null) return [];
+    const parsed = recovery.content as { schemaVersion?: unknown; records?: unknown };
+    if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.records)) {
+      throw new DomainError("temp-tool-invalid", "微调记录文件结构非法");
+    }
+    return parsed.records as TuningRecord[];
+  }
+
+  /** 追加一条微调记录（revision = 现有最大 revision + 1）。 */
+  async record(input: {
+    toolIdentifier: string;
+    parameter: string;
+    previousValue: unknown;
+    nextValue: unknown;
+    rationale: string;
+    result?: string;
+  }): Promise<TuningRecord> {
+    const records = await this.readAll();
+    const record: TuningRecord = {
+      revision: records.reduce((maximum, entry) => Math.max(maximum, entry.revision), 0) + 1,
+      toolIdentifier: input.toolIdentifier,
+      parameter: input.parameter,
+      previousValue: input.previousValue,
+      nextValue: input.nextValue,
+      rationale: input.rationale,
+      ...(input.result === undefined ? {} : { result: input.result }),
+      recordedAtIso: new Date().toISOString(),
+    };
+    await writeAtomicJson(this.filePath, { schemaVersion: 1, records: [...records, record] });
+    return record;
+  }
+
+  /** 某工具的全部微调记录（按 revision 升序）。 */
+  async listFor(toolIdentifier: string): Promise<TuningRecord[]> {
+    return (await this.readAll())
+      .filter((entry) => entry.toolIdentifier === toolIdentifier)
+      .sort((entryA, entryB) => entryA.revision - entryB.revision);
+  }
+
+  /**
+   * 微调频率趋势：记录按时间序对半分，后半窗口比前半密集 ⇒ "rising"
+   * （工具可能正在失配，值得人工复核是否该升级工具本身）；稀少 ⇒ "flat"。
+   * 少于 4 条记录样本不足，一律 "flat"。
+   */
+  async frequencyTrend(toolIdentifier: string): Promise<"rising" | "falling" | "flat"> {
+    const records = await this.listFor(toolIdentifier);
+    if (records.length < 4) return "flat";
+    const midpoint = Math.floor(records.length / 2);
+    const earlierCount = midpoint;
+    const recentCount = records.length - midpoint;
+    const earlierSpan =
+      Date.parse(records[midpoint - 1]!.recordedAtIso) - Date.parse(records[0]!.recordedAtIso);
+    const recentSpan =
+      Date.parse(records[records.length - 1]!.recordedAtIso) -
+      Date.parse(records[midpoint]!.recordedAtIso);
+    // 单位时间密度比较；窗口跨度为 0 视为瞬时密集
+    const earlierDensity = earlierSpan <= 0 ? Number.POSITIVE_INFINITY : earlierCount / earlierSpan;
+    const recentDensity = recentSpan <= 0 ? Number.POSITIVE_INFINITY : recentCount / recentSpan;
+    if (recentDensity > earlierDensity * 1.5) return "rising";
+    if (recentDensity * 1.5 < earlierDensity) return "falling";
+    return "flat";
   }
 }

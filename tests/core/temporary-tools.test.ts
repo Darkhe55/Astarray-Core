@@ -13,7 +13,8 @@
  * ⑦ skill 双轨加载：SKILL.md 缺失合法、tools.json 非法抛错、来源回填防冒名；
  * ⑧ 持久化存储：listAll 读取、损坏文件 fail-closed；
  * ⑨ branch/fanin 组合子与归约判等；
- * ⑩ 代表元别名：parse 校验、不进归约指纹、登记命名空间双向碰撞。
+ * ⑩ 代表元别名：parse 校验、不进归约指纹、登记命名空间双向碰撞；
+ * ⑪ 微调活缝/适用域声明/微调记录存储（TuningRecordStore 追加语义与频率趋势）。
  */
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -36,6 +37,7 @@ import { ToolRegistry } from "../../packages/core/src/tools/registry.js";
 import {
   TemporaryToolExecutionSet,
   TemporaryToolStore,
+  TuningRecordStore,
   buildTemporaryToolDescriptor,
   canonicalTemporaryToolFingerprint,
   loadAllSkillConfigurations,
@@ -829,5 +831,165 @@ describe("TEMP-TOOL-01 ⑩ META-TOOL-01（分期二期）：代表元别名", ()
       }),
     );
     expect(set.resolveAlias("other_alias")).toBe("other_tool_two");
+  });
+});
+
+
+describe("TEMP-TOOL-01 ⑪ META-TOOL-01（分期三期）：微调活缝/适用域/微调记录", () => {
+  it("tunableParameters/frozenRationale/applicableDomain 合法透传，非法全部拒绝", () => {
+    const parsed = parseTemporaryToolDefinition({
+      ...READ_TXT_DEFINITION,
+      tunableParameters: ["file_path_hint"],
+      frozenRationale: "扩展名规则固化，防类型绕过",
+      applicableDomain: {
+        notes: "面向项目内纯文本笔记读取",
+        parameterDomains: [
+          { parameter: "filePath", pattern: "^[^\\.].*\\.txt$", maxLength: 512 },
+          { parameter: "mode", allowedValues: ["head", "full"] },
+        ],
+      },
+    });
+    expect(parsed.tunableParameters).toEqual(["file_path_hint"]);
+    expect(parsed.frozenRationale).toContain("固化");
+    expect(parsed.applicableDomain?.parameterDomains).toHaveLength(2);
+
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, tunableParameters: [] }),
+    ).toThrowError(/tunableParameters/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, tunableParameters: ["a", "a"] }),
+    ).toThrowError(/重复/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, tunableParameters: ["Bad-Name"] }),
+    ).toThrowError(/标识符/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, frozenRationale: "" }),
+    ).toThrowError(/frozenRationale/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, applicableDomain: { parameterDomains: [] } }),
+    ).toThrowError(/notes/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...READ_TXT_DEFINITION,
+        applicableDomain: { notes: "x", parameterDomains: [{ parameter: "filePath" }] },
+      }),
+    ).toThrowError(/至少声明一个约束/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...READ_TXT_DEFINITION,
+        applicableDomain: { notes: "x", parameterDomains: [{ parameter: "filePath", pattern: "([" }] },
+      }),
+    ).toThrowError();
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...READ_TXT_DEFINITION,
+        applicableDomain: { notes: "x", parameterDomains: [{ parameter: "filePath", maxLength: 0 }] },
+      }),
+    ).toThrowError(/正整数/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...READ_TXT_DEFINITION,
+        applicableDomain: {
+          notes: "x",
+          parameterDomains: [
+            { parameter: "filePath", maxLength: 10 },
+            { parameter: "filePath", maxLength: 20 },
+          ],
+        },
+      }),
+    ).toThrowError(/重复/);
+  });
+
+  it("微调元数据不参与归约指纹（仅活缝声明不同 ⇒ 指纹一致）", () => {
+    const withMeta = parseTemporaryToolDefinition({
+      ...READ_TXT_DEFINITION,
+      tunableParameters: ["filePath"],
+      frozenRationale: "x",
+      applicableDomain: { notes: "x" },
+    });
+    expect(canonicalTemporaryToolFingerprint(withMeta)).toBe(
+      canonicalTemporaryToolFingerprint(parseTemporaryToolDefinition(READ_TXT_DEFINITION)),
+    );
+  });
+
+  it("TuningRecordStore：追加语义 revision 递增，listFor 过滤并按序返回", async () => {
+    const directory = await makeDirectory("astarray-tuning-");
+    const store = new TuningRecordStore({ stateDirectory: directory });
+    const first = await store.record({
+      toolIdentifier: "read_txt",
+      parameter: "filePath",
+      previousValue: "a.txt",
+      nextValue: "b.txt",
+      rationale: "笔记目录迁移",
+    });
+    const second = await store.record({
+      toolIdentifier: "read_txt",
+      parameter: "filePath",
+      previousValue: "b.txt",
+      nextValue: "c.txt",
+      rationale: "再次迁移",
+      result: "正常",
+    });
+    await store.record({
+      toolIdentifier: "other_tool",
+      parameter: "x",
+      previousValue: 1,
+      nextValue: 2,
+      rationale: "无关记录",
+    });
+    expect(first.revision).toBe(1);
+    expect(second.revision).toBe(2);
+    const listed = await store.listFor("read_txt");
+    expect(listed.map((entry) => entry.revision)).toEqual([1, 2]);
+    expect(listed[1]?.result).toBe("正常");
+    expect(await store.frequencyTrend("read_txt")).toBe("flat");
+  });
+
+  it("frequencyTrend：后半窗口微调变密 ⇒ rising；变稀 ⇒ falling", async () => {
+    const directory = await makeDirectory("astarray-tuning-");
+    const recordsFilePath = path.join(directory, "tuning-records", "records.json");
+    await mkdir(path.dirname(recordsFilePath), { recursive: true });
+    const makeRecord = (revision: number, iso: string) => ({
+      revision,
+      toolIdentifier: "read_txt",
+      parameter: "filePath",
+      previousValue: "a",
+      nextValue: "b",
+      rationale: "r",
+      recordedAtIso: iso,
+    });
+    const risingRecords = [
+      makeRecord(1, "2026-01-01T00:00:00.000Z"),
+      makeRecord(2, "2026-01-02T00:00:00.000Z"),
+      makeRecord(3, "2026-01-03T00:00:00.000Z"),
+      makeRecord(4, "2026-01-04T00:00:00.000Z"),
+      makeRecord(5, "2026-01-04T01:00:00.000Z"),
+      makeRecord(6, "2026-01-04T02:00:00.000Z"),
+    ];
+    await writeFile(recordsFilePath, JSON.stringify({ schemaVersion: 1, records: risingRecords }), "utf8");
+    const store = new TuningRecordStore({ stateDirectory: directory });
+    expect(await store.frequencyTrend("read_txt")).toBe("rising");
+
+    const fallingRecords = [
+      makeRecord(1, "2026-01-01T00:00:00.000Z"),
+      makeRecord(2, "2026-01-01T01:00:00.000Z"),
+      makeRecord(3, "2026-01-01T02:00:00.000Z"),
+      makeRecord(4, "2026-01-02T00:00:00.000Z"),
+      makeRecord(5, "2026-01-03T00:00:00.000Z"),
+      makeRecord(6, "2026-01-04T00:00:00.000Z"),
+    ];
+    await writeFile(recordsFilePath, JSON.stringify({ schemaVersion: 1, records: fallingRecords }), "utf8");
+    expect(await store.frequencyTrend("read_txt")).toBe("falling");
+  });
+
+  it("TuningRecordStore：文件损坏 fail-closed", async () => {
+    const directory = await makeDirectory("astarray-tuning-");
+    const recordsFilePath = path.join(directory, "tuning-records", "records.json");
+    await mkdir(path.dirname(recordsFilePath), { recursive: true });
+    await writeFile(recordsFilePath, "{ not json", "utf8");
+    const store = new TuningRecordStore({ stateDirectory: directory });
+    await expect(store.listFor("read_txt")).rejects.toMatchObject({
+      errorCode: "temp-tool-invalid",
+    });
   });
 });
