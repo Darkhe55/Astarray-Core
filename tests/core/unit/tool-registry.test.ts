@@ -175,6 +175,90 @@ describe("ToolRegistry", () => {
   });
 });
 
+describe("代表元别名（META-TOOL-01 分期二期）", () => {
+  it("登记别名并解析；别名不进任何描述面", () => {
+    const registry = buildRegistry();
+    registry.registerAlias("rf", "readFile");
+    expect(registry.resolveAlias("rf")).toBe("readFile");
+    expect(registry.resolveAlias("readFile")).toBeUndefined();
+    expect(registry.listRegisteredNames()).not.toContain("rf");
+    expect(registry.getPreviewDescriptors().map((preview) => preview.name)).not.toContain("rf");
+    expect(registry.getFullDescriptors().map((descriptor) => descriptor.name)).not.toContain("rf");
+    expect(registry.getDescriptor("rf")).toBeUndefined();
+    expect(registry.listAliases()).toEqual([{ aliasName: "rf", canonicalName: "readFile" }]);
+  });
+
+  it("冲突规则：指向未注册工具 / 撞已注册工具名即拒；同映射幂等、改指向即拒", () => {
+    const registry = buildRegistry();
+    expect(() => registry.registerAlias("ghost", "no_such_tool")).toThrowError(/未注册/);
+    expect(() => registry.registerAlias("readFile", "listDirectory")).toThrowError(/冲突/);
+    registry.registerAlias("rf", "readFile");
+    expect(() => registry.registerAlias("rf", "readFile")).not.toThrow();
+    expect(() => registry.registerAlias("rf", "listDirectory")).toThrowError(/重复注册/);
+  });
+
+  it("调用别名解析为代表元执行；审计以代表元记", async () => {
+    const auditEvents: ToolAuditEvent[] = [];
+    const modeMachine = new ModeMachine("assist");
+    const sessionManager = new SessionAuthorizationManager();
+    const decider = new PermissionDecider(modeMachine, sessionManager);
+    const registry = buildRegistry();
+    registry.registerAlias("rf", "readFile");
+    const wrapper = new PolicyWrapper({
+      permissionDecider: decider,
+      registry,
+      workspaceBoundary: new WorkspaceBoundary(workspaceDirectory),
+      temporaryDirectoryPath: path.join(temporaryDirectory, "temp"),
+      workerAllowedToolNames: null,
+      nowUnixSeconds: () => NOW_UNIX_SECONDS,
+      getCurrentMode: () => modeMachine.getCurrentMode(),
+      protectedStoragePolicy: new ProtectedStoragePolicy({
+        stateDirectoryPath: temporaryDirectory,
+      }),
+      auditSink: (event) => auditEvents.push(event),
+    });
+    const filePath = path.join(workspaceDirectory, "data.txt");
+    await fs.writeFile(filePath, "hello", "utf8");
+    const result = await wrapper.execute(
+      "rf",
+      JSON.stringify({ filePath: "data.txt" }),
+      "call-alias-1",
+      new AbortController().signal,
+    );
+    const successResult = expectSuccess(result);
+    expect(successResult.outputText).toBe("hello");
+    expect(auditEvents.at(-1)).toMatchObject({ toolName: "readFile", decision: "allow" });
+  });
+
+  it("Worker 子集按代表元校验（别名不绕过最小权限）", async () => {
+    const registry = buildRegistry();
+    registry.registerAlias("lf", "listDirectory");
+    const modeMachine = new ModeMachine("assist");
+    const sessionManager = new SessionAuthorizationManager();
+    const wrapper = new PolicyWrapper({
+      permissionDecider: new PermissionDecider(modeMachine, sessionManager),
+      registry,
+      workspaceBoundary: new WorkspaceBoundary(workspaceDirectory),
+      temporaryDirectoryPath: path.join(temporaryDirectory, "temp"),
+      workerAllowedToolNames: new Set(["readFile"]),
+      nowUnixSeconds: () => NOW_UNIX_SECONDS,
+      getCurrentMode: () => modeMachine.getCurrentMode(),
+      protectedStoragePolicy: new ProtectedStoragePolicy({
+        stateDirectoryPath: temporaryDirectory,
+      }),
+    });
+    const result = await wrapper.execute(
+      "lf",
+      JSON.stringify({ directoryPath: "." }),
+      "call-alias-2",
+      new AbortController().signal,
+    );
+    const errorResult = expectError(result);
+    expect(errorResult.errorCode).toBe("tool-permission-denied");
+    expect(errorResult.errorMessage).toContain("子集");
+  });
+});
+
 describe("PolicyWrapper 权限执行", () => {
   it("Assist：只读工具 allow 并执行", async () => {
     const wrapper = buildWrapper({ mode: "assist" });

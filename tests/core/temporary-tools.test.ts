@@ -11,7 +11,9 @@
  * ⑤ fallback：同名工具兜底顺序 —— 按序尝试、首个成功即返回、全失败返回末次错误；
  * ⑥ Descriptor 生成：derived 隐藏固定参数、extended 增加额外参数、workflow 反推入参；
  * ⑦ skill 双轨加载：SKILL.md 缺失合法、tools.json 非法抛错、来源回填防冒名；
- * ⑧ 持久化存储：listAll 读取、损坏文件 fail-closed。
+ * ⑧ 持久化存储：listAll 读取、损坏文件 fail-closed；
+ * ⑨ branch/fanin 组合子与归约判等；
+ * ⑩ 代表元别名：parse 校验、不进归约指纹、登记命名空间双向碰撞。
  */
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -737,5 +739,95 @@ describe("TEMP-TOOL-01 ⑨ META-TOOL-01：branch/fanin 组合子与归约判等"
     // 语义不同的可正常登记
     set.register(different);
     expect(set.get("read_txt_full")).toBeDefined();
+  });
+});
+
+
+describe("TEMP-TOOL-01 ⑩ META-TOOL-01（分期二期）：代表元别名", () => {
+  it("合法别名透传；非法别名（非数组/空数组/撞自身/坏标识/重复）全部拒绝", () => {
+    const parsed = parseTemporaryToolDefinition({
+      ...READ_TXT_DEFINITION,
+      aliases: ["read_text", "cat_txt"],
+    });
+    expect(parsed.aliases).toEqual(["read_text", "cat_txt"]);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, aliases: "read_text" }),
+    ).toThrowError(/aliases/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, aliases: [] }),
+    ).toThrowError(/aliases/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, aliases: ["read_txt"] }),
+    ).toThrowError(/自身/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, aliases: ["Bad-Alias"] }),
+    ).toThrowError(/标识符/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, aliases: ["dup_alias", "dup_alias"] }),
+    ).toThrowError(/重复/);
+  });
+
+  it("别名不参与归约指纹（仅别名不同 ⇒ 指纹一致）", () => {
+    const withAliases = parseTemporaryToolDefinition({
+      ...READ_TXT_DEFINITION,
+      aliases: ["alias_only"],
+    });
+    const withoutAliases = parseTemporaryToolDefinition(READ_TXT_DEFINITION);
+    expect(canonicalTemporaryToolFingerprint(withAliases)).toBe(
+      canonicalTemporaryToolFingerprint(withoutAliases),
+    );
+  });
+
+  it("登记：别名与工具标识同一命名空间，双向碰撞拒绝；resolveAlias 解析归属", () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, aliases: ["read_text"] }));
+    expect(set.resolveAlias("read_text")).toBe("read_txt");
+    expect(set.resolveAlias("read_txt")).toBeUndefined();
+
+    // 新工具标识撞已有别名 ⇒ 拒
+    expect(() =>
+      set.register(
+        parseTemporaryToolDefinition({
+          ...READ_TXT_DEFINITION,
+          identifier: "read_text",
+          fixedArguments: { different: true },
+        }),
+      ),
+    ).toThrowError(/与已登记别名冲突/);
+
+    // 别名撞已有工具标识 ⇒ 拒
+    expect(() =>
+      set.register(
+        parseTemporaryToolDefinition({
+          ...READ_TXT_DEFINITION,
+          identifier: "other_tool",
+          fixedArguments: { different: true },
+          aliases: ["read_txt"],
+        }),
+      ),
+    ).toThrowError(/与已登记临时工具冲突/);
+
+    // 别名跨工具重复 ⇒ 拒
+    expect(() =>
+      set.register(
+        parseTemporaryToolDefinition({
+          ...READ_TXT_DEFINITION,
+          identifier: "other_tool_two",
+          fixedArguments: { different: 2 },
+          aliases: ["read_text"],
+        }),
+      ),
+    ).toThrowError(/重复登记/);
+
+    // 合法新别名正常登记
+    set.register(
+      parseTemporaryToolDefinition({
+        ...READ_TXT_DEFINITION,
+        identifier: "other_tool_two",
+        fixedArguments: { different: 2 },
+        aliases: ["other_alias"],
+      }),
+    );
+    expect(set.resolveAlias("other_alias")).toBe("other_tool_two");
   });
 });

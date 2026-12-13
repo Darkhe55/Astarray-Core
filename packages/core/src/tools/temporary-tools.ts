@@ -67,6 +67,11 @@ interface TemporaryToolBase {
   readonly displayName: string;
   readonly summary: string;
   readonly sourceSkillIdentifier: string | null;
+  /**
+   * 代表元别名（META-TOOL-01 分期二期）：同一代表元的别名钥匙。
+   * 展示层信息，不参与归约指纹；登记时不得撞任何工具标识/别名。
+   */
+  readonly aliases?: string[];
 }
 
 export type TemporaryToolDefinition = TemporaryToolBase &
@@ -186,12 +191,37 @@ export function parseTemporaryToolDefinition(raw: unknown): TemporaryToolDefinit
       typeof candidate.sourceSkillIdentifier !== "string") {
     throw new DomainError("temp-tool-invalid", "sourceSkillIdentifier 必须是字符串或 null");
   }
+  const rawAliases = (candidate as { aliases?: unknown }).aliases;
+  let aliases: string[] | undefined;
+  if (rawAliases !== undefined) {
+    if (!Array.isArray(rawAliases) || rawAliases.length === 0) {
+      throw new DomainError("temp-tool-invalid", "aliases 必须是非空字符串数组（或缺省）");
+    }
+    const seenAliases = new Set<string>();
+    for (const aliasEntry of rawAliases) {
+      if (typeof aliasEntry !== "string" || !TEMPORARY_TOOL_IDENTIFIER_PATTERN.test(aliasEntry)) {
+        throw new DomainError(
+          "temp-tool-invalid",
+          `aliases 元素必须是小写字母开头的标识符: ${String(aliasEntry)}`,
+        );
+      }
+      if (aliasEntry === candidate.identifier) {
+        throw new DomainError("temp-tool-invalid", "别名不得与自身 identifier 相同");
+      }
+      if (seenAliases.has(aliasEntry)) {
+        throw new DomainError("temp-tool-invalid", `aliases 内重复: ${aliasEntry}`);
+      }
+      seenAliases.add(aliasEntry);
+    }
+    aliases = rawAliases as string[];
+  }
   const base = {
     schemaVersion: 1 as const,
     identifier: candidate.identifier!,
     displayName: candidate.displayName!,
     summary: candidate.summary!,
     sourceSkillIdentifier: candidate.sourceSkillIdentifier ?? null,
+    ...(aliases === undefined ? {} : { aliases }),
   };
   switch (candidate.kind) {
     case "derived":
@@ -538,6 +568,8 @@ export class TemporaryToolExecutionSet {
   private readonly fallbackOrdersByTarget = new Map<string, string[]>();
   /** 归约指纹 → 代表元标识（等价类在工作面上保持单例，META-TOOL-01）。 */
   private readonly identifierByFingerprint = new Map<string, string>();
+  /** 别名 → 所属代表元标识（别名归属唯一，与工具标识同一命名空间）。 */
+  private readonly aliasOwnerByName = new Map<string, string>();
 
   register(definition: TemporaryToolDefinition): void {
     if (definition.kind === "fallback") {
@@ -546,6 +578,22 @@ export class TemporaryToolExecutionSet {
     }
     if (this.definitionsByIdentifier.has(definition.identifier)) {
       throw new DomainError("temp-tool-invalid", `临时工具重复登记: ${definition.identifier}`);
+    }
+    // 别名与工具标识同一命名空间：双向碰撞都拒绝（fail-closed）
+    if (this.aliasOwnerByName.has(definition.identifier)) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `临时工具标识 ${definition.identifier} 与已登记别名冲突`,
+      );
+    }
+    for (const alias of definition.aliases ?? []) {
+      if (this.definitionsByIdentifier.has(alias)) {
+        throw new DomainError("temp-tool-invalid", `别名 ${alias} 与已登记临时工具冲突`);
+      }
+      const owner = this.aliasOwnerByName.get(alias);
+      if (owner !== undefined) {
+        throw new DomainError("temp-tool-invalid", `别名 ${alias} 重复登记（已属于 ${owner}）`);
+      }
     }
     const fingerprint = canonicalTemporaryToolFingerprint(definition);
     const representative = this.identifierByFingerprint.get(fingerprint);
@@ -558,6 +606,14 @@ export class TemporaryToolExecutionSet {
     }
     this.definitionsByIdentifier.set(definition.identifier, definition);
     this.identifierByFingerprint.set(fingerprint, definition.identifier);
+    for (const alias of definition.aliases ?? []) {
+      this.aliasOwnerByName.set(alias, definition.identifier);
+    }
+  }
+
+  /** 别名 → 所属代表元标识；非别名返回 undefined。 */
+  resolveAlias(aliasName: string): string | undefined {
+    return this.aliasOwnerByName.get(aliasName);
   }
 
   get(identifier: string): TemporaryToolDefinition | undefined {

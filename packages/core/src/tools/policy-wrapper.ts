@@ -275,6 +275,12 @@ export class PolicyWrapper implements ToolPort {
       };
     }
     try {
+      /**
+       * META-TOOL-01（分期二期）：别名在执行链最前解析为代表元。
+       * 此后全链路（注册校验/Worker 子集/权限裁决/审计/执行）一律使用
+       * 代表元名 —— 审计以代表元记，等价调用收敛到同一权限主体。
+       */
+      toolName = this.options.registry.resolveAlias(toolName) ?? toolName;
       const descriptor = this.assertRegistered(toolName);
       this.assertWithinWorkerSubset(toolName);
       // B6R-02：安装类调用执行前先经 T06E 两阶段门禁（分类/询问/开关/allow-once）。

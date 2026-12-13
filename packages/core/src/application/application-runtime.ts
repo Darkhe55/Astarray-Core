@@ -53,6 +53,10 @@ import {
   type PaintComposeToolContext,
 } from "../tools/paint-tool.js";
 import {
+  PAINT_PRESET_STROKES,
+  PAINT_STROKE_PARTS,
+} from "../tools/paint-composer.js";
+import {
   TemporaryToolExecutionSet,
   TemporaryToolStore,
   buildTemporaryToolDescriptor,
@@ -1344,6 +1348,14 @@ export async function createApplicationRuntime(
     if (descriptor === null) continue;
     registry.register(descriptor);
     temporaryToolExecutionSet.register(definition);
+    /**
+     * META-TOOL-01（分期二期）：代表元别名随登记生效。
+     * 别名只在注册表登记映射（不生成 Descriptor、不进描述面），
+     * 调用时在 PolicyWrapper 执行链最前解析回代表元。
+     */
+    for (const alias of definition.aliases ?? []) {
+      registry.registerAlias(alias, definition.identifier);
+    }
   }
   /**
    * META-TOOL-01（2026-12-13）：元工具格装配。
@@ -1407,6 +1419,35 @@ export async function createApplicationRuntime(
       reason: `${definition.kind} 组合：${definition.identifier} 依赖被组合工具的能力并集`,
       declaredAtIso: toolLatticeNowIso,
     });
+  }
+  /**
+   * META-TOOL-01（分期二期）：画笔部件/预设笔触入格。
+   * 部件是 kernel 核节点（元工具层的"不可再分元素"），预设笔触是 composite
+   * 节点，通过 composes 边声明其部件并集 —— skill 组合笔触时可直接查询
+   * 格关系确认覆盖范围，缺部件时才走外部完全定义笔触兜底。
+   * 部件/预设不是可调用工具，无权限能力映射（空集天然通过并集校验）。
+   */
+  if (isPaintComposeEnabled) {
+    for (const part of PAINT_STROKE_PARTS) {
+      toolLattice.addNode(`paint-part:${part.partIdentifier}`, "kernel");
+    }
+    for (const preset of PAINT_PRESET_STROKES) {
+      const presetNodeIdentifier = `paint-stroke:${preset.styleIdentifier}`;
+      toolLattice.addNode(presetNodeIdentifier, "composite");
+      toolLattice.addComposition({
+        childIdentifier: presetNodeIdentifier,
+        parentIdentifiers: [
+          preset.composition.kernel,
+          ...(preset.composition.body === undefined ? [] : [preset.composition.body]),
+          ...(preset.composition.capIn === undefined ? [] : [preset.composition.capIn]),
+          ...(preset.composition.capOut === undefined ? [] : [preset.composition.capOut]),
+          ...(preset.composition.textures ?? []),
+        ].map((partIdentifier) => `paint-part:${partIdentifier}`),
+        declaredBy: "paint-composer",
+        reason: `预设笔触 ${preset.displayName}（${preset.styleIdentifier}）由声明部件组合`,
+        declaredAtIso: toolLatticeNowIso,
+      });
+    }
   }
   await saveToolLatticeEdges(stateDirectory, toolLattice.listEdges());
   // AUTH-SCOPE-03：范围判定只使用显式登记的工程根，不再隐式读取 cwd。
