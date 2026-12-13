@@ -68,6 +68,8 @@ const PUBLIC_CAPABILITY_NAMESPACES = [
   "project",
   "system",
   "task",
+  /** TOOL-INDEX-01：工具索引查询是**产品能力**（只读元数据检索），不是内部强制层。 */
+  "tool",
 ] as const;
 
 describe("AR-07：内部强制执行层不得披露为可配置权限", () => {

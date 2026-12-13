@@ -65,6 +65,12 @@ import {
   loadAllSkillConfigurations,
 } from "../tools/temporary-tools.js";
 import { ToolLattice, saveToolLatticeEdges } from "../tools/tool-lattice.js";
+import {
+  DESCRIBE_TOOLS_TOOL_DESCRIPTOR,
+  SEARCH_TOOLS_TOOL_DESCRIPTOR,
+  ToolIndex,
+  createToolIndexHandlers,
+} from "../tools/tool-index.js";
 import { WorkspaceBoundary } from "../tools/workspace-boundary.js";
 import { FolderGrantStore } from "../orchestration/folder-grant-store.js";
 import { detectFileSystemCaseSensitivity } from "../tools/cross-platform-path-canonicalization.js";
@@ -1297,6 +1303,12 @@ export async function createApplicationRuntime(
   /** WIRING-04-05：回访工具单独注册（非内置描述符，走自定义处理器）。 */
   registry.register(RECALL_CLOSED_CONTEXT_TOOL_DESCRIPTOR, { isHiddenFromPreview: true });
   /**
+   * TOOL-INDEX-01（2026-12-13）：检索式工具索引的两个查询工具。
+   * 对所有 Agent 可见（索引的意义就是让工具可查），只读、低险能力。
+   */
+  registry.register(SEARCH_TOOLS_TOOL_DESCRIPTOR);
+  registry.register(DESCRIBE_TOOLS_TOOL_DESCRIPTOR);
+  /**
    * TEMP-TOOL-01（2026-12-13）：skill 双轨与临时工具登记。
    *
    * 定义来源：`<stateDirectory>/skills/<id>/tools.json`（skill 配置轨）与
@@ -1544,6 +1556,12 @@ export async function createApplicationRuntime(
       }
     }
   }
+  /**
+   * TOOL-INDEX-01：工具索引在格装配之后构建（格坐标来自 ToolLattice，
+   * 别名来自注册表；降级隐藏工具不进索引，与描述面一致）。
+   */
+  const toolIndex = new ToolIndex({ registry, lattice: toolLattice });
+  const toolIndexHandlers = createToolIndexHandlers(toolIndex);
   // AUTH-SCOPE-03：范围判定只使用显式登记的工程根，不再隐式读取 cwd。
   const registeredProjectRoots: RegisteredProjectRoot[] = [
     {
@@ -4400,13 +4418,16 @@ export async function createApplicationRuntime(
       });
     }
     const mergedCustomToolHandlers = (() => {
-      if (temporaryToolHandlers.size === 0) return input.customToolHandlers;
       const merged = new Map(input.customToolHandlers ?? []);
+      // TOOL-INDEX-01：索引查询处理器常驻（只读）；同名冲突不静默覆盖装配方意图
+      for (const [toolName, handler] of toolIndexHandlers) {
+        if (!merged.has(toolName)) merged.set(toolName, handler);
+      }
       for (const [toolName, handler] of temporaryToolHandlers) {
         // 既有显式处理器优先（同名冲突不静默覆盖装配方意图）
         if (!merged.has(toolName)) merged.set(toolName, handler);
       }
-      return merged;
+      return merged.size === 0 ? input.customToolHandlers : merged;
     })();
     const policyWrapper = new PolicyWrapper({
       permissionDecider,

@@ -107,6 +107,11 @@ const CAPABILITY_DEFINITIONS: CapabilityDefinition[] = [
    */
   { capabilityId: "process.read", displayName: "执行查询", description: "查询受控执行的运行状态与输出（只读）", devolveDefault: "allow", assistDefault: "allow", applicableResources: ["sandbox"], riskSummary: "低" },
   { capabilityId: "process.control", displayName: "执行控制", description: "取消受控执行", devolveDefault: "allow", assistDefault: "ask", applicableResources: ["sandbox"], riskSummary: "中" },
+  /**
+   * TOOL-INDEX-01（2026-12-13）：工具索引查询是只读元数据检索，
+   * 用专用低险能力，不冒充项目读取（与 proposeGoal 的专用能力同理）。
+   */
+  { capabilityId: "tool.index.read", displayName: "工具索引查询", description: "检索工具索引并按需加载工具描述（只读元数据）", devolveDefault: "allow", assistDefault: "allow", applicableResources: ["extension"], riskSummary: "低" },
 ];
 
 /** 内置工具 → 权限映射（注册校验与执行裁决用）。 */
@@ -150,6 +155,9 @@ const DEFAULT_TOOL_CAPABILITY_MAPPINGS: Record<string, string[]> = {
    * 画布/笔触中间态写软件自有状态目录，不触项目写权限以外的面。
    */
   paintCompose: ["project.create"],
+  /** TOOL-INDEX-01：工具索引两个查询工具（只读元数据）。 */
+  searchTools: ["tool.index.read"],
+  describeTools: ["tool.index.read"],
 };
 
 /**
