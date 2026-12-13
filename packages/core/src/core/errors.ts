@@ -22,13 +22,18 @@ export type DomainErrorCode =
    * - `temp-tool-missing`：引用了未登记的临时工具；
    * - `temp-tool-step-failed`：工作流步骤失败（onError=fail 时中止）；
    * - `temp-tool-degraded`：临时工具已降级（META-TOOL-01 分期四期），
-   *   拒绝执行并指向替代工具，恢复前不可调用。
+   *   拒绝执行并指向替代工具，恢复前不可调用；
+   * - `temp-tool-trigger-failed`：触发器单元（§2.4.4）目标调用失败且
+   *   onError=fail，触发器所属工具按 fail-closed 中止。
    */
   | "temp-tool-invalid"
   | "temp-tool-rule-violation"
   | "temp-tool-missing"
   | "temp-tool-step-failed"
   | "temp-tool-degraded"
+  | "temp-tool-trigger-failed"
+  /** TOOL-INDEX-01 二期（2026-12-13）：索引式工具面的常驻集声明非法（含未知名）。 */
+  | "indexed-surface-invalid"
   /** D5（2026-11-23）：执行输出未通过敏感扫描，按 block 策略不释放正文。 */
   | "execution-output-scan-blocked"
   /** D2（2026-11-23）：派发前已取消的序列节点，禁止创建 mission。 */

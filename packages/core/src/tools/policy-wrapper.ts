@@ -216,6 +216,8 @@ export function isExecutionRefusalErrorCode(errorCode: string): boolean {
     errorCode === "permission-ask-pending" ||
     errorCode === "tool-permission-denied" ||
     errorCode === "tool-not-found" ||
+    /** TOOL-INDEX-01 二期：索引式工具面下"未加载先调用"是引导不是故障（无副作用）。 */
+    errorCode === "tool-not-loaded" ||
     errorCode === "sensitive-content-read-denied" ||
     errorCode === "auth-scope-awaiting-user-authorization" ||
     errorCode === "auth-scope-denied"

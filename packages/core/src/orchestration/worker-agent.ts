@@ -120,6 +120,15 @@ export interface WorkerAgentOptions {
   runtime: AgentRuntime;
   /** T07D-R2-03：暴露给 Provider 的工具子集描述符（默认空 = 不暴露工具）。 */
   availableToolDescriptors?: ToolDescriptor[];
+  /**
+   * TOOL-INDEX-01 二期（2026-12-13）：**索引式工具面**（可选；缺省 ⇒ 全量声明）。
+   * 开启后首轮只声明 initialToolNames 常驻集，其余候选经 searchTools/describeTools
+   * 按需激活；权限面不变（未激活但允许的调用返回 tool-not-loaded 引导，不执行）。
+   */
+  indexedToolSurface?: {
+    readonly initialToolNames: readonly string[];
+    readonly resolveToolName?: (name: string) => string | null;
+  };
   /** WORKWINDOW-01-02（2026-10-20）：工具执行前门禁（可选；缺省 ⇒ 不门禁）。 */
   workWindowGate?: (input: {
     toolName?: string;
@@ -479,6 +488,15 @@ export class WorkerAgent {
       },
     );
     /**
+     * TOOL-INDEX-01 二期：索引式工具面的提示侧。模型必须先知道"工具按需加载"，
+     * 否则会把未声明的工具当作不存在（真实实测等价于工具消失）。
+     */
+    if (this.options.indexedToolSurface !== undefined) {
+      systemPrompt +=
+        "\n\n工具面为索引式：当前只声明少量常驻工具。需要其它工具时，先用 searchTools " +
+        "检索、再用 describeTools 加载，加载成功后即可直接调用该工具。";
+    }
+    /**
      * T07D-R2-03 完成控制协议的**提示侧**（2026-10-02 实测补齐）。
      *
      * 此前 `requireCompletionEvent` 只用于**本地门禁**（见本文件 `缺少 ASTARRAY_TASK_COMPLETION_V1…`），
@@ -725,6 +743,18 @@ export class WorkerAgent {
         runtime: this.options.runtime,
         toolPort: this.options.toolPort,
         maxLoopIterations: this.options.maxLoopIterations,
+        /** TOOL-INDEX-01 二期：索引式工具面（可选；候选 = 权限允许的完整描述符面）。 */
+        ...(this.options.indexedToolSurface === undefined
+          ? {}
+          : {
+              indexedToolSurface: {
+                initialToolNames: this.options.indexedToolSurface.initialToolNames,
+                candidateDescriptors: this.options.availableToolDescriptors ?? [],
+                ...(this.options.indexedToolSurface.resolveToolName === undefined
+                  ? {}
+                  : { resolveToolName: this.options.indexedToolSurface.resolveToolName }),
+              },
+            }),
         ...(this.options.workWindowGate === undefined
           ? {}
           : {

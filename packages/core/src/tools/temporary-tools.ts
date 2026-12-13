@@ -15,6 +15,16 @@
  * - fallback：同名工具兜底顺序表 —— 调用目标工具名时按配置顺序尝试各实现
  *   （实现可以是基础工具或其他临时工具），全部失败返回最后一个错误。
  *
+ * 五个可组合单元（§2.4.4 缺位补齐，2026-12-13）：形态覆盖时序/分支/合流/输入/
+ * 参数处理/堆叠之后，以下小单元可挂在任意可执行形态上继续组合 ——
+ * - outputTransform（输出变换）：抽取/字段裁剪/截断/模板渲染，按固定顺序处理内层输出；
+ * - stableStore（稳态存储）：输出落盘到软件自有状态目录，或执行前读回注入参数；
+ * - validators（验证）：对内层输出做后置校验，违反即 fail-closed（调用按失败处理）；
+ * - triggers（触发器）：before-execute / after-success / after-failure 事件触发
+ *   另一个工具调用（回走完整权限裁决；嵌套深度守卫兜底防循环）；
+ * - isolation（隔离）：参数白名单（执行前丢弃白名单外参数）与无副作用要求
+ *   （内层结果未声明无副作用即 fail-closed）。
+ *
  * 归约判等（META-TOOL-01）：组合式按规范指纹判等，等价类在工作面上只保留
  * 一个代表元；形态不同语义相同的组合式登记时即被拒并指向代表元。
  *
@@ -94,6 +104,16 @@ interface TemporaryToolBase {
    * 元数据不参与归约指纹（执行语义不变，只是工具面治理声明不同）。
    */
   readonly supersededToolNames?: string[];
+  /** 输出变换单元（§2.4.4 缺位补齐）：参与归约指纹（改变执行语义）。 */
+  readonly outputTransform?: TemporaryToolOutputTransform;
+  /** 验证单元：输出后置校验；参与归约指纹。 */
+  readonly validators?: TemporaryToolValidator[];
+  /** 稳态存储单元：输出落盘/读回注入；参与归约指纹。 */
+  readonly stableStore?: TemporaryToolStableStoreBinding;
+  /** 触发器单元：执行事件钩子；参与归约指纹。 */
+  readonly triggers?: TemporaryToolTrigger[];
+  /** 隔离单元：参数白名单/无副作用要求；参与归约指纹。 */
+  readonly isolation?: TemporaryToolIsolation;
 }
 
 /** 适用域声明（分期三期）：自由文本说明 + 可选的逐参数域约束。 */
@@ -110,6 +130,67 @@ export interface TemporaryToolApplicableDomain {
     readonly maxLength?: number;
   }>;
 }
+
+/* ──────────────────── 五个可组合单元（§2.4.4 缺位补齐） ──────────────────── */
+
+/**
+ * 输出变换单元：内层成功后按**固定顺序**处理输出文本 ——
+ * extractPattern（正则抽取）→ pickJsonFields（JSON 字段裁剪）→
+ * maxLength（截断并追加省略标记）→ renderTemplate（模板渲染，
+ * ${output} 引用变换前输出、${param.参数名} 引用入参）。
+ * 至少声明一个子字段；正则登记时编译一次（非法即拒）。
+ */
+export interface TemporaryToolOutputTransform {
+  readonly extractPattern?: string;
+  /** extractPattern / pickJsonFields 不适用时的口径（缺省 fail）。 */
+  readonly onNoMatch?: "fail" | "keep-original";
+  /** 输出按 JSON 对象解析后只保留这些顶层字段。 */
+  readonly pickJsonFields?: string[];
+  /** 最大输出长度（正整数；超长截断并追加省略标记）。 */
+  readonly maxLength?: number;
+  readonly renderTemplate?: string;
+}
+
+/** 验证单元：对内层输出做后置校验，违反即 fail-closed（调用按失败处理）。 */
+export type TemporaryToolValidator =
+  | { readonly type: "output-match-pattern"; readonly pattern: string }
+  | { readonly type: "output-max-length"; readonly maxLength: number }
+  | { readonly type: "output-json-fields"; readonly requiredFields: string[] };
+
+/** 稳态存储单元：输出落盘 / 执行前读回注入参数（软件自有状态目录）。 */
+export interface TemporaryToolStableStoreBinding {
+  readonly action: "save-output" | "load-into-argument";
+  /** 键模板：支持 ${param.参数名}（渲染结果必须匹配键字符集）。 */
+  readonly keyTemplate: string;
+  /** load-into-argument 必填：读回值注入的参数名。 */
+  readonly targetParameter?: string;
+  /** 键不存在时：fail（缺省）/ skip（不注入，参数保持原样）。 */
+  readonly onMissing?: "fail" | "skip";
+}
+
+/**
+ * 触发器单元：围绕执行事件触发另一个工具调用（回走完整权限裁决）。
+ * 同一事件多个触发器按声明顺序依次触发；after-failure 的触发器失败
+ * 不掩盖原错误（onError=fail 时合并进原错误信息抛出）。
+ */
+export interface TemporaryToolTrigger {
+  readonly event: "before-execute" | "after-success" | "after-failure";
+  readonly toolName: string;
+  /** 模板同 workflow：${param.参数名} 与 ${output}（after-* 可引用输出/错误文本）。 */
+  readonly argumentsTemplate: Record<string, unknown>;
+  readonly onError: "fail" | "ignore";
+  /** after-success/after-failure 可选：输出/错误文本匹配该正则才触发。 */
+  readonly conditionPattern?: string;
+}
+
+/** 隔离单元：执行边界声明（fail-closed 强制执行）。 */
+export interface TemporaryToolIsolation {
+  /** 执行前丢弃白名单外的调用参数（参数卫生，防余量参数污染内层调用）。 */
+  readonly parameterAllowlist?: string[];
+  /** 内层结果必须声明无副作用，否则本次调用 fail-closed。 */
+  readonly requireSideEffectFree?: boolean;
+}
+
 
 export type TemporaryToolDefinition = TemporaryToolBase &
   (
@@ -206,6 +287,221 @@ function parseArgumentRules(raw: unknown, owner: string): TemporaryToolArgumentR
         throw new DomainError("temp-tool-invalid", `${where} 未知规则类型: ${String(rule.type)}`);
     }
   });
+}
+
+/** 输出变换单元解析（fail-closed：至少一个子字段；正则登记时编译）。 */
+function parseOutputTransform(raw: unknown, owner: string): TemporaryToolOutputTransform | undefined {
+  if (raw === undefined) return undefined;
+  const where = `${owner}: outputTransform`;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new DomainError("temp-tool-invalid", `${where} 必须是对象`);
+  }
+  const candidate = raw as Partial<TemporaryToolOutputTransform>;
+  let extractPattern: string | undefined;
+  if (candidate.extractPattern !== undefined) {
+    assertString(candidate.extractPattern, `${where}.extractPattern`);
+    new RegExp(candidate.extractPattern);
+    extractPattern = candidate.extractPattern;
+  }
+  const onNoMatch = candidate.onNoMatch;
+  if (onNoMatch !== undefined && onNoMatch !== "fail" && onNoMatch !== "keep-original") {
+    throw new DomainError("temp-tool-invalid", `${where}.onNoMatch 必须是 fail/keep-original`);
+  }
+  let pickJsonFields: string[] | undefined;
+  if (candidate.pickJsonFields !== undefined) {
+    if (!Array.isArray(candidate.pickJsonFields) || candidate.pickJsonFields.length === 0 ||
+        !candidate.pickJsonFields.every((field) => typeof field === "string" && field.length > 0)) {
+      throw new DomainError("temp-tool-invalid", `${where}.pickJsonFields 必须是非空字符串数组`);
+    }
+    pickJsonFields = candidate.pickJsonFields as string[];
+  }
+  let maxLength: number | undefined;
+  if (candidate.maxLength !== undefined) {
+    if (typeof candidate.maxLength !== "number" ||
+        !Number.isInteger(candidate.maxLength) || candidate.maxLength <= 0) {
+      throw new DomainError("temp-tool-invalid", `${where}.maxLength 必须是正整数`);
+    }
+    maxLength = candidate.maxLength;
+  }
+  let renderTemplate: string | undefined;
+  if (candidate.renderTemplate !== undefined) {
+    assertString(candidate.renderTemplate, `${where}.renderTemplate`);
+    renderTemplate = candidate.renderTemplate;
+  }
+  if (extractPattern === undefined && pickJsonFields === undefined &&
+      maxLength === undefined && renderTemplate === undefined) {
+    throw new DomainError(
+      "temp-tool-invalid",
+      `${where} 至少声明一个子字段（extractPattern/pickJsonFields/maxLength/renderTemplate）`,
+    );
+  }
+  return {
+    ...(extractPattern === undefined ? {} : { extractPattern }),
+    ...(onNoMatch === undefined ? {} : { onNoMatch }),
+    ...(pickJsonFields === undefined ? {} : { pickJsonFields }),
+    ...(maxLength === undefined ? {} : { maxLength }),
+    ...(renderTemplate === undefined ? {} : { renderTemplate }),
+  };
+}
+
+/** 验证单元解析（fail-closed：未知类型即拒；正则登记时编译）。 */
+function parseValidators(raw: unknown, owner: string): TemporaryToolValidator[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new DomainError("temp-tool-invalid", `${owner}: validators 必须是非空数组（或缺省）`);
+  }
+  return raw.map((entry, index) => {
+    const where = `${owner}: validators[${index}]`;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new DomainError("temp-tool-invalid", `${where} 必须是对象`);
+    }
+    const validator = entry as { type?: unknown; pattern?: unknown; maxLength?: unknown; requiredFields?: unknown };
+    switch (validator.type) {
+      case "output-match-pattern":
+        assertString(validator.pattern, `${where}.pattern`);
+        new RegExp(validator.pattern as string);
+        return { type: "output-match-pattern", pattern: validator.pattern as string };
+      case "output-max-length":
+        if (typeof validator.maxLength !== "number" ||
+            !Number.isInteger(validator.maxLength) || validator.maxLength <= 0) {
+          throw new DomainError("temp-tool-invalid", `${where}.maxLength 必须是正整数`);
+        }
+        return { type: "output-max-length", maxLength: validator.maxLength };
+      case "output-json-fields":
+        if (!Array.isArray(validator.requiredFields) || validator.requiredFields.length === 0 ||
+            !validator.requiredFields.every((field) => typeof field === "string" && field.length > 0)) {
+          throw new DomainError("temp-tool-invalid", `${where}.requiredFields 必须是非空字符串数组`);
+        }
+        return { type: "output-json-fields", requiredFields: validator.requiredFields as string[] };
+      default:
+        throw new DomainError("temp-tool-invalid", `${where} 未知验证类型: ${String(validator.type)}`);
+    }
+  });
+}
+
+/** 稳态存储单元解析（fail-closed：load 必须声明注入目标参数）。 */
+function parseStableStoreBinding(
+  raw: unknown,
+  owner: string,
+): TemporaryToolStableStoreBinding | undefined {
+  if (raw === undefined) return undefined;
+  const where = `${owner}: stableStore`;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new DomainError("temp-tool-invalid", `${where} 必须是对象`);
+  }
+  const candidate = raw as Partial<TemporaryToolStableStoreBinding>;
+  if (candidate.action !== "save-output" && candidate.action !== "load-into-argument") {
+    throw new DomainError("temp-tool-invalid", `${where}.action 必须是 save-output/load-into-argument`);
+  }
+  assertString(candidate.keyTemplate, `${where}.keyTemplate`);
+  let targetParameter: string | undefined;
+  if (candidate.targetParameter !== undefined) {
+    assertString(candidate.targetParameter, `${where}.targetParameter`);
+    if (!PARAMETER_NAME_PATTERN.test(candidate.targetParameter)) {
+      throw new DomainError("temp-tool-invalid", `${where}.targetParameter 标识符非法`);
+    }
+    targetParameter = candidate.targetParameter;
+  }
+  if (candidate.action === "load-into-argument" && targetParameter === undefined) {
+    throw new DomainError("temp-tool-invalid", `${where}.targetParameter 在 load-into-argument 时必填`);
+  }
+  const onMissing = candidate.onMissing;
+  if (onMissing !== undefined && onMissing !== "fail" && onMissing !== "skip") {
+    throw new DomainError("temp-tool-invalid", `${where}.onMissing 必须是 fail/skip`);
+  }
+  return {
+    action: candidate.action,
+    keyTemplate: candidate.keyTemplate,
+    ...(targetParameter === undefined ? {} : { targetParameter }),
+    ...(onMissing === undefined ? {} : { onMissing }),
+  };
+}
+
+/** 触发器单元解析（fail-closed：条件正则只允许挂在 after-* 事件上）。 */
+function parseTriggers(raw: unknown, owner: string): TemporaryToolTrigger[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new DomainError("temp-tool-invalid", `${owner}: triggers 必须是非空数组（或缺省）`);
+  }
+  return raw.map((entry, index) => {
+    const where = `${owner}: triggers[${index}]`;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new DomainError("temp-tool-invalid", `${where} 必须是对象`);
+    }
+    const trigger = entry as Partial<TemporaryToolTrigger>;
+    if (trigger.event !== "before-execute" && trigger.event !== "after-success" &&
+        trigger.event !== "after-failure") {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `${where}.event 必须是 before-execute/after-success/after-failure`,
+      );
+    }
+    assertString(trigger.toolName, `${where}.toolName`);
+    if (trigger.argumentsTemplate === null || typeof trigger.argumentsTemplate !== "object" ||
+        Array.isArray(trigger.argumentsTemplate)) {
+      throw new DomainError("temp-tool-invalid", `${where}.argumentsTemplate 必须是对象`);
+    }
+    if (trigger.onError !== "fail" && trigger.onError !== "ignore") {
+      throw new DomainError("temp-tool-invalid", `${where}.onError 必须是 fail/ignore`);
+    }
+    let conditionPattern: string | undefined;
+    if (trigger.conditionPattern !== undefined) {
+      assertString(trigger.conditionPattern, `${where}.conditionPattern`);
+      new RegExp(trigger.conditionPattern);
+      if (trigger.event === "before-execute") {
+        throw new DomainError("temp-tool-invalid", `${where}.conditionPattern 只允许挂在 after-* 事件`);
+      }
+      conditionPattern = trigger.conditionPattern;
+    }
+    return {
+      event: trigger.event,
+      toolName: trigger.toolName,
+      argumentsTemplate: trigger.argumentsTemplate as Record<string, unknown>,
+      onError: trigger.onError,
+      ...(conditionPattern === undefined ? {} : { conditionPattern }),
+    };
+  });
+}
+
+/** 隔离单元解析（fail-closed：至少一个子字段；白名单元素去重）。 */
+function parseIsolation(raw: unknown, owner: string): TemporaryToolIsolation | undefined {
+  if (raw === undefined) return undefined;
+  const where = `${owner}: isolation`;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new DomainError("temp-tool-invalid", `${where} 必须是对象`);
+  }
+  const candidate = raw as Partial<TemporaryToolIsolation>;
+  let parameterAllowlist: string[] | undefined;
+  if (candidate.parameterAllowlist !== undefined) {
+    if (!Array.isArray(candidate.parameterAllowlist) || candidate.parameterAllowlist.length === 0) {
+      throw new DomainError("temp-tool-invalid", `${where}.parameterAllowlist 必须是非空字符串数组`);
+    }
+    const seen = new Set<string>();
+    for (const parameter of candidate.parameterAllowlist) {
+      if (typeof parameter !== "string" || !PARAMETER_NAME_PATTERN.test(parameter)) {
+        throw new DomainError("temp-tool-invalid", `${where}.parameterAllowlist 元素非法: ${String(parameter)}`);
+      }
+      if (seen.has(parameter)) {
+        throw new DomainError("temp-tool-invalid", `${where}.parameterAllowlist 内重复: ${parameter}`);
+      }
+      seen.add(parameter);
+    }
+    parameterAllowlist = candidate.parameterAllowlist as string[];
+  }
+  const requireSideEffectFree = candidate.requireSideEffectFree;
+  if (requireSideEffectFree !== undefined && typeof requireSideEffectFree !== "boolean") {
+    throw new DomainError("temp-tool-invalid", `${where}.requireSideEffectFree 必须是布尔值`);
+  }
+  if (parameterAllowlist === undefined && requireSideEffectFree === undefined) {
+    throw new DomainError(
+      "temp-tool-invalid",
+      `${where} 至少声明一个子字段（parameterAllowlist/requireSideEffectFree）`,
+    );
+  }
+  return {
+    ...(parameterAllowlist === undefined ? {} : { parameterAllowlist }),
+    ...(requireSideEffectFree === undefined ? {} : { requireSideEffectFree }),
+  };
 }
 
 /** 解析并校验临时工具定义；任何字段非法即抛（fail-closed）。 */
@@ -378,6 +674,26 @@ export function parseTemporaryToolDefinition(raw: unknown): TemporaryToolDefinit
       ...(parameterDomains === undefined ? {} : { parameterDomains }),
     };
   }
+  const outputTransform = parseOutputTransform(
+    (candidate as { outputTransform?: unknown }).outputTransform,
+    candidate.identifier!,
+  );
+  const validators = parseValidators(
+    (candidate as { validators?: unknown }).validators,
+    candidate.identifier!,
+  );
+  const stableStore = parseStableStoreBinding(
+    (candidate as { stableStore?: unknown }).stableStore,
+    candidate.identifier!,
+  );
+  const triggers = parseTriggers(
+    (candidate as { triggers?: unknown }).triggers,
+    candidate.identifier!,
+  );
+  const isolation = parseIsolation(
+    (candidate as { isolation?: unknown }).isolation,
+    candidate.identifier!,
+  );
   const base = {
     schemaVersion: 1 as const,
     identifier: candidate.identifier!,
@@ -389,6 +705,11 @@ export function parseTemporaryToolDefinition(raw: unknown): TemporaryToolDefinit
     ...(tunableParameters === undefined ? {} : { tunableParameters }),
     ...(rawFrozenRationale === undefined ? {} : { frozenRationale: rawFrozenRationale as string }),
     ...(applicableDomain === undefined ? {} : { applicableDomain }),
+    ...(outputTransform === undefined ? {} : { outputTransform }),
+    ...(validators === undefined ? {} : { validators }),
+    ...(stableStore === undefined ? {} : { stableStore }),
+    ...(triggers === undefined ? {} : { triggers }),
+    ...(isolation === undefined ? {} : { isolation }),
   };
   switch (candidate.kind) {
     case "derived":
@@ -565,11 +886,41 @@ function stableStringify(value: unknown): string {
  * 无序集合（参数规则、额外参数）排序后纳入，有序语义（workflow 步骤序、
  * fallback 兜底序）保持原序。两定义指纹相同 ⇒ 同一等价类。
  */
+/**
+ * 五个可组合单元的指纹段：validators 为无序集合（排序纳入）；
+ * triggers 顺序即触发顺序（保序）；其余对象稳定序列化。
+ */
+function unitsFingerprint(definition: TemporaryToolDefinition): string {
+  const parts: string[] = [];
+  if (definition.outputTransform !== undefined) {
+    parts.push(`transform=${stableStringify(definition.outputTransform)}`);
+  }
+  if (definition.validators !== undefined) {
+    parts.push(
+      `validators=${definition.validators.map((validator) => stableStringify(validator)).sort().join("&")}`,
+    );
+  }
+  if (definition.stableStore !== undefined) {
+    parts.push(`store=${stableStringify(definition.stableStore)}`);
+  }
+  if (definition.triggers !== undefined) {
+    parts.push(
+      `triggers=${definition.triggers.map((trigger) => stableStringify(trigger)).join("&")}`,
+    );
+  }
+  if (definition.isolation !== undefined) {
+    parts.push(`isolation=${stableStringify(definition.isolation)}`);
+  }
+  return parts.join("|");
+}
+
 export function canonicalTemporaryToolFingerprint(definition: TemporaryToolDefinition): string {
+  const units = unitsFingerprint(definition);
+  const suffix = units.length === 0 ? "" : `|${units}`;
   switch (definition.kind) {
     case "derived": {
       const rules = definition.argumentRules.map((rule) => stableStringify(rule)).sort();
-      return `derived|${definition.baseToolName}|${stableStringify(definition.fixedArguments)}|${rules.join("&")}`;
+      return `derived|${definition.baseToolName}|${stableStringify(definition.fixedArguments)}|${rules.join("&")}${suffix}`;
     }
     case "extended": {
       const rules = definition.argumentRules.map((rule) => stableStringify(rule)).sort();
@@ -582,21 +933,21 @@ export function canonicalTemporaryToolFingerprint(definition: TemporaryToolDefin
             default: extra.default ?? null,
           }))
         .sort();
-      return `extended|${definition.baseToolName}|${stableStringify(definition.fixedArguments)}|${rules.join("&")}|${extras.join("&")}`;
+      return `extended|${definition.baseToolName}|${stableStringify(definition.fixedArguments)}|${rules.join("&")}|${extras.join("&")}${suffix}`;
     }
     case "workflow":
       return `workflow|${definition.steps
         .map((step) =>
           `${step.identifier}>${step.toolName}|${stableStringify(step.argumentsTemplate)}|${step.onError}`)
-        .join("&")}`;
+        .join("&")}${suffix}`;
     case "branch":
-      return `branch|${definition.conditionParameter}|${stableStringify(definition.branches)}|${definition.defaultToolName ?? ""}`;
+      return `branch|${definition.conditionParameter}|${stableStringify(definition.branches)}|${definition.defaultToolName ?? ""}${suffix}`;
     case "fanin":
       return `fanin|${definition.steps
         .map((step) => `${step.identifier}>${step.toolName}|${stableStringify(step.argumentsTemplate)}`)
-        .join("&")}`;
+        .join("&")}${suffix}`;
     case "fallback":
-      return `fallback|${definition.targetToolName}|${definition.implementations.join(">")}`;
+      return `fallback|${definition.targetToolName}|${definition.implementations.join(">")}${suffix}`;
   }
 }
 
@@ -724,6 +1075,8 @@ export interface TemporaryToolInnerResult {
   readonly ok: boolean;
   readonly outputText: string;
   readonly errorCode?: string;
+  /** 内层结果的无副作用声明（隔离单元 requireSideEffectFree 的判定依据）。 */
+  readonly isSideEffectFree?: boolean;
 }
 
 /** 内层派发端口：接线时必须回走 PolicyWrapper.execute（每个实现各自重新裁决权限）。 */
@@ -731,6 +1084,18 @@ export type TemporaryToolInnerDispatch = (
   toolName: string,
   argumentsJson: string,
 ) => Promise<TemporaryToolInnerResult>;
+
+/**
+ * 稳态存储端口（§2.4.4 稳态存储单元）：软件自有状态目录里的键值读写。
+ * 键字符集受限（登记/渲染时 fail-closed 校验）；实现必须原子写。
+ */
+export interface TemporaryToolStableStorePort {
+  load(key: string): Promise<string | null>;
+  save(key: string, value: string): Promise<void>;
+}
+
+/** 稳态存储键的合法字符集（渲染结果越界即 fail-closed，不静默改写键）。 */
+export const TEMPORARY_TOOL_STORE_KEY_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}$/;
 
 /** 降级查询口（分期四期）：返回 null ⇒ 正常；返回条目 ⇒ 拒绝执行并指向替代工具。 */
 export type TemporaryToolDegradationQuery = (
@@ -769,12 +1134,20 @@ export class TemporaryToolExecutionSet {
   constructor(
     private readonly degradationQuery?: TemporaryToolDegradationQuery,
     private readonly domainDeviationSink?: TemporaryToolDomainDeviationSink,
+    private readonly stableStorePort?: TemporaryToolStableStorePort,
   ) {}
 
   register(definition: TemporaryToolDefinition): void {
     if (definition.kind === "fallback") {
       this.fallbackOrdersByTarget.set(definition.targetToolName, [...definition.implementations]);
       return;
+    }
+    /** 稳态存储单元必须有存储端口，登记时即拒（fail-closed，不等到执行才暴露）。 */
+    if (definition.stableStore !== undefined && this.stableStorePort === undefined) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `临时工具 ${definition.identifier} 声明了稳态存储，但未注入存储端口`,
+      );
     }
     if (this.definitionsByIdentifier.has(definition.identifier)) {
       throw new DomainError("temp-tool-invalid", `临时工具重复登记: ${definition.identifier}`);
@@ -996,7 +1369,229 @@ export class TemporaryToolExecutionSet {
     return template;
   }
 
-  /** 执行一个可执行临时工具（derived/extended/workflow；fallback 不是可执行工具）。 */
+  /** 触发器模板渲染：支持 ${param.参数名} 与 ${output}（after-* 事件的输出/错误文本）。 */
+  private renderTriggerArguments(
+    template: unknown,
+    parameters: Record<string, unknown>,
+    outputText: string | null,
+  ): unknown {
+    if (typeof template === "string") {
+      const resolve = (token: string): string => {
+        if (token === "output") {
+          if (outputText === null) {
+            throw new DomainError(
+              "temp-tool-rule-violation",
+              "触发器模板在 before-execute 引用了 ${output}",
+            );
+          }
+          return outputText;
+        }
+        const name = token.slice("param.".length);
+        if (parameters[name] === undefined) {
+          throw new DomainError("temp-tool-rule-violation", `触发器模板引用了未提供的参数: ${name}`);
+        }
+        return String(parameters[name]);
+      };
+      const whole = /^\$\{(output|param\.[a-zA-Z0-9_]+)\}$/.exec(template);
+      if (whole !== null) return resolve(whole[1]!);
+      return template.replace(
+        /\$\{(output|param\.[a-zA-Z0-9_]+)\}/g,
+        (_match, token: string) => resolve(token),
+      );
+    }
+    if (Array.isArray(template)) {
+      return template.map((entry) => this.renderTriggerArguments(entry, parameters, outputText));
+    }
+    if (template !== null && typeof template === "object") {
+      return Object.fromEntries(
+        Object.entries(template as Record<string, unknown>).map(([key, value]) => [
+          key,
+          this.renderTriggerArguments(value, parameters, outputText),
+        ]),
+      );
+    }
+    return template;
+  }
+
+  /** 触发一组事件的触发器（声明顺序，条件正则过滤）；onError=fail 失败即抛。 */
+  private async fireTriggers(
+    definition: TemporaryToolDefinition,
+    event: TemporaryToolTrigger["event"],
+    parameters: Record<string, unknown>,
+    outputText: string | null,
+    dispatchInner: TemporaryToolInnerDispatch,
+  ): Promise<void> {
+    for (const trigger of (definition.triggers ?? []).filter((entry) => entry.event === event)) {
+      if (
+        trigger.conditionPattern !== undefined &&
+        (outputText === null || !new RegExp(trigger.conditionPattern).test(outputText))
+      ) {
+        continue;
+      }
+      const rendered = this.renderTriggerArguments(
+        trigger.argumentsTemplate,
+        parameters,
+        outputText,
+      );
+      const result = await dispatchInner(trigger.toolName, JSON.stringify(rendered));
+      if (!result.ok && trigger.onError === "fail") {
+        throw new DomainError(
+          "temp-tool-trigger-failed",
+          `${definition.identifier}: 触发器（${event} → ${trigger.toolName}）失败：${result.outputText}`,
+        );
+      }
+    }
+  }
+
+  /** 稳态存储键渲染：模板只支持 ${param.参数名}；渲染结果必须匹配键字符集（fail-closed）。 */
+  private renderStoreKey(keyTemplate: string, parameters: Record<string, unknown>): string {
+    const rendered = keyTemplate.replace(
+      /\$\{param\.([a-zA-Z0-9_]+)\}/g,
+      (_match, name: string) => {
+        if (parameters[name] === undefined) {
+          throw new DomainError(
+            "temp-tool-rule-violation",
+            `稳态存储键模板引用了未提供的参数: ${name}`,
+          );
+        }
+        return String(parameters[name]);
+      },
+    );
+    if (!TEMPORARY_TOOL_STORE_KEY_PATTERN.test(rendered)) {
+      throw new DomainError(
+        "temp-tool-rule-violation",
+        `稳态存储键非法: ${rendered.slice(0, 64)}`,
+      );
+    }
+    return rendered;
+  }
+
+  /** 验证单元：违反即抛（fail-closed，调用按失败处理）。 */
+  private applyValidators(
+    identifier: string,
+    validators: readonly TemporaryToolValidator[],
+    outputText: string,
+  ): void {
+    for (const validator of validators) {
+      switch (validator.type) {
+        case "output-match-pattern":
+          if (!new RegExp(validator.pattern).test(outputText)) {
+            throw new DomainError(
+              "temp-tool-rule-violation",
+              `${identifier}: 输出未通过验证（应匹配 ${validator.pattern}）`,
+            );
+          }
+          break;
+        case "output-max-length":
+          if (outputText.length > validator.maxLength) {
+            throw new DomainError(
+              "temp-tool-rule-violation",
+              `${identifier}: 输出长度 ${outputText.length} 超过验证上限 ${validator.maxLength}`,
+            );
+          }
+          break;
+        case "output-json-fields": {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(outputText);
+          } catch {
+            parsed = null;
+          }
+          if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new DomainError(
+              "temp-tool-rule-violation",
+              `${identifier}: 输出不是 JSON 对象，无法验证字段`,
+            );
+          }
+          const missing = validator.requiredFields.filter(
+            (field) => !(field in (parsed as Record<string, unknown>)),
+          );
+          if (missing.length > 0) {
+            throw new DomainError(
+              "temp-tool-rule-violation",
+              `${identifier}: 输出缺少验证字段: ${missing.join(", ")}`,
+            );
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  /** 输出变换单元：extractPattern → pickJsonFields → maxLength → renderTemplate（固定顺序）。 */
+  private applyOutputTransform(
+    identifier: string,
+    transform: TemporaryToolOutputTransform,
+    outputText: string,
+    parameters: Record<string, unknown>,
+  ): string {
+    const onNoMatch = transform.onNoMatch ?? "fail";
+    let current = outputText;
+    if (transform.extractPattern !== undefined) {
+      const matched = new RegExp(transform.extractPattern).exec(current);
+      if (matched === null) {
+        if (onNoMatch === "fail") {
+          throw new DomainError(
+            "temp-tool-rule-violation",
+            `${identifier}: 输出变换无匹配（extractPattern: ${transform.extractPattern}）`,
+          );
+        }
+      } else {
+        current = matched[0];
+      }
+    }
+    if (transform.pickJsonFields !== undefined) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(current);
+      } catch {
+        parsed = null;
+      }
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        if (onNoMatch === "fail") {
+          throw new DomainError(
+            "temp-tool-rule-violation",
+            `${identifier}: 输出不是 JSON 对象，无法裁剪字段`,
+          );
+        }
+      } else {
+        const record = parsed as Record<string, unknown>;
+        current = JSON.stringify(
+          Object.fromEntries(
+            transform.pickJsonFields
+              .filter((field) => field in record)
+              .map((field) => [field, record[field]]),
+          ),
+        );
+      }
+    }
+    if (transform.maxLength !== undefined && current.length > transform.maxLength) {
+      current = current.slice(0, transform.maxLength) + "…（已按 outputTransform.maxLength 截断）";
+    }
+    if (transform.renderTemplate !== undefined) {
+      current = transform.renderTemplate.replace(
+        /\$\{(output|param\.([a-zA-Z0-9_]+))\}/g,
+        (_match, token: string, parameterName: string | undefined) => {
+          if (token === "output") return current;
+          if (parameters[parameterName!] === undefined) {
+            throw new DomainError(
+              "temp-tool-rule-violation",
+              `输出变换模板引用了未提供的参数: ${parameterName}`,
+            );
+          }
+          return String(parameters[parameterName!]);
+        },
+      );
+    }
+    return current;
+  }
+
+  /**
+   * 执行一个可执行临时工具（derived/extended/branch/fanin/workflow；fallback 不是可执行工具）。
+   * 处理管线：隔离（参数白名单）→ 漂移观测 → 稳态存储（读回）→ before-execute 触发器 →
+   * 形态派发 → 隔离（无副作用要求）→ 验证 → 输出变换 → 稳态存储（落盘）→
+   * after-success 触发器；任何失败先触发 after-failure 再原样上抛。
+   */
   async execute(
     identifier: string,
     argumentsJson: string,
@@ -1017,8 +1612,113 @@ export class TemporaryToolExecutionSet {
         `临时工具 ${identifier} 已降级（${degraded.reason}），请改用 ${degraded.replacementToolName}`,
       );
     }
-    const callerArguments = JSON.parse(argumentsJson) as Record<string, unknown>;
+    let callerArguments = JSON.parse(argumentsJson) as Record<string, unknown>;
+    // 隔离单元：参数白名单（执行前丢弃白名单外参数）
+    if (definition.isolation?.parameterAllowlist !== undefined) {
+      const allowlist = new Set(definition.isolation.parameterAllowlist);
+      callerArguments = Object.fromEntries(
+        Object.entries(callerArguments).filter(([key]) => allowlist.has(key)),
+      );
+    }
     this.reportDomainDeviations(definition, callerArguments);
+    // 稳态存储单元：执行前读回注入参数
+    if (definition.stableStore?.action === "load-into-argument") {
+      const storeKey = this.renderStoreKey(definition.stableStore.keyTemplate, callerArguments);
+      const stored = await this.stableStorePort!.load(storeKey);
+      if (stored === null) {
+        if ((definition.stableStore.onMissing ?? "fail") === "fail") {
+          throw new DomainError(
+            "temp-tool-rule-violation",
+            `${identifier}: 稳态存储键不存在: ${storeKey}`,
+          );
+        }
+      } else {
+        callerArguments[definition.stableStore.targetParameter!] = stored;
+      }
+    }
+    // 触发器：before-execute
+    await this.fireTriggers(definition, "before-execute", callerArguments, null, dispatchInner);
+    try {
+      const inner = await this.executeKind(definition, identifier, callerArguments, dispatchInner);
+      /** 内层显式失败（ok:false）：触发 after-failure 后原样返回（不改变返回契约）。 */
+      if (!inner.ok) {
+        try {
+          await this.fireTriggers(
+            definition,
+            "after-failure",
+            callerArguments,
+            inner.outputText,
+            dispatchInner,
+          );
+        } catch (triggerError) {
+          throw new DomainError(
+            inner.errorCode === "temp-tool-rule-violation"
+              ? "temp-tool-rule-violation"
+              : "temp-tool-step-failed",
+            `${inner.outputText}（after-failure 触发器亦失败：${
+              triggerError instanceof Error ? triggerError.message : String(triggerError)
+            }）`,
+          );
+        }
+        return inner;
+      }
+      // 隔离单元：无副作用要求（严格 fail-closed：必须显式声明无副作用）
+      if (
+        definition.isolation?.requireSideEffectFree === true &&
+        inner.isSideEffectFree !== true
+      ) {
+        throw new DomainError(
+          "temp-tool-rule-violation",
+          `${identifier}: 隔离声明要求无副作用，但内层结果未声明无副作用`,
+        );
+      }
+      // 验证单元
+      this.applyValidators(identifier, definition.validators ?? [], inner.outputText);
+      // 输出变换单元
+      const outputText =
+        definition.outputTransform === undefined
+          ? inner.outputText
+          : this.applyOutputTransform(
+              identifier,
+              definition.outputTransform,
+              inner.outputText,
+              callerArguments,
+            );
+      // 稳态存储单元：输出落盘
+      if (definition.stableStore?.action === "save-output") {
+        const storeKey = this.renderStoreKey(definition.stableStore.keyTemplate, callerArguments);
+        await this.stableStorePort!.save(storeKey, outputText);
+      }
+      // 触发器：after-success
+      await this.fireTriggers(definition, "after-success", callerArguments, outputText, dispatchInner);
+      return { ...inner, outputText };
+    } catch (error) {
+      /**
+       * 触发器：after-failure。触发器自身失败不得掩盖原错误；
+       * onError=fail 的触发器失败合并进原错误信息一并上抛（fail-closed 不吞事实）。
+       */
+      const failureText = error instanceof Error ? error.message : String(error);
+      try {
+        await this.fireTriggers(definition, "after-failure", callerArguments, failureText, dispatchInner);
+      } catch (triggerError) {
+        throw new DomainError(
+          error instanceof DomainError ? error.errorCode : "temp-tool-step-failed",
+          `${failureText}（after-failure 触发器亦失败：${
+            triggerError instanceof Error ? triggerError.message : String(triggerError)
+          }）`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /** 形态派发（六形态的既有语义；复合形态的副作用声明按步骤聚合，从严）。 */
+  private async executeKind(
+    definition: TemporaryToolDefinition,
+    identifier: string,
+    callerArguments: Record<string, unknown>,
+    dispatchInner: TemporaryToolInnerDispatch,
+  ): Promise<TemporaryToolInnerResult> {
     if (definition.kind === "derived" || definition.kind === "extended") {
       let merged = this.applyArgumentRules(definition, callerArguments);
       if (definition.kind === "extended") {
@@ -1053,6 +1753,7 @@ export class TemporaryToolExecutionSet {
        * 依次派发以保持确定性输出；任一步失败整体失败（合流不吞错）。
        */
       const parts: string[] = [];
+      let allSideEffectFree = true;
       for (const step of definition.steps) {
         const rendered = this.renderWorkflowTemplate(step.argumentsTemplate, callerArguments, {});
         const result = await dispatchInner(step.toolName, JSON.stringify(rendered));
@@ -1062,9 +1763,10 @@ export class TemporaryToolExecutionSet {
             `${identifier}: 合流步骤 ${step.identifier}（${step.toolName}）失败：${result.outputText}`,
           );
         }
+        if (result.isSideEffectFree !== true) allSideEffectFree = false;
         parts.push(`[${step.identifier}] ${result.outputText}`);
       }
-      return { ok: true, outputText: parts.join("\n") };
+      return { ok: true, outputText: parts.join("\n"), isSideEffectFree: allSideEffectFree };
     }
     if (definition.kind !== "workflow") {
       // register 已拦截 fallback 登记，此处仅为类型收窄兜底（fail-closed）。
@@ -1073,6 +1775,7 @@ export class TemporaryToolExecutionSet {
     // workflow：逐步模板渲染 + 派发；任一步 fail 且 onError=fail 即中止
     const stepOutputs: Record<string, string> = {};
     const transcript: string[] = [];
+    let allSideEffectFree = true;
     for (const step of definition.steps) {
       const rendered = this.renderWorkflowTemplate(step.argumentsTemplate, callerArguments, stepOutputs);
       const result = await dispatchInner(step.toolName, JSON.stringify(rendered));
@@ -1082,10 +1785,11 @@ export class TemporaryToolExecutionSet {
           `${identifier}: 步骤 ${step.identifier}（${step.toolName}）失败：${result.outputText}`,
         );
       }
+      if (result.isSideEffectFree !== true) allSideEffectFree = false;
       stepOutputs[step.identifier] = result.outputText;
       transcript.push(`[${step.identifier}] ${result.ok ? "✓" : "✗（继续）"} ${result.outputText.slice(0, 200)}`);
     }
-    return { ok: true, outputText: transcript.join("\n") };
+    return { ok: true, outputText: transcript.join("\n"), isSideEffectFree: allSideEffectFree };
   }
 }
 
@@ -1371,6 +2075,60 @@ export class SkillActivationStore {
       }),
     );
     await writeAtomicJson(this.filePath, { schemaVersion: 1, activations });
+  }
+}
+
+/**
+ * 稳态存储（§2.4.4 稳态存储单元）：软件自有状态目录下的键值 JSON 文档。
+ * 原子写；损坏 fail-closed（不静默当空库）；读多写少，整文档读改写。
+ */
+export class TemporaryToolStableStore implements TemporaryToolStableStorePort {
+  private readonly filePath: string;
+
+  constructor(options: { stateDirectory: string }) {
+    this.filePath = path.join(options.stateDirectory, "temp-tool-stable-store.json");
+  }
+
+  private async readEntries(): Promise<Map<string, string>> {
+    let recovery: Awaited<ReturnType<typeof readJsonWithBackupRecovery>>;
+    try {
+      recovery = await readJsonWithBackupRecovery(this.filePath, this.filePath + ".bak");
+    } catch (error) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `稳态存储文件损坏（${(error as Error).message}）`,
+      );
+    }
+    if (recovery === null) return new Map();
+    const parsed = recovery.content as { schemaVersion?: unknown; entries?: unknown };
+    if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.entries)) {
+      throw new DomainError("temp-tool-invalid", "稳态存储文件结构非法");
+    }
+    const entries = new Map<string, string>();
+    for (const entry of parsed.entries as Array<{ key?: unknown; value?: unknown }>) {
+      if (typeof entry.key !== "string" || typeof entry.value !== "string") {
+        throw new DomainError("temp-tool-invalid", "稳态存储条目非法");
+      }
+      entries.set(entry.key, entry.value);
+    }
+    return entries;
+  }
+
+  /** 键不存在返回 null（与"存储空串"区分；调用方按 onMissing 口径处理）。 */
+  async load(key: string): Promise<string | null> {
+    const entries = await this.readEntries();
+    return entries.get(key) ?? null;
+  }
+
+  async save(key: string, value: string): Promise<void> {
+    const entries = await this.readEntries();
+    entries.set(key, value);
+    await writeAtomicJson(this.filePath, {
+      schemaVersion: 1,
+      entries: [...entries.entries()]
+        .sort(([keyA], [keyB]) => (keyA < keyB ? -1 : 1))
+        .map(([entryKey, entryValue]) => ({ key: entryKey, value: entryValue })),
+    });
   }
 }
 

@@ -710,6 +710,14 @@ export interface MainControllerOptions {
     enabledSkillIdentifiers: readonly string[],
   ) => Promise<void>;
   /**
+   * TOOL-INDEX-01 二期（2026-12-13）：**索引式工具面**（可选；缺省 ⇒ 全量声明，
+   * 行为逐字不变）。透传给 Assist/Devolve 调度器 → worker → 工具循环。
+   */
+  indexedToolSurface?: {
+    readonly initialToolNames: readonly string[];
+    readonly resolveToolName?: (name: string) => string | null;
+  } | null;
+  /**
    * R147（2026-11-03）：**主 Agent 自动提交任务提案**（缺省关）。
    *
    * 开启后，ponder 模式的主 Agent 输出若以 JSON 提案结尾，则由本地控制面解析并提交；
@@ -5834,6 +5842,10 @@ export class MainController {
       missionId,
       initialChain,
       taskStore: this.options.taskStore,
+      /** TOOL-INDEX-01 二期：索引式工具面透传（缺省 ⇒ 全量声明）。 */
+      ...(this.options.indexedToolSurface == null
+        ? {}
+        : { indexedToolSurface: this.options.indexedToolSurface }),
       /** ALIGN-03-07：任务终态后关闭该三级个体（真实收口；未装配则不调用）。 */
       ...(this.options.tertiaryLifecycleController == null
         ? {}
@@ -6237,6 +6249,10 @@ export class MainController {
       missionId,
       initialChain,
       taskStore: this.options.taskStore,
+      /** TOOL-INDEX-01 二期：索引式工具面透传（缺省 ⇒ 全量声明）。 */
+      ...(this.options.indexedToolSurface == null
+        ? {}
+        : { indexedToolSurface: this.options.indexedToolSurface }),
       /** ALIGN-03-07：任务终态后关闭该三级个体（真实收口；未装配则不调用）。 */
       ...(this.options.tertiaryLifecycleController == null
         ? {}

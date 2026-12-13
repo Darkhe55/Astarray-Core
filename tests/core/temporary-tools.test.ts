@@ -40,6 +40,7 @@ import {
   SkillActivationStore,
   TemporaryToolDegradationStore,
   TemporaryToolExecutionSet,
+  TemporaryToolStableStore,
   TemporaryToolStore,
   TuningRecordStore,
   assertSkillSetCompatible,
@@ -1288,5 +1289,400 @@ describe("TEMP-TOOL-01 ⑭ TOOL-GROUP-01：skill 规范替代 / 多 skill 兼容
     await writeFile(path.join(directory, "skill-activations.json"), "{ broken", "utf8");
     const corrupted = new SkillActivationStore({ stateDirectory: directory });
     await expect(corrupted.load()).rejects.toMatchObject({ errorCode: "temp-tool-invalid" });
+  });
+});
+
+describe("TEMP-TOOL-01 ⑭ 五个可组合单元：定义解析 fail-closed", () => {
+  const baseDefinition = {
+    schemaVersion: 1,
+    identifier: "unit_tool",
+    displayName: "单元工具",
+    summary: "测试五个单元",
+    sourceSkillIdentifier: null,
+    kind: "derived",
+    baseToolName: "readFile",
+    fixedArguments: {},
+    argumentRules: [],
+  } as const;
+
+  it("合法五单元全量解析通过并进入归约指纹", () => {
+    const withUnits = parseTemporaryToolDefinition({
+      ...baseDefinition,
+      outputTransform: { extractPattern: "\\d+", maxLength: 100, onNoMatch: "keep-original" },
+      validators: [{ type: "output-match-pattern", pattern: "^ok" }],
+      stableStore: { action: "save-output", keyTemplate: "run:${param.filePath}" },
+      triggers: [
+        {
+          event: "after-success",
+          toolName: "writeFile",
+          argumentsTemplate: { filePath: "${param.filePath}" },
+          onError: "ignore",
+          conditionPattern: "ok",
+        },
+      ],
+      isolation: { parameterAllowlist: ["filePath"], requireSideEffectFree: false },
+    });
+    expect(withUnits.outputTransform?.maxLength).toBe(100);
+    expect(withUnits.triggers?.[0]?.event).toBe("after-success");
+    const withoutUnits = parseTemporaryToolDefinition(baseDefinition);
+    expect(canonicalTemporaryToolFingerprint(withUnits)).not.toBe(
+      canonicalTemporaryToolFingerprint(withoutUnits),
+    );
+    // validators 无序：顺序不同指纹相同
+    const reordered = parseTemporaryToolDefinition({
+      ...baseDefinition,
+      validators: [
+        { type: "output-max-length", maxLength: 10 },
+        { type: "output-match-pattern", pattern: "a" },
+      ],
+    });
+    const reorderedReverse = parseTemporaryToolDefinition({
+      ...baseDefinition,
+      validators: [
+        { type: "output-match-pattern", pattern: "a" },
+        { type: "output-max-length", maxLength: 10 },
+      ],
+    });
+    expect(canonicalTemporaryToolFingerprint(reordered)).toBe(
+      canonicalTemporaryToolFingerprint(reorderedReverse),
+    );
+    // triggers 保序：顺序不同指纹不同
+    const triggerA = {
+      event: "after-success",
+      toolName: "toolA",
+      argumentsTemplate: {},
+      onError: "ignore",
+    } as const;
+    const triggerB = { ...triggerA, toolName: "toolB" };
+    expect(
+      canonicalTemporaryToolFingerprint(
+        parseTemporaryToolDefinition({ ...baseDefinition, triggers: [triggerA, triggerB] }),
+      ),
+    ).not.toBe(
+      canonicalTemporaryToolFingerprint(
+        parseTemporaryToolDefinition({ ...baseDefinition, triggers: [triggerB, triggerA] }),
+      ),
+    );
+  });
+
+  it("空变换/未知验证类型/坏正则/load 缺注入目标/坏条件位置/空隔离 ⇒ 全部拒绝", () => {
+    expect(() =>
+      parseTemporaryToolDefinition({ ...baseDefinition, outputTransform: {} }),
+    ).toThrowError(/至少声明一个子字段/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...baseDefinition, outputTransform: { extractPattern: "(" } }),
+    ).toThrowError();
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        validators: [{ type: "nope" } as never],
+      }),
+    ).toThrowError(/未知验证类型/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        stableStore: { action: "load-into-argument", keyTemplate: "k" },
+      }),
+    ).toThrowError(/targetParameter 在 load-into-argument 时必填/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        triggers: [
+          {
+            event: "before-execute",
+            toolName: "writeFile",
+            argumentsTemplate: {},
+            onError: "fail",
+            conditionPattern: "x",
+          },
+        ],
+      }),
+    ).toThrowError(/conditionPattern 只允许挂在 after-\*/);
+    expect(() => parseTemporaryToolDefinition({ ...baseDefinition, isolation: {} })).toThrowError(
+      /至少声明一个子字段/,
+    );
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        isolation: { parameterAllowlist: ["filePath", "filePath"] },
+      }),
+    ).toThrowError(/parameterAllowlist 内重复/);
+  });
+
+  it("声明稳态存储但未注入存储端口 ⇒ 登记即拒（fail-closed）", () => {
+    const set = new TemporaryToolExecutionSet();
+    const definition = parseTemporaryToolDefinition({
+      ...baseDefinition,
+      stableStore: { action: "save-output", keyTemplate: "k" },
+    });
+    expect(() => set.register(definition)).toThrowError(/未注入存储端口/);
+  });
+});
+
+describe("TEMP-TOOL-01 ⑮ 五个可组合单元：执行语义", () => {
+  const baseDefinition = {
+    schemaVersion: 1,
+    identifier: "unit_exec",
+    displayName: "单元执行",
+    summary: "执行测试",
+    sourceSkillIdentifier: null,
+    kind: "derived",
+    baseToolName: "readFile",
+    fixedArguments: {},
+    argumentRules: [],
+  } as const;
+
+  it("输出变换：抽取 → 字段裁剪 → 截断 → 模板渲染（固定顺序）", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        outputTransform: {
+          extractPattern: "\\{.*\\}",
+          pickJsonFields: ["keep"],
+          maxLength: 20,
+          renderTemplate: "结果[${param.tag}]：${output}",
+        },
+      }),
+    );
+    const dispatch = async () => ({
+      ok: true,
+      outputText: '前缀{"keep":"值","drop":"弃"}后缀',
+    });
+    const result = await set.execute(
+      "unit_exec",
+      JSON.stringify({ tag: "T1" }),
+      dispatch,
+    );
+    // 抽取 JSON → 裁剪 keep → 截断 20 → 模板渲染
+    expect(result.outputText).toBe('结果[T1]：{"keep":"值"}');
+  });
+
+  it("输出变换无匹配：fail（缺省）拒绝 / keep-original 放行", async () => {
+    const strict = new TemporaryToolExecutionSet();
+    strict.register(
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        outputTransform: { extractPattern: "ZZZ" },
+      }),
+    );
+    const dispatch = async () => ({ ok: true, outputText: "abc" });
+    await expect(
+      strict.execute("unit_exec", "{}", dispatch),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+    const lenient = new TemporaryToolExecutionSet();
+    lenient.register(
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        outputTransform: { extractPattern: "ZZZ", onNoMatch: "keep-original" },
+      }),
+    );
+    const kept = await lenient.execute("unit_exec", "{}", dispatch);
+    expect(kept.outputText).toBe("abc");
+  });
+
+  it("验证单元：三种验证通过/违反；违反即失败", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        validators: [
+          { type: "output-match-pattern", pattern: "^\\{" },
+          { type: "output-max-length", maxLength: 100 },
+          { type: "output-json-fields", requiredFields: ["a"] },
+        ],
+      }),
+    );
+    const good = await set.execute("unit_exec", "{}", async () => ({
+      ok: true,
+      outputText: '{"a":1}',
+    }));
+    expect(good.outputText).toBe('{"a":1}');
+    await expect(
+      set.execute("unit_exec", "{}", async () => ({ ok: true, outputText: "not-json" })),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+    await expect(
+      set.execute("unit_exec", "{}", async () => ({ ok: true, outputText: '{"b":1}' })),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+  });
+
+  it("稳态存储：落盘后可读回注入；键缺失 fail / skip", async () => {
+    const directory = await makeDirectory("astarray-stable-store-");
+    const store = new TemporaryToolStableStore({ stateDirectory: directory });
+    const writer = new TemporaryToolExecutionSet(undefined, undefined, store);
+    writer.register(
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        identifier: "store_writer",
+        stableStore: { action: "save-output", keyTemplate: "memo:${param.name}" },
+      }),
+    );
+    const dispatch = async () => ({ ok: true, outputText: "持久内容" });
+    await writer.execute("store_writer", JSON.stringify({ name: "a" }), dispatch);
+    expect(await store.load("memo:a")).toBe("持久内容");
+
+    const reader = new TemporaryToolExecutionSet(undefined, undefined, store);
+    reader.register(
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        identifier: "store_reader",
+        stableStore: {
+          action: "load-into-argument",
+          keyTemplate: "memo:${param.name}",
+          targetParameter: "filePath",
+        },
+      }),
+    );
+    const { calls, dispatch: recording } = makeDispatchRecorder();
+    await reader.execute("store_reader", JSON.stringify({ name: "a" }), recording);
+    expect(calls[0]?.arguments.filePath).toBe("持久内容");
+    // 键缺失：缺省 fail
+    await expect(
+      reader.execute("store_reader", JSON.stringify({ name: "missing" }), recording),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+    // 键模板渲染出非法字符 ⇒ fail-closed
+    await expect(
+      writer.execute("store_writer", JSON.stringify({ name: "非法 键" }), dispatch),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+    // onMissing=skip：不注入、参数原样透传
+    const skipper = new TemporaryToolExecutionSet(undefined, undefined, store);
+    skipper.register(
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        identifier: "store_skipper",
+        stableStore: {
+          action: "load-into-argument",
+          keyTemplate: "memo:${param.name}",
+          targetParameter: "filePath",
+          onMissing: "skip",
+        },
+      }),
+    );
+    await skipper.execute("store_skipper", JSON.stringify({ name: "missing" }), recording);
+    expect("filePath" in (calls[1]?.arguments ?? {})).toBe(false);
+  });
+
+  it("触发器：before/after-success 按序触发并回走派发；onError=fail 中止；条件正则过滤", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        triggers: [
+          {
+            event: "before-execute",
+            toolName: "auditLog",
+            argumentsTemplate: { note: "前置 ${param.tag}" },
+            onError: "ignore",
+          },
+          {
+            event: "after-success",
+            toolName: "notify",
+            argumentsTemplate: { text: "完成：${output}" },
+            onError: "fail",
+            conditionPattern: "^ok",
+          },
+          {
+            event: "after-success",
+            toolName: "skipped",
+            argumentsTemplate: {},
+            onError: "fail",
+            conditionPattern: "ZZZ",
+          },
+        ],
+      }),
+    );
+    const { calls, dispatch } = makeDispatchRecorder();
+    await set.execute("unit_exec", JSON.stringify({ tag: "X" }), dispatch);
+    expect(calls.map((call) => call.toolName)).toEqual(["auditLog", "readFile", "notify"]);
+    expect(calls[0]?.arguments.note).toBe("前置 X");
+    expect(calls[2]?.arguments.text).toBe("完成：ok:readFile");
+    // after-failure：原错误上抛不掩盖；触发器失败（onError=fail）合并信息
+    const failing = new TemporaryToolExecutionSet();
+    failing.register(
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        triggers: [
+          {
+            event: "after-failure",
+            toolName: "hookFail",
+            argumentsTemplate: { err: "${output}" },
+            onError: "fail",
+          },
+        ],
+      }),
+    );
+    await expect(
+      failing.execute("unit_exec", "{}", async (toolName) =>
+        toolName === "hookFail"
+          ? { ok: false, outputText: "钩子挂了", errorCode: "inner" }
+          : { ok: false, outputText: "本体失败", errorCode: "inner" },
+      ),
+    ).rejects.toThrowError(/本体失败（after-failure 触发器亦失败/);
+  });
+
+  it("隔离：参数白名单丢弃余量参数；无副作用要求从严 fail-closed", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        isolation: { parameterAllowlist: ["filePath"] },
+      }),
+    );
+    const { calls, dispatch } = makeDispatchRecorder();
+    await set.execute(
+      "unit_exec",
+      JSON.stringify({ filePath: "a.txt", injected: "evil" }),
+      dispatch,
+    );
+    expect(calls[0]?.arguments).toEqual({ filePath: "a.txt" });
+    // 无副作用要求：内层声明 true 才放行；false 与未声明（undefined）都拒绝
+    const strictSet = new TemporaryToolExecutionSet();
+    strictSet.register(
+      parseTemporaryToolDefinition({
+        ...baseDefinition,
+        isolation: { requireSideEffectFree: true },
+      }),
+    );
+    const declaredFree = await strictSet.execute("unit_exec", "{}", async () => ({
+      ok: true,
+      outputText: "ro",
+      isSideEffectFree: true,
+    }));
+    expect(declaredFree.outputText).toBe("ro");
+    await expect(
+      strictSet.execute("unit_exec", "{}", async () => ({
+        ok: true,
+        outputText: "rw",
+        isSideEffectFree: false,
+      })),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+    await expect(
+      strictSet.execute("unit_exec", "{}", async () => ({ ok: true, outputText: "unknown" })),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+  });
+
+  it("无副作用聚合：workflow 全部步骤声明无副作用 ⇒ 结果声明无副作用", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(
+      parseTemporaryToolDefinition({
+        schemaVersion: 1,
+        identifier: "wf_free",
+        displayName: "只读工作流",
+        summary: "聚合副作用声明",
+        sourceSkillIdentifier: null,
+        kind: "workflow",
+        steps: [
+          { identifier: "s1", toolName: "readA", argumentsTemplate: {}, onError: "fail" },
+          { identifier: "s2", toolName: "readB", argumentsTemplate: {}, onError: "fail" },
+        ],
+        isolation: { requireSideEffectFree: true },
+      }),
+    );
+    const result = await set.execute("wf_free", "{}", async () => ({
+      ok: true,
+      outputText: "ro",
+      isSideEffectFree: true,
+    }));
+    expect(result.isSideEffectFree).toBe(true);
   });
 });

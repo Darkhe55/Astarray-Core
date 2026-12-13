@@ -254,6 +254,15 @@ export interface MissionOrchestratorOptions {
   isCheckpointResumeEnabled?: boolean;
 
   workerFactories: OrchestratorWorkerFactories;
+  /**
+   * TOOL-INDEX-01 二期（2026-12-13）：**索引式工具面**（可选；缺省 ⇒ 全量声明，
+   * 行为逐字不变）。开启后每个 worker 首轮只声明常驻集，其余候选经
+   * searchTools/describeTools 按需激活；权限面不变。
+   */
+  indexedToolSurface?: {
+    readonly initialToolNames: readonly string[];
+    readonly resolveToolName?: (name: string) => string | null;
+  } | null;
   /** T07D-R2-03：Provider 运行时是否强制要求本地完成控制事件。 */
   requireCompletionControlEvent?: boolean;
   /** A3（2026-12-03）：文档产物必须有 manifest 才允许完成。 */
@@ -1905,6 +1914,10 @@ export class MissionOrchestrator {
         : options.toolPort;
     return new WorkerAgent({
       ...options,
+      /** TOOL-INDEX-01 二期：索引式工具面透传（缺省 ⇒ worker 全量声明）。 */
+      ...(this.options.indexedToolSurface == null
+        ? {}
+        : { indexedToolSurface: this.options.indexedToolSurface }),
       ...(delegationDescriptor === null
         ? {}
         : {

@@ -60,6 +60,7 @@ import {
   SkillActivationStore,
   TemporaryToolDegradationStore,
   TemporaryToolExecutionSet,
+  TemporaryToolStableStore,
   TemporaryToolStore,
   TuningRecordStore,
   assertSkillSetCompatible,
@@ -951,6 +952,14 @@ export interface ApplicationRuntimeOptions {
    */
   isDiagnosticCollectionEnabled?: boolean;
   /**
+   * TOOL-INDEX-01 二期（2026-12-13）：**索引式工具面**（缺省 "full"，行为逐字不变）。
+   * "indexed" ⇒ worker 首轮只声明常驻集（缺省 searchTools/describeTools），
+   * 其余权限允许的工具经索引查询按需激活；权限面与执行面不变。
+   */
+  toolSurfaceMode?: "full" | "indexed";
+  /** 索引式工具面的常驻集（缺省 searchTools/describeTools；必须已注册）。 */
+  indexedSurfaceInitialToolNames?: readonly string[];
+  /**
    * CLUSTER-01：**实验性诊断聚类**开关。默认关闭；
    * 与 `isDiagnosticCollectionEnabled` **是两个独立开关**——开启聚类不得偷偷开启采集。
    */
@@ -1369,6 +1378,8 @@ export async function createApplicationRuntime(
             .catch(() => undefined);
         }
       : undefined,
+    /** §2.4.4 稳态存储单元：软件自有状态目录（不进项目目录，保持项目整洁）。 */
+    new TemporaryToolStableStore({ stateDirectory }),
   );
   const skillConfigurations = await loadAllSkillConfigurations(
     path.join(stateDirectory, "skills"),
@@ -4427,7 +4438,7 @@ export async function createApplicationRuntime(
               new AbortController().signal,
             );
             return result.kind === "success"
-              ? { ok: true, outputText: result.outputText }
+              ? { ok: true, outputText: result.outputText, isSideEffectFree: result.isSideEffectFree }
               : { ok: false, outputText: result.errorMessage, errorCode: result.errorCode };
           },
         );
@@ -5990,6 +6001,20 @@ const controller = new MainController({
       );
       await skillActivationStore.setEnabled(agentInstanceIdentifier, enabledSkillIdentifiers);
     },
+    /**
+     * TOOL-INDEX-01 二期：索引式工具面（可选；缺省全量声明）。
+     * 常驻集默认 searchTools/describeTools；别名解析回代表元（登记面一致）。
+     */
+    indexedToolSurface:
+      options.toolSurfaceMode === "indexed"
+        ? {
+            initialToolNames: options.indexedSurfaceInitialToolNames ?? [
+              "searchTools",
+              "describeTools",
+            ],
+            resolveToolName: (name: string) => registry.resolveAlias(name) ?? name,
+          }
+        : null,
     isMainAgentProposalAutoSubmitEnabled: options.isMainAgentProposalAutoSubmitEnabled,
     secondaryDispatchLoop,
     tertiaryLifecycleController,

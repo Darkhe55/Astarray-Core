@@ -16,6 +16,7 @@ import { DomainError } from "../core/errors.js";
 import type {
   AgentRunInput,
   ToolCallResult,
+  ToolDescriptor,
   ToolPort,
 } from "../core/types.js";
 import type { AgentRuntime } from "../core/types.js";
@@ -36,11 +37,34 @@ export interface GuidanceSafePointPort {
   }): Promise<AppliedGuidance[]>;
 }
 
+/**
+ * TOOL-INDEX-01 二期（2026-12-13）：**索引式工具面**（上下文面接线）。
+ *
+ * 缺省关闭（行为逐字不变）。开启后：首轮只向 provider 声明常驻集
+ * （initialToolNames；必须全部落在候选集内，否则 fail-closed），其余候选
+ * 工具经 activatorToolName（缺省 "describeTools"）按需激活 —— 激活成功的
+ * 名称进入声明集，下一轮迭代起对该 provider 可见。调用候选集内但尚未
+ * 激活的工具 ⇒ 不执行，返回 tool-not-loaded 引导（拒绝语义，无副作用、
+ * 不上报诊断）；候选集外的名称维持既有未知工具处理。
+ */
+export interface IndexedToolSurfaceOptions {
+  /** 首轮即声明的常驻工具名（通常含 searchTools/describeTools 与少量核心工具）。 */
+  readonly initialToolNames: readonly string[];
+  /** 可激活的全量候选（= 权限允许的完整面；索引模式下不首轮声明）。 */
+  readonly candidateDescriptors: readonly ToolDescriptor[];
+  /** 命中后激活的工具名（缺省 "describeTools"）。 */
+  readonly activatorToolName?: string;
+  /** 别名 → 代表元（返回 null 表示未知名；缺省恒等）。 */
+  readonly resolveToolName?: (name: string) => string | null;
+}
+
 export interface ToolLoopOptions {
   runtime: AgentRuntime;
   toolPort: ToolPort;
   maxLoopIterations: number;
   cancellationSignal: AbortSignal;
+  /** 索引式工具面（可选；缺省 ⇒ 全量声明，行为逐字不变）。 */
+  indexedToolSurface?: IndexedToolSurfaceOptions;
   /**
    * 覆盖工具结果消息形态（默认已按 OpenAI Chat Completions 规范构造
    * `role="tool"` + `tool_call_id`；仅在特殊 provider 适配时覆盖）。
@@ -390,6 +414,31 @@ export async function runToolLoop(
   const eventStream: AgentEvent[] = [];
   const toolGroupEstimatedDurationBudgetMilliseconds =
     options.toolGroupEstimatedDurationBudgetMilliseconds ?? 3_600_000;
+  /**
+   * TOOL-INDEX-01 二期：索引式工具面（可选）。activatedToolNames=null ⇒ 未开启，
+   * 声明面逐字不变。开启时首轮只声明常驻集；激活器工具成功后把命中名并入。
+   */
+  let activatedToolNames: Set<string> | null = null;
+  let candidateDescriptorsByName: Map<string, (typeof agentRunInput.availableToolDescriptors)[number]> | null =
+    null;
+  if (options.indexedToolSurface !== undefined) {
+    candidateDescriptorsByName = new Map(
+      options.indexedToolSurface.candidateDescriptors.map((descriptor) => [
+        descriptor.name,
+        descriptor,
+      ]),
+    );
+    const unknownInitialNames = options.indexedToolSurface.initialToolNames.filter(
+      (name) => !candidateDescriptorsByName!.has(name),
+    );
+    if (unknownInitialNames.length > 0) {
+      throw new DomainError(
+        "indexed-surface-invalid",
+        `索引式工具面常驻集含未知工具名: ${unknownInitialNames.join(", ")}`,
+      );
+    }
+    activatedToolNames = new Set(options.indexedToolSurface.initialToolNames);
+  }
   const push = (event: AgentEvent): void => {
     eventStream.push(event);
   };
@@ -471,6 +520,14 @@ export async function runToolLoop(
     }
     const iterationInput: AgentRunInput = {
       ...agentRunInput,
+      /** 索引式工具面：按当前激活集重建声明面（未开启 ⇒ 原样透传）。 */
+      ...(activatedToolNames === null
+        ? {}
+        : {
+            availableToolDescriptors: [...candidateDescriptorsByName!.values()].filter(
+              (descriptor) => activatedToolNames!.has(descriptor.name),
+            ),
+          }),
       toolResultMessages: [...conversationMessages],
       /** WIRING-04-02：把生命周期观察者交给适配器（它在真实传输边界发布事实）。 */
       ...(options.onRequestLifecycle === undefined
@@ -693,6 +750,30 @@ export async function runToolLoop(
       break;
     }
     accumulatedEstimatedDurationMilliseconds += currentEstimateMilliseconds;
+    /**
+     * 索引式工具面：候选集内但未激活 ⇒ 不执行，返回 tool-not-loaded 引导
+     * （拒绝语义：无副作用、不上报诊断；模型按提示 describeTools 后重试）。
+     */
+    let indexedSurfaceRefusal: ToolCallResult | null = null;
+    if (activatedToolNames !== null) {
+      const resolveName =
+        options.indexedToolSurface!.resolveToolName ?? ((name: string) => name);
+      const resolvedName = resolveName(toolCall.toolName) ?? toolCall.toolName;
+      if (
+        candidateDescriptorsByName!.has(resolvedName) &&
+        !activatedToolNames.has(resolvedName)
+      ) {
+        indexedSurfaceRefusal = {
+          kind: "error",
+          callId: toolCall.callId,
+          errorCode: "tool-not-loaded",
+          errorMessage:
+            `工具 ${toolCall.toolName} 未加载：索引式工具面下请先用 describeTools ` +
+            "加载该工具（可先用 searchTools 检索），加载成功后即可直接调用",
+          isIdempotencyConfirmed: true,
+        } as ToolCallResult;
+      }
+    }
     const start = (argumentsJsonOverride?: string): Promise<ToolCallResult> =>
       isGated
         ? Promise.resolve({
@@ -715,12 +796,14 @@ export async function runToolLoop(
                   : "（生效中的暂停原因：" + workWindowGateDenial.activePauseReasonKinds.join(", ") + "）"),
               isIdempotencyConfirmed: true,
             } as ToolCallResult)
-          : options.toolPort.execute(
-              toolCall.toolName,
-              argumentsJsonOverride ?? toolCall.argumentsJson,
-              toolCall.callId,
-              options.cancellationSignal,
-            );
+          : indexedSurfaceRefusal !== null
+            ? Promise.resolve(indexedSurfaceRefusal)
+            : options.toolPort.execute(
+                toolCall.toolName,
+                argumentsJsonOverride ?? toolCall.argumentsJson,
+                toolCall.callId,
+                options.cancellationSignal,
+              );
     preparedToolCalls.push({
       toolCall,
       start,
@@ -887,6 +970,35 @@ export async function runToolLoop(
           options.onToolSucceeded(toolCall.toolName, toolResult.outputText);
         } catch {
           // 观测失败不得阻塞业务
+        }
+      }
+      /**
+       * 索引式工具面：激活器工具（缺省 describeTools）成功后，把它声明已加载的
+       * 名称并入激活集 —— 下一轮迭代起这些工具进入 provider 声明面。
+       * 激活解析失败不得阻塞业务（只丢该次激活，下一轮仍按旧集合声明）。
+       */
+      if (
+        activatedToolNames !== null &&
+        toolResult.kind === "success" &&
+        toolCall.toolName === (options.indexedToolSurface!.activatorToolName ?? "describeTools")
+      ) {
+        try {
+          const parsed = JSON.parse(toolCall.argumentsJson) as { names?: unknown };
+          const names = Array.isArray(parsed?.names)
+            ? (parsed.names as unknown[]).filter(
+                (entry): entry is string => typeof entry === "string",
+              )
+            : [];
+          const resolveName =
+            options.indexedToolSurface!.resolveToolName ?? ((name: string) => name);
+          for (const name of names) {
+            const resolvedName = resolveName(name) ?? name;
+            if (candidateDescriptorsByName!.has(resolvedName)) {
+              activatedToolNames.add(resolvedName);
+            }
+          }
+        } catch {
+          // 激活失败不得阻塞业务
         }
       }
       /**
