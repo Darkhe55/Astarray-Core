@@ -374,3 +374,90 @@ describe("PAINT-01 ④ 外部笔触兜底", () => {
     expect(result.outputText).toContain("kernel 恰好 1 个");
   });
 });
+
+describe("PAINT-01 ⑤ 油画厚涂 / 浮雕 / 矢量渐变", () => {
+  it("厚涂与浮雕预设通过组合校验，且渲染结果与普通中锋不同（光照确实生效）", async () => {
+    const context = await makeContext();
+    const rendered: Record<string, string> = {};
+    for (const styleRef of ["center-tip", "impasto-oil", "emboss-relief"]) {
+      const canvasIdentifier = `light-${styleRef}`;
+      await call(context, {
+        action: "createCanvas", canvasIdentifier,
+        width: 64, height: 16, tileSize: 8, background: "f7f5f0ff",
+      });
+      await call(context, {
+        action: "putStroke", canvasIdentifier,
+        points: [{ x: 8, y: 8 }, { x: 56, y: 8 }],
+        size: 10, color: "3a5a8cff", styleRef,
+      });
+      const document = await readPaintCanvasForInspection(context.stateDirectory, canvasIdentifier);
+      rendered[styleRef] = JSON.stringify(document.tiles);
+    }
+    expect(rendered["impasto-oil"]).not.toBe(rendered["center-tip"]);
+    expect(rendered["emboss-relief"]).not.toBe(rendered["center-tip"]);
+    expect(rendered["impasto-oil"]).not.toBe(rendered["emboss-relief"]);
+    // 厚涂（圆核 + tex-impasto）：笔触上沿（迎光）应比下沿更亮
+    await call(context, {
+      action: "createCanvas", canvasIdentifier: "light-impasto-round",
+      width: 64, height: 16, tileSize: 8, background: "f7f5f0ff",
+    });
+    await call(context, {
+      action: "putStroke", canvasIdentifier: "light-impasto-round",
+      points: [{ x: 8, y: 8 }, { x: 56, y: 8 }],
+      size: 10, color: "3a5a8cff",
+      composition: { kernel: "kernel-round", textures: ["tex-impasto"] },
+    });
+    const impasto = await readPaintCanvasForInspection(context.stateDirectory, "light-impasto-round");
+    const pixels = composeCanvasPixels(impasto);
+    const channelAt = (x: number, y: number) => pixels[(y * 64 + x) * 4]!;
+    // 同覆盖率的对称点（ny=-0.5/+0.5）：上沿迎光提亮、下沿背光压暗
+    expect(channelAt(32, 5)).toBeGreaterThan(channelAt(32, 10));
+  });
+
+  it("linearGradient：声明后可引用，未声明引用/重复标识/单点色标均拒绝", () => {
+    const svg = renderVectorSceneToSvg({
+      width: 100, height: 60,
+      gradients: [{
+        identifier: "sky",
+        from: [0, 0],
+        to: [0, 60],
+        stops: [
+          { offset: 0, color: "#31456e" },
+          { offset: 1, color: "#dfe8f2", opacity: 0.9 },
+        ],
+      }],
+      shapes: [{ kind: "rect", attributes: { x: 0, y: 0, width: 100, height: 60, fill: "url(#sky)" } }],
+    });
+    expect(svg).toContain("<linearGradient");
+    expect(svg).toContain('fill="url(#sky)"');
+    expect(() =>
+      renderVectorSceneToSvg({
+        width: 10, height: 10,
+        shapes: [{ kind: "rect", attributes: { x: 0, y: 0, width: 1, height: 1, fill: "url(#ghost)" } }],
+      }),
+    ).toThrowError(/未声明的渐变/);
+    expect(() =>
+      renderVectorSceneToSvg({
+        width: 10, height: 10,
+        gradients: [
+          { identifier: "dup", from: [0, 0], to: [1, 1], stops: [{ offset: 0, color: "#000000" }, { offset: 1, color: "#ffffff" }] },
+          { identifier: "dup", from: [0, 0], to: [1, 1], stops: [{ offset: 0, color: "#000000" }, { offset: 1, color: "#ffffff" }] },
+        ],
+        shapes: [{ kind: "rect", attributes: { x: 0, y: 0, width: 1, height: 1 } }],
+      }),
+    ).toThrowError(/渐变标识重复/);
+    expect(() =>
+      renderVectorSceneToSvg({
+        width: 10, height: 10,
+        gradients: [{ identifier: "thin", from: [0, 0], to: [1, 1], stops: [{ offset: 0, color: "#000000" }] }],
+        shapes: [{ kind: "rect", attributes: { x: 0, y: 0, width: 1, height: 1 } }],
+      }),
+    ).toThrowError(/至少需要两个色标/);
+    expect(() =>
+      renderVectorSceneToSvg({
+        width: 10, height: 10,
+        shapes: [{ kind: "rect", attributes: { x: 0, y: 0, width: 1, height: 1, fill: "url(javascript:1)" } }],
+      }),
+    ).toThrowError(/url 引用格式/);
+  });
+});

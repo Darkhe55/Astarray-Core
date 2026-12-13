@@ -25,10 +25,25 @@ export interface VectorShape {
   readonly attributes: Readonly<Record<string, string | number>>;
 }
 
+export interface VectorGradientStop {
+  readonly offset: number;
+  readonly color: string;
+  readonly opacity?: number;
+}
+
+export interface VectorLinearGradient {
+  readonly identifier: string;
+  readonly from: readonly [number, number];
+  readonly to: readonly [number, number];
+  readonly stops: ReadonlyArray<VectorGradientStop>;
+}
+
 export interface VectorScene {
   readonly width: number;
   readonly height: number;
   readonly background?: string;
+  /** 受限线性渐变（userSpaceOnUse 坐标）；形状的 fill/stroke 用 url(#id) 引用，未声明的引用拒绝。 */
+  readonly gradients?: ReadonlyArray<VectorLinearGradient>;
   readonly shapes: ReadonlyArray<VectorShape>;
 }
 
@@ -52,7 +67,7 @@ function escapeXmlText(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function assertSvgSafeAttribute(name: string, value: string): void {
+function assertSvgSafeAttribute(name: string, value: string, declaredGradientIds?: ReadonlySet<string>): void {
   if (!VECTOR_ATTRIBUTE_ALLOWLIST.has(name)) {
     throw new DomainError("paint-invalid-scene", `矢量形状属性不在白名单: ${name}`);
   }
@@ -63,6 +78,16 @@ function assertSvgSafeAttribute(name: string, value: string): void {
     return;
   }
   if (name === "fill" || name === "stroke") {
+    const gradientReference = /^url\(#([a-zA-Z0-9_-]+)\)$/.exec(value);
+    if (gradientReference !== null) {
+      if (declaredGradientIds === undefined || !declaredGradientIds.has(gradientReference[1]!)) {
+        throw new DomainError("paint-invalid-scene", `引用了未声明的渐变: ${gradientReference[1]!}`);
+      }
+      return;
+    }
+    if (value.startsWith("url(")) {
+      throw new DomainError("paint-invalid-scene", `非法的 url 引用格式: ${name}`);
+    }
     if (value !== "none" && !COLOR_TEXT_PATTERN.test(value)) {
       throw new DomainError("paint-invalid-scene", `颜色属性含非法字符: ${name}`);
     }
@@ -85,8 +110,38 @@ export function renderVectorSceneToSvg(scene: VectorScene): string {
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${scene.width}" height="${scene.height}" viewBox="0 0 ${scene.width} ${scene.height}">`,
   ];
+  const declaredGradientIds = new Set<string>();
+  for (const gradient of scene.gradients ?? []) {
+    if (!/^[a-zA-Z0-9_-]+$/.test(gradient.identifier)) {
+      throw new DomainError("paint-invalid-scene", `渐变标识字符非法: ${gradient.identifier}`);
+    }
+    if (declaredGradientIds.has(gradient.identifier)) {
+      throw new DomainError("paint-invalid-scene", `渐变标识重复: ${gradient.identifier}`);
+    }
+    if (!Array.isArray(gradient.stops) || gradient.stops.length < 2) {
+      throw new DomainError("paint-invalid-scene", `渐变至少需要两个色标: ${gradient.identifier}`);
+    }
+    declaredGradientIds.add(gradient.identifier);
+    const [fromX, fromY] = gradient.from;
+    const [toX, toY] = gradient.to;
+    const stops = gradient.stops.map((stop) => {
+      if (typeof stop.offset !== "number" || stop.offset < 0 || stop.offset > 1) {
+        throw new DomainError("paint-invalid-scene", `渐变色标 offset 必须在 0..1: ${gradient.identifier}`);
+      }
+      if (!COLOR_TEXT_PATTERN.test(stop.color)) {
+        throw new DomainError("paint-invalid-scene", `渐变色标颜色非法: ${gradient.identifier}`);
+      }
+      const opacityAttribute = stop.opacity === undefined
+        ? ""
+        : ` stop-opacity="${Math.max(0, Math.min(1, stop.opacity))}"`;
+      return `<stop offset="${stop.offset}" stop-color="${escapeXmlText(stop.color)}"${opacityAttribute}/>`;
+    });
+    parts.push(
+      `<defs><linearGradient id="${escapeXmlText(gradient.identifier)}" gradientUnits="userSpaceOnUse" x1="${fromX}" y1="${fromY}" x2="${toX}" y2="${toY}">${stops.join("")}</linearGradient></defs>`,
+    );
+  }
   if (scene.background !== undefined) {
-    assertSvgSafeAttribute("fill", scene.background);
+    assertSvgSafeAttribute("fill", scene.background, declaredGradientIds);
     parts.push(`<rect x="0" y="0" width="${scene.width}" height="${scene.height}" fill="${escapeXmlText(scene.background)}"/>`);
   }
   for (const shape of scene.shapes) {
@@ -96,7 +151,7 @@ export function renderVectorSceneToSvg(scene: VectorScene): string {
     const renderedAttributes: string[] = [];
     for (const [name, rawValue] of Object.entries(shape.attributes)) {
       const value = String(rawValue);
-      assertSvgSafeAttribute(name, value);
+      assertSvgSafeAttribute(name, value, declaredGradientIds);
       renderedAttributes.push(`${name}="${escapeXmlText(value)}"`);
     }
     parts.push(`<${shape.kind} ${renderedAttributes.join(" ")}/>`);
@@ -360,6 +415,8 @@ export const PAINT_STROKE_PARTS: ReadonlyArray<PaintStrokePart> = [
   { partIdentifier: "tex-bleed", kind: "texture", displayName: "洇墨", description: "边缘随机晕开的墨渍" },
   { partIdentifier: "tex-grain", kind: "texture", displayName: "纸纹跳笔", description: "随纸面纹理的细碎缺口" },
   { partIdentifier: "tex-edge", kind: "texture", displayName: "双钩边缘", description: "只留轮廓边线，中空" },
+  { partIdentifier: "tex-impasto", kind: "texture", displayName: "厚涂脊线", description: "油画厚涂：颜料沿笔触堆出脊线，迎光面提亮、背光面压暗" },
+  { partIdentifier: "tex-emboss", kind: "texture", displayName: "浮雕光照", description: "左上定向光：按笔触 alpha 的方向导数制造凹凸起伏" },
 ];
 
 export interface PaintStrokeComposition {
@@ -382,6 +439,8 @@ export const PAINT_PRESET_STROKES: ReadonlyArray<{ styleIdentifier: string; disp
   { styleIdentifier: "dab-moss", displayName: "点苔", composition: { kernel: "kernel-round", textures: ["tex-grain"] } },
   { styleIdentifier: "square-stele", displayName: "方笔", composition: { kernel: "kernel-square", body: "body-uniform", capIn: "cap-taper", capOut: "cap-taper" } },
   { styleIdentifier: "grain-skip", displayName: "跳笔", composition: { kernel: "kernel-round", body: "body-uniform", textures: ["tex-grain"] } },
+  { styleIdentifier: "impasto-oil", displayName: "油画厚涂", composition: { kernel: "kernel-slash", body: "body-uniform", textures: ["tex-impasto", "tex-grain"] } },
+  { styleIdentifier: "emboss-relief", displayName: "浮雕", composition: { kernel: "kernel-round", body: "body-uniform", textures: ["tex-emboss"] } },
 ];
 
 /** 外部完全定义笔触（兜底）：自带 alpha 矩阵核，不依赖部件组合。 */
@@ -503,8 +562,8 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
   }
   const seed = input.seed ?? 7;
   const [red, green, blue, colorAlpha] = parseHexColor(input.color);
-  // 沿折线按 ~size/3 间距重采样，压力线性插值
-  const samples: { x: number; y: number; pressure: number; t: number }[] = [];
+  // 沿折线按 ~size/3 间距重采样，压力线性插值；dx/dy 为采样点的行进方向（厚涂脊线/浮雕光照用）
+  const samples: { x: number; y: number; pressure: number; t: number; dx: number; dy: number }[] = [];
   const spacing = Math.max(1, size / 3);
   let accumulated = 0;
   let totalLength = 0;
@@ -513,8 +572,13 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
   }
   for (let index = 0; index < points.length; index += 1) {
     const point = points[index]!;
+    const next = points[Math.min(index + 1, points.length - 1)]!;
+    const previousForDirection = points[Math.max(index - 1, 0)]!;
+    const directionLength = Math.hypot(next.x - previousForDirection.x, next.y - previousForDirection.y);
+    const dx = directionLength === 0 ? 1 : (next.x - previousForDirection.x) / directionLength;
+    const dy = directionLength === 0 ? 0 : (next.y - previousForDirection.y) / directionLength;
     if (index === 0) {
-      samples.push({ x: point.x, y: point.y, pressure: point.pressure ?? 1, t: 0 });
+      samples.push({ x: point.x, y: point.y, pressure: point.pressure ?? 1, t: 0, dx, dy });
       continue;
     }
     const previous = points[index - 1]!;
@@ -528,11 +592,28 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
         y: previous.y + (point.y - previous.y) * ratio,
         pressure: (previous.pressure ?? 1) + ((point.pressure ?? 1) - (previous.pressure ?? 1)) * ratio,
         t: totalLength === 0 ? 0 : accumulated / totalLength,
+        dx, dy,
       });
     }
   }
   const radius = size / 2;
-  const hasEdgeTexture = (composition.textures ?? []).includes("tex-edge");
+  const textures = composition.textures ?? [];
+  const hasEdgeTexture = textures.includes("tex-edge");
+  const hasImpasto = textures.includes("tex-impasto");
+  const hasEmboss = textures.includes("tex-emboss");
+  /** 定向光（左上）：厚涂脊线与浮雕共用同一光源，保证质感之间不打架。 */
+  const LIGHT_X = -0.7071;
+  const LIGHT_Y = -0.7071;
+  const alphaAt = (normalizedX: number, normalizedY: number): number => {
+    if (externalKernel !== undefined) {
+      const matrixX = Math.floor(((normalizedX + 1) / 2) * externalKernel.width);
+      const matrixY = Math.floor(((normalizedY + 1) / 2) * externalKernel.height);
+      return matrixX < 0 || matrixY < 0 || matrixX >= externalKernel.width || matrixY >= externalKernel.height
+        ? 0
+        : externalKernel.cells[matrixY * externalKernel.width + matrixX]!;
+    }
+    return kernelAlphaAt(composition.kernel, normalizedX, normalizedY);
+  };
   for (const sample of samples) {
     // 行笔调制：粗细（半径倍率）与不透明度
     let radiusScale = sample.pressure;
@@ -555,16 +636,7 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
       for (let pixelX = minX; pixelX <= maxX; pixelX += 1) {
         const normalizedX = (pixelX + 0.5 - sample.x) / sampleRadius;
         const normalizedY = (pixelY + 0.5 - sample.y) / sampleRadius;
-        let alpha: number;
-        if (externalKernel !== undefined) {
-          const matrixX = Math.floor(((normalizedX + 1) / 2) * externalKernel.width);
-          const matrixY = Math.floor(((normalizedY + 1) / 2) * externalKernel.height);
-          alpha = matrixX < 0 || matrixY < 0 || matrixX >= externalKernel.width || matrixY >= externalKernel.height
-            ? 0
-            : externalKernel.cells[matrixY * externalKernel.width + matrixX]!;
-        } else {
-          alpha = kernelAlphaAt(composition.kernel, normalizedX, normalizedY);
-        }
+        let alpha = alphaAt(normalizedX, normalizedY);
         if (alpha <= 0) continue;
         if (composition.body === "body-wash") {
           // 晕染：边缘软衰减
@@ -575,7 +647,7 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
           const distance = Math.sqrt(normalizedX * normalizedX + normalizedY * normalizedY);
           alpha = distance > 0.62 && distance <= 1 ? alpha : 0;
         }
-        for (const texture of composition.textures ?? []) {
+        for (const texture of textures) {
           if (texture === "tex-flywhite") {
             const streak = deterministicNoise(Math.floor(normalizedX * 2), pixelY, seed);
             alpha *= streak < 0.42 ? 0.15 : 1;
@@ -590,13 +662,26 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
           alpha *= deterministicNoise(pixelX, pixelY, seed + 5) < 0.3 * (0.4 + sample.t) ? 0 : 1;
         }
         if (alpha <= 0) continue;
+        // 光照类肌理只调明暗不动 alpha：厚涂沿脊线堆料，浮雕按方向导数起伏
+        let rgbScale = 1;
+        if (hasImpasto) {
+          // 脊线在笔触中脊：沿法向偏离中脊越远越暗，迎光（左上）一侧提亮
+          const across = normalizedX * -sample.dy + normalizedY * sample.dx;
+          const facingLight = normalizedX * LIGHT_X + normalizedY * LIGHT_Y;
+          rgbScale *= 1 + 0.45 * alpha * (facingLight - 0.3 * Math.abs(across));
+        }
+        if (hasEmboss) {
+          const shifted = alphaAt(normalizedX - LIGHT_X * 0.35, normalizedY - LIGHT_Y * 0.35);
+          rgbScale *= 1 + 1.4 * (shifted - alphaAt(normalizedX, normalizedY));
+        }
         const targetOffset = (pixelY * width + pixelX) * 4;
         const effectiveAlpha = (colorAlpha / 255) * alpha;
         const existingAlpha = pixels[targetOffset + 3]! / 255;
         const outAlpha = effectiveAlpha + existingAlpha * (1 - effectiveAlpha);
         if (outAlpha <= 0) continue;
         for (let channel = 0; channel < 3; channel += 1) {
-          const sourceChannel = channel === 0 ? red : channel === 1 ? green : blue;
+          const baseChannel = channel === 0 ? red : channel === 1 ? green : blue;
+          const sourceChannel = Math.max(0, Math.min(255, Math.round(baseChannel * rgbScale)));
           pixels[targetOffset + channel] = Math.round(
             (sourceChannel * effectiveAlpha + pixels[targetOffset + channel]! * existingAlpha * (1 - effectiveAlpha)) / outAlpha,
           );
