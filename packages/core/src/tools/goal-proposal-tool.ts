@@ -22,6 +22,7 @@ export const GOAL_PROPOSAL_TOOL_DESCRIPTOR: ToolDescriptor = {
    * 使用现有"仅新建"类别：提案文件创建后不被覆盖；由调用侧 callId 幂等防重。
    */
   category: "restricted",
+  toolGroup: "goal",
   mutationKind: "create-only",
   backupPolicy: "not-required",
   authorizationPolicy: "standard",

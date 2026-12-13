@@ -17,6 +17,7 @@ import { bindExactMissionTaskMapping } from "./mission-task-sequence-map-store.j
 import { decideIndependentReviewAppointment } from "./independent-review-appointment-decision.js";
 import { stampDeclaredSequenceSources } from "./task-sequence-source-stamping.js";
 import type { CoordinationContextDeliveryPort } from "./coordination-context-delivery.js";
+import type { SkillActivationStore } from "../tools/temporary-tools.js";
 // G1 Step 3（2026-11-08 第 261 轮）：受控合并的五门禁评估（纯函数）。
 import type { ToolPublicDocumentationRegistryEntry } from "../tools/tool-public-documentation-registry.js";
 import { buildToolPublicDocumentation } from "../tools/tool-public-documentation-registry.js";
@@ -694,6 +695,20 @@ export interface MainControllerOptions {
   reportArchiveIngestor?: MainAgentReportArchiveIngestor | null;
   /** B6R-09：对话任务插入控制面（主 Agent 提案；本地验证来源/优先级/锚点）。 */
   conversationTaskInsertionController?: ConversationTaskInsertionController | null;
+  /**
+   * TOOL-GROUP-01（2026-12-13）：skill 目录与按 agent 启用控制面
+   * （GUI 技能菜单读启用状态/切换；切换影响之后构造的执行面）。
+   */
+  skillCatalog?: ReadonlyArray<{
+    readonly skillIdentifier: string;
+    readonly temporaryToolCount: number;
+    readonly hasPromptTrack: boolean;
+  }>;
+  skillActivationStore?: SkillActivationStore | null;
+  setAgentEnabledSkills?: (
+    agentInstanceIdentifier: string,
+    enabledSkillIdentifiers: readonly string[],
+  ) => Promise<void>;
   /**
    * R147（2026-11-03）：**主 Agent 自动提交任务提案**（缺省关）。
    *

@@ -28,6 +28,8 @@ export interface ToolIndexEntry {
   readonly isAlias: boolean;
   readonly summary: string;
   readonly category: string;
+  /** 工具组分类（TOOL-GROUP-01；未分组为 null）。 */
+  readonly toolGroup: string | null;
   /** 格节点类型；未入格（如降级隐藏工具）为 null。 */
   readonly latticeKind: ToolLatticeNodeKind | null;
 }
@@ -54,6 +56,7 @@ export class ToolIndex {
         isAlias: false,
         summary: descriptor.summary,
         category: descriptor.category,
+        toolGroup: descriptor.toolGroup ?? null,
         latticeKind: kindByIdentifier.get(descriptor.name) ?? null,
       });
     }
@@ -67,6 +70,7 @@ export class ToolIndex {
         isAlias: true,
         summary: descriptor.summary,
         category: descriptor.category,
+        toolGroup: descriptor.toolGroup ?? null,
         latticeKind: kindByIdentifier.get(alias.canonicalName) ?? null,
       });
     }
@@ -154,6 +158,7 @@ export const SEARCH_TOOLS_TOOL_DESCRIPTOR: ToolDescriptor = {
   summary:
     "工具索引检索：按关键词查找工具，返回轻量条目（名称+摘要+格坐标）；命中后用 describeTools 按需加载完整入参 schema，避免全量工具描述占用上下文",
   category: "readonly",
+  toolGroup: "index",
   mutationKind: "none",
   backupPolicy: "not-required",
   authorizationPolicy: "standard",
@@ -174,6 +179,7 @@ export const DESCRIBE_TOOLS_TOOL_DESCRIPTOR: ToolDescriptor = {
   summary:
     "按需加载工具的完整描述（入参 schema 等）；接受 searchTools 返回的名称（含别名），未知名称显式列出",
   category: "readonly",
+  toolGroup: "index",
   mutationKind: "none",
   backupPolicy: "not-required",
   authorizationPolicy: "standard",

@@ -37,11 +37,14 @@ import { PolicyWrapper } from "../../packages/core/src/tools/policy-wrapper.js";
 import { ProtectedStoragePolicy } from "../../packages/core/src/tools/protected-storage-policy.js";
 import { ToolRegistry } from "../../packages/core/src/tools/registry.js";
 import {
+  SkillActivationStore,
   TemporaryToolDegradationStore,
   TemporaryToolExecutionSet,
   TemporaryToolStore,
   TuningRecordStore,
+  assertSkillSetCompatible,
   buildTemporaryToolDescriptor,
+  computeEffectiveVisibleToolNames,
   canonicalTemporaryToolFingerprint,
   loadAllSkillConfigurations,
   loadSkillConfiguration,
@@ -1117,5 +1120,173 @@ describe("TEMP-TOOL-01 ⑬ META-TOOL-01（分期五期）：漂移探针（入�
       dispatch,
     );
     expect(silentResult.ok).toBe(true);
+  });
+});
+
+
+describe("TEMP-TOOL-01 ⑭ TOOL-GROUP-01：skill 规范替代 / 多 skill 兼容 / 按 agent 启用", () => {
+  const makeSkillConfig = (
+    skillIdentifier: string,
+    temporaryTools: Array<Record<string, unknown>>,
+  ) => ({
+    skillIdentifier,
+    promptText: "",
+    temporaryTools: temporaryTools.map((entry) =>
+      parseTemporaryToolDefinition({ schemaVersion: 1, displayName: "x", summary: "x",
+        sourceSkillIdentifier: skillIdentifier, ...entry }),
+    ),
+  });
+
+  it("supersededToolNames 校验：非数组/重复/替代自身/坏名字全部拒绝", () => {
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, supersededToolNames: [] }),
+    ).toThrowError(/supersededToolNames/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION,
+        supersededToolNames: ["readFile", "readFile"] }),
+    ).toThrowError(/重复/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, supersededToolNames: ["read_txt"] }),
+    ).toThrowError(/自身/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...READ_TXT_DEFINITION, supersededToolNames: ["bad-name"] }),
+    ).toThrowError(/工具名/);
+    const parsed = parseTemporaryToolDefinition({
+      ...READ_TXT_DEFINITION,
+      supersededToolNames: ["readFile"],
+    });
+    expect(parsed.supersededToolNames).toEqual(["readFile"]);
+  });
+
+  it("多 skill 兼容：标识重复/别名碰撞/兜底目标重复/替代冲突全部拒绝", () => {
+    const skillA = makeSkillConfig("skill_a", [
+      { identifier: "tool_a", kind: "derived", baseToolName: "readFile", aliases: ["shared_alias"] },
+    ]);
+    // 标识重复
+    expect(() =>
+      assertSkillSetCompatible([
+        skillA,
+        makeSkillConfig("skill_b", [
+          { identifier: "tool_a", kind: "derived", baseToolName: "listDirectory" },
+        ]),
+      ]),
+    ).toThrowError(/同时由/);
+    // 别名跨 skill 碰撞
+    expect(() =>
+      assertSkillSetCompatible([
+        skillA,
+        makeSkillConfig("skill_b", [
+          { identifier: "tool_b", kind: "derived", baseToolName: "listDirectory",
+            aliases: ["shared_alias"] },
+        ]),
+      ]),
+    ).toThrowError(/别名/);
+    // 别名撞别人工具标识
+    expect(() =>
+      assertSkillSetCompatible([
+        skillA,
+        makeSkillConfig("skill_b", [
+          { identifier: "shared_alias", kind: "derived", baseToolName: "listDirectory" },
+        ]),
+      ]),
+    ).toThrowError(/既是/);
+    // 兜底目标重复
+    expect(() =>
+      assertSkillSetCompatible([
+        makeSkillConfig("skill_b", [
+          { identifier: "fb_b", kind: "fallback", targetToolName: "readFile",
+            implementations: ["readFile", "listDirectory"] },
+        ]),
+        makeSkillConfig("skill_c", [
+          { identifier: "fb_c", kind: "fallback", targetToolName: "readFile",
+            implementations: ["listDirectory", "readFile"] },
+        ]),
+      ]),
+    ).toThrowError(/兜底目标/);
+    // 替代别人的工具本体
+    expect(() =>
+      assertSkillSetCompatible([
+        skillA,
+        makeSkillConfig("skill_b", [
+          { identifier: "tool_b", kind: "derived", baseToolName: "listDirectory",
+            supersededToolNames: ["tool_a"] },
+        ]),
+      ]),
+    ).toThrowError(/该工具由 skill_a 提供/);
+    // 替代别人的依赖
+    expect(() =>
+      assertSkillSetCompatible([
+        skillA,
+        makeSkillConfig("skill_b", [
+          { identifier: "tool_b", kind: "derived", baseToolName: "listDirectory",
+            supersededToolNames: ["readFile"] },
+        ]),
+      ]),
+    ).toThrowError(/依赖它/);
+    // 无冲突组合通过
+    expect(() =>
+      assertSkillSetCompatible([
+        skillA,
+        makeSkillConfig("skill_b", [
+          { identifier: "tool_b", kind: "derived", baseToolName: "listDirectory" },
+        ]),
+      ]),
+    ).not.toThrow();
+  });
+
+  it("有效工具面：未启用 skill 工具不可见；启用后可见且替代生效；程序化工具常驻", () => {
+    const skillDef = parseTemporaryToolDefinition({
+      ...READ_TXT_DEFINITION,
+      sourceSkillIdentifier: "txt_skill",
+      supersededToolNames: ["readFile"],
+    });
+    const programmaticDef = parseTemporaryToolDefinition({
+      ...READ_TXT_DEFINITION,
+      identifier: "read_txt_pro",
+      fixedArguments: { different: true },
+    });
+    const candidates = ["readFile", "listDirectory", "read_txt", "read_txt_pro"];
+    const configurations = [
+      { skillIdentifier: "txt_skill", promptText: "", temporaryTools: [skillDef] },
+    ];
+    // 未启用：skill 工具隐藏、无替代；程序化工具保留
+    const disabled = computeEffectiveVisibleToolNames({
+      candidateToolNames: candidates,
+      temporaryToolDefinitions: [skillDef, programmaticDef],
+      skillConfigurations: configurations,
+      enabledSkillIdentifiers: [],
+    });
+    expect([...disabled.visibleToolNames].sort()).toEqual(["listDirectory", "readFile", "read_txt_pro"]);
+    expect(disabled.inactiveSkillToolNames.has("read_txt")).toBe(true);
+    // 启用：skill 工具可见、readFile 被剔除
+    const enabled = computeEffectiveVisibleToolNames({
+      candidateToolNames: candidates,
+      temporaryToolDefinitions: [skillDef, programmaticDef],
+      skillConfigurations: configurations,
+      enabledSkillIdentifiers: ["txt_skill"],
+    });
+    expect([...enabled.visibleToolNames].sort()).toEqual(["listDirectory", "read_txt", "read_txt_pro"]);
+    expect(enabled.suppressedToolNames.has("readFile")).toBe(true);
+  });
+
+  it("SkillActivationStore：启用/快照/回退默认；损坏 fail-closed", async () => {
+    const directory = await makeDirectory("astarray-skill-activation-");
+    const store = new SkillActivationStore({ stateDirectory: directory });
+    await store.load();
+    expect(store.getEnabledSnapshot("agent-1")).toEqual([]);
+    await store.setEnabled("agent-1", ["skill_b", "skill_a"]);
+    expect(store.getEnabledSnapshot("agent-1")).toEqual(["skill_a", "skill_b"]);
+    expect(store.getEnabledSnapshot("agent-2")).toEqual([]);
+    // 重启后状态保持
+    const reloaded = new SkillActivationStore({ stateDirectory: directory });
+    await reloaded.load();
+    expect(reloaded.getEnabledSnapshot("agent-1")).toEqual(["skill_a", "skill_b"]);
+    // 空数组 = 回退默认（条目移除）
+    await reloaded.setEnabled("agent-1", []);
+    expect(reloaded.getEnabledSnapshot("agent-1")).toEqual([]);
+    // 损坏 fail-closed
+    await writeFile(path.join(directory, "skill-activations.json"), "{ broken", "utf8");
+    const corrupted = new SkillActivationStore({ stateDirectory: directory });
+    await expect(corrupted.load()).rejects.toMatchObject({ errorCode: "temp-tool-invalid" });
   });
 });

@@ -57,11 +57,14 @@ import {
   PAINT_STROKE_PARTS,
 } from "../tools/paint-composer.js";
 import {
+  SkillActivationStore,
   TemporaryToolDegradationStore,
   TemporaryToolExecutionSet,
   TemporaryToolStore,
   TuningRecordStore,
+  assertSkillSetCompatible,
   buildTemporaryToolDescriptor,
+  computeEffectiveVisibleToolNames,
   loadAllSkillConfigurations,
 } from "../tools/temporary-tools.js";
 import { ToolLattice, saveToolLatticeEdges } from "../tools/tool-lattice.js";
@@ -1374,6 +1377,13 @@ export async function createApplicationRuntime(
     ...skillConfigurations.flatMap((configuration) => configuration.temporaryTools),
     ...(await new TemporaryToolStore({ stateDirectory }).listAll()),
   ];
+  /**
+   * TOOL-GROUP-01（2026-12-13）：按 agent 的 skill 启用存储。
+   * 启用状态影响**之后构造**的执行面（后续会话消息/任务派发）；未启用
+   * skill 的工具对未启用它的 agent 不可见，停用即回退默认。
+   */
+  const skillActivationStore = new SkillActivationStore({ stateDirectory });
+  await skillActivationStore.load();
   /** 提示词轨：各 skill 的 SKILL.md 正文（合并后注入上下文；启动时快照，改动需重启会话生效）。 */
   const skillPromptInstructionText = skillConfigurations
     .map((configuration) => configuration.promptText.trim())
@@ -4373,6 +4383,18 @@ export async function createApplicationRuntime(
      * 临时工具不构成权限绕行。嵌套深度以 callId 标记计数，防 A→B→A 循环。
      */
     let policyWrapperInstance: PolicyWrapper | null = null;
+    /**
+     * TOOL-GROUP-01：本 agent 的有效工具面 = 任务分配子集 − 未启用 skill
+     * 的临时工具 − 已启用 skill 声明替代的工具。提示词面与执行面共用
+     * 这一份过滤结果（workerAllowedToolNames 同时驱动两者）。
+     */
+    const effectiveVisibility = computeEffectiveVisibleToolNames({
+      candidateToolNames: [...input.allowedToolNames],
+      temporaryToolDefinitions: temporaryToolExecutionSet.listExecutable(),
+      skillConfigurations,
+      enabledSkillIdentifiers: [...skillActivationStore.getEnabledSnapshot(input.agentInstanceId)],
+    });
+    const effectiveAllowedToolNames = effectiveVisibility.visibleToolNames;
     const temporaryToolHandlers = new Map<
       string,
       (argumentsJson: string, callId: string) => Promise<ToolCallResult>
@@ -4434,7 +4456,7 @@ export async function createApplicationRuntime(
       registry,
       workspaceBoundary: taskWorkspaceBoundary,
       temporaryDirectoryPath,
-      workerAllowedToolNames: input.allowedToolNames,
+      workerAllowedToolNames: effectiveAllowedToolNames,
       /**
        * 2026-11-21（用户裁决 A）：把**任务序列只读控制面**与**协作收件箱只读端口**
        * 接进工具执行上下文 —— `taskSequenceStatus` 是 Agent 读取"任务列表 + 待处理协作请求"
@@ -5933,6 +5955,41 @@ const controller = new MainController({
     registeredAgentDirectory,
     reportArchiveIngestor,
     conversationTaskInsertionController,
+    /**
+     * TOOL-GROUP-01：skill 目录与按 agent 启用控制面（GUI 输入框技能菜单用）。
+     * setAgentEnabledSkills 先跑多 skill 复合兼容检查（fail-closed），
+     * 未知 skill 不静默忽略；影响范围是之后构造的执行面（后续会话消息）。
+     */
+    skillCatalog: skillConfigurations.map((configuration) => ({
+      skillIdentifier: configuration.skillIdentifier,
+      temporaryToolCount: configuration.temporaryTools.length,
+      hasPromptTrack: configuration.promptText.trim().length > 0,
+    })),
+    skillActivationStore,
+    setAgentEnabledSkills: async (
+      agentInstanceIdentifier: string,
+      enabledSkillIdentifiers: readonly string[],
+    ): Promise<void> => {
+      const unknownIdentifiers = enabledSkillIdentifiers.filter(
+        (identifier) =>
+          !skillConfigurations.some(
+            (configuration) => configuration.skillIdentifier === identifier,
+          ),
+      );
+      if (unknownIdentifiers.length > 0) {
+        throw new DomainError(
+          "temp-tool-invalid",
+          `未登记的 skill: ${unknownIdentifiers.join(", ")}`,
+        );
+      }
+      const enabledSet = new Set(enabledSkillIdentifiers);
+      assertSkillSetCompatible(
+        skillConfigurations.filter((configuration) =>
+          enabledSet.has(configuration.skillIdentifier),
+        ),
+      );
+      await skillActivationStore.setEnabled(agentInstanceIdentifier, enabledSkillIdentifiers);
+    },
     isMainAgentProposalAutoSubmitEnabled: options.isMainAgentProposalAutoSubmitEnabled,
     secondaryDispatchLoop,
     tertiaryLifecycleController,

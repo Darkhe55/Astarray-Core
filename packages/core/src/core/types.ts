@@ -138,6 +138,14 @@ export interface ToolDescriptor {
   estimatedDurationMilliseconds?: number;
   /** 工具入参 schema（zod/JSON schema 形态），由 runtime 注入给执行层。 */
   inputSchema: unknown;
+  /**
+   * 工具组分类（TOOL-GROUP-01，2026-12-13）：按职责面归组的标签
+   * （如 "file"/"task"/"evidence"/"environment"/"execution"/"paint"/"goal"/
+   * "recall"/"diagnostic"/"index"/"temp"）。分类是治理元数据：索引、暴露面
+   * 统计与"默认非直接调用"分组隐藏都以此为准；缺省为 undefined（未分组，
+   * 不影响注册与执行）。
+   */
+  toolGroup?: string;
 }
 
 /**

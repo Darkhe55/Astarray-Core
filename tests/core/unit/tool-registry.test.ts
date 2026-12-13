@@ -176,6 +176,26 @@ describe("ToolRegistry", () => {
     );
   });
 
+  it("isHiddenFromModel：默认非直接调用工具从全部模型面剔除，但仍注册在案", () => {
+    const registry = new ToolRegistry();
+    const descriptor = BUILTIN_TOOL_DESCRIPTORS[0]!;
+    registry.register(descriptor, { isHiddenFromModel: true });
+    expect(registry.isRegistered(descriptor.name)).toBe(true);
+    expect(registry.getDescriptor(descriptor.name)).toBeDefined();
+    expect(registry.listRegisteredNames()).toContain(descriptor.name);
+    expect(registry.getPreviewDescriptors().map((entry) => entry.name)).not.toContain(
+      descriptor.name,
+    );
+    expect(registry.getFullDescriptors().map((entry) => entry.name)).not.toContain(
+      descriptor.name,
+    );
+    for (const taskType of descriptor.supportedTaskTypes) {
+      expect(registry.getSubsetForTask(taskType).map((entry) => entry.name)).not.toContain(
+        descriptor.name,
+      );
+    }
+  });
+
   it("工具描述注入 token 估算：更长描述产生更多 token", () => {
     const shortDescriptors = [{ name: "a", summary: "s", inputSchema: {} }];
     const longDescriptors = [

@@ -22,6 +22,14 @@ export class ToolRegistry {
    */
   private readonly fullHiddenToolNames = new Set<string>();
   /**
+   * 默认不向模型暴露的工具（TOOL-GROUP-01：元工具等"默认非直接调用"类）。
+   * 与 fullHidden（事故语义）不同，这是**设计语义**：工具仍注册在案、仍可被
+   * 运行时装配层以显式允许列表调用（如程序化路径），但不进任何模型描述面
+   * （预览/完整/任务子集），提示词随之天然剔除 —— 工具面增长不再直接转化
+   * 为上下文损耗。
+   */
+  private readonly modelHiddenToolNames = new Set<string>();
+  /**
    * 代表元别名（META-TOOL-01 分期二期）：别名 → 代表元工具名。
    * 别名只是指向已注册工具的另一把钥匙：不生成 Descriptor、不进
    * 预览/完整描述面/listRegisteredNames，调用时在包装层解析为代表元，
@@ -35,7 +43,10 @@ export class ToolRegistry {
     this.capabilityCatalog = capabilityCatalog ?? new PermissionCapabilityCatalog();
   }
 
-  register(descriptor: ToolDescriptor, options?: { isHiddenFromPreview?: boolean; isHiddenFromFull?: boolean }): void {
+  register(
+    descriptor: ToolDescriptor,
+    options?: { isHiddenFromPreview?: boolean; isHiddenFromFull?: boolean; isHiddenFromModel?: boolean },
+  ): void {
     if (this.descriptorsByName.has(descriptor.name)) {
       throw new Error(`工具重复注册: ${descriptor.name}`);
     }
@@ -68,6 +79,9 @@ export class ToolRegistry {
     }
     if (options?.isHiddenFromFull === true) {
       this.fullHiddenToolNames.add(descriptor.name);
+    }
+    if (options?.isHiddenFromModel === true) {
+      this.modelHiddenToolNames.add(descriptor.name);
     }
   }
 
@@ -123,7 +137,12 @@ export class ToolRegistry {
 
   getPreviewDescriptors(): ToolDescriptorPreview[] {
     return [...this.descriptorsByName.values()]
-      .filter((descriptor) => !this.previewHiddenToolNames.has(descriptor.name))
+      .filter(
+        (descriptor) =>
+          !this.previewHiddenToolNames.has(descriptor.name) &&
+          !this.fullHiddenToolNames.has(descriptor.name) &&
+          !this.modelHiddenToolNames.has(descriptor.name),
+      )
       .map((descriptor) => ({
         name: descriptor.name,
         summary: descriptor.summary,
@@ -132,14 +151,19 @@ export class ToolRegistry {
 
   getFullDescriptors(): ToolDescriptor[] {
     return [...this.descriptorsByName.values()].filter(
-      (descriptor) => !this.fullHiddenToolNames.has(descriptor.name),
+      (descriptor) =>
+        !this.fullHiddenToolNames.has(descriptor.name) &&
+        !this.modelHiddenToolNames.has(descriptor.name),
     );
   }
 
   /** 三级 Agent 最小工具集：仅支持该任务类型的工具。 */
   getSubsetForTask(taskType: string): ToolDescriptor[] {
-    return [...this.descriptorsByName.values()].filter((descriptor) =>
-      descriptor.supportedTaskTypes.includes(taskType),
+    return [...this.descriptorsByName.values()].filter(
+      (descriptor) =>
+        descriptor.supportedTaskTypes.includes(taskType) &&
+        !this.fullHiddenToolNames.has(descriptor.name) &&
+        !this.modelHiddenToolNames.has(descriptor.name),
     );
   }
 

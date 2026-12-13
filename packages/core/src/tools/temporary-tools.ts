@@ -86,6 +86,14 @@ interface TemporaryToolBase {
    * 检测实际入参是否偏离声明域（只记录不拒绝）。
    */
   readonly applicableDomain?: TemporaryToolApplicableDomain;
+  /**
+   * 规范替代声明（TOOL-GROUP-01，2026-12-13）：本工具按 skill 的工程规范
+   * 收编/替代了哪些既有工具。skill 对某 agent 启用期间，被替代工具从该
+   * agent 的工具面临时剔除（执行侧拒绝 + 提示词面不出现），避免模型在
+   * "裸工具"与"规范后的工具"之间犹豫误选；停用 skill 后自动回退。
+   * 元数据不参与归约指纹（执行语义不变，只是工具面治理声明不同）。
+   */
+  readonly supersededToolNames?: string[];
 }
 
 /** 适用域声明（分期三期）：自由文本说明 + 可选的逐参数域约束。 */
@@ -246,6 +254,31 @@ export function parseTemporaryToolDefinition(raw: unknown): TemporaryToolDefinit
     }
     aliases = rawAliases as string[];
   }
+  const rawSuperseded = (candidate as { supersededToolNames?: unknown }).supersededToolNames;
+  let supersededToolNames: string[] | undefined;
+  if (rawSuperseded !== undefined) {
+    if (!Array.isArray(rawSuperseded) || rawSuperseded.length === 0) {
+      throw new DomainError("temp-tool-invalid", "supersededToolNames 必须是非空字符串数组（或缺省）");
+    }
+    const seenSuperseded = new Set<string>();
+    for (const supersededEntry of rawSuperseded) {
+      // 工具名允许 camelCase（如 readFile），与参数名同形
+      if (typeof supersededEntry !== "string" || !PARAMETER_NAME_PATTERN.test(supersededEntry)) {
+        throw new DomainError(
+          "temp-tool-invalid",
+          `supersededToolNames 元素必须是合法工具名: ${String(supersededEntry)}`,
+        );
+      }
+      if (supersededEntry === candidate.identifier) {
+        throw new DomainError("temp-tool-invalid", "工具不得声明替代自身");
+      }
+      if (seenSuperseded.has(supersededEntry)) {
+        throw new DomainError("temp-tool-invalid", `supersededToolNames 内重复: ${supersededEntry}`);
+      }
+      seenSuperseded.add(supersededEntry);
+    }
+    supersededToolNames = rawSuperseded as string[];
+  }
   const rawTunable = (candidate as { tunableParameters?: unknown }).tunableParameters;
   let tunableParameters: string[] | undefined;
   if (rawTunable !== undefined) {
@@ -352,6 +385,7 @@ export function parseTemporaryToolDefinition(raw: unknown): TemporaryToolDefinit
     summary: candidate.summary!,
     sourceSkillIdentifier: candidate.sourceSkillIdentifier ?? null,
     ...(aliases === undefined ? {} : { aliases }),
+    ...(supersededToolNames === undefined ? {} : { supersededToolNames }),
     ...(tunableParameters === undefined ? {} : { tunableParameters }),
     ...(rawFrozenRationale === undefined ? {} : { frozenRationale: rawFrozenRationale as string }),
     ...(applicableDomain === undefined ? {} : { applicableDomain }),
@@ -622,6 +656,7 @@ export function buildTemporaryToolDescriptor(
       ...baseDescriptor,
       name: definition.identifier,
       summary: `${definition.summary}（临时工具·派生自 ${definition.baseToolName}）`,
+      toolGroup: "temp",
       inputSchema: { ...baseSchema, type: "object", properties, ...(required.length > 0 ? { required } : {}) },
     };
   }
@@ -631,6 +666,7 @@ export function buildTemporaryToolDescriptor(
       name: definition.identifier,
       summary: `${definition.summary}（临时工具·分支）`,
       category: "restricted",
+      toolGroup: "temp",
       mutationKind: "none",
       backupPolicy: "not-required",
       authorizationPolicy: "standard",
@@ -668,6 +704,7 @@ export function buildTemporaryToolDescriptor(
     name: definition.identifier,
     summary: `${definition.summary}（临时工具·${definition.kind === "workflow" ? "工作流" : "并行合流"}）`,
     category: "restricted",
+    toolGroup: "temp",
     mutationKind: "none",
     backupPolicy: "not-required",
     authorizationPolicy: "standard",
@@ -1112,6 +1149,229 @@ export async function loadAllSkillConfigurations(skillsRootDirectory: string): P
     configurations.push(await loadSkillConfiguration(path.join(skillsRootDirectory, entry)));
   }
   return configurations;
+}
+
+/* ──────────────────── 多 skill 复合兼容与按 agent 启用（TOOL-GROUP-01） ──────────────────── */
+
+/**
+ * 多 skill 复合兼容检查（fail-closed，启用组合非法即整体拒绝并点名冲突方）：
+ * 1. 跨 skill 临时工具标识重复；
+ * 2. 别名与任何工具标识/其他别名碰撞；
+ * 3. 规范替代冲突：skill A 的工具声明替代了 skill B 的工具本体，或 B 的工具
+ *    直接依赖（基础工具/步骤/分支目标/兜底实现）的工具 —— A 启用会让 B 静默失效；
+ * 4. 同一兜底目标的重复 fallback 定义（登记时后者会静默覆盖前者，必须显式拒绝）。
+ */
+export function assertSkillSetCompatible(
+  configurations: readonly SkillConfiguration[],
+): void {
+  const ownerByIdentifier = new Map<string, string>();
+  const aliasOwnerByName = new Map<string, string>();
+  const fallbackOwnerByTarget = new Map<string, string>();
+  for (const configuration of configurations) {
+    for (const definition of configuration.temporaryTools) {
+      const existingOwner = ownerByIdentifier.get(definition.identifier);
+      if (existingOwner !== undefined) {
+        throw new DomainError(
+          "temp-tool-invalid",
+          `多 skill 复合冲突：临时工具 ${definition.identifier} 同时由 ${existingOwner} 与 ${configuration.skillIdentifier} 定义`,
+        );
+      }
+      ownerByIdentifier.set(definition.identifier, configuration.skillIdentifier);
+      if (definition.kind === "fallback") {
+        const fallbackOwner = fallbackOwnerByTarget.get(definition.targetToolName);
+        if (fallbackOwner !== undefined) {
+          throw new DomainError(
+            "temp-tool-invalid",
+            `多 skill 复合冲突：兜底目标 ${definition.targetToolName} 的顺序表同时由 ${fallbackOwner} 与 ${configuration.skillIdentifier} 定义`,
+          );
+        }
+        fallbackOwnerByTarget.set(definition.targetToolName, configuration.skillIdentifier);
+      }
+      for (const alias of definition.aliases ?? []) {
+        const aliasOwner = aliasOwnerByName.get(alias);
+        if (aliasOwner !== undefined) {
+          throw new DomainError(
+            "temp-tool-invalid",
+            `多 skill 复合冲突：别名 ${alias} 同时由 ${aliasOwner} 与 ${configuration.skillIdentifier} 使用`,
+          );
+        }
+        aliasOwnerByName.set(alias, configuration.skillIdentifier);
+      }
+    }
+  }
+  for (const alias of aliasOwnerByName.keys()) {
+    const identifierOwner = ownerByIdentifier.get(alias);
+    if (identifierOwner !== undefined) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `多 skill 复合冲突：${alias} 既是 ${identifierOwner} 的工具标识又是别名`,
+      );
+    }
+  }
+  // 规范替代冲突：被替代工具若是其他启用 skill 的工具本体/直接依赖，报冲突
+  for (const configuration of configurations) {
+    for (const definition of configuration.temporaryTools) {
+      for (const supersededName of definition.supersededToolNames ?? []) {
+        const owner = ownerByIdentifier.get(supersededName);
+        if (owner !== undefined) {
+          throw new DomainError(
+            "temp-tool-invalid",
+            `多 skill 复合冲突：${configuration.skillIdentifier} 的 ${definition.identifier} 声明替代 ${supersededName}，但该工具由 ${owner} 提供`,
+          );
+        }
+      }
+    }
+  }
+  for (const configuration of configurations) {
+    for (const definition of configuration.temporaryTools) {
+      const dependencies =
+        definition.kind === "derived" || definition.kind === "extended"
+          ? [definition.baseToolName]
+          : definition.kind === "workflow" || definition.kind === "fanin"
+            ? definition.steps.map((step) => step.toolName)
+            : definition.kind === "branch"
+              ? [
+                  ...Object.values(definition.branches),
+                  ...(definition.defaultToolName === undefined ? [] : [definition.defaultToolName]),
+                ]
+              : [];
+      for (const other of configurations) {
+        if (other.skillIdentifier === configuration.skillIdentifier) continue;
+        for (const otherDefinition of other.temporaryTools) {
+          const superseded = otherDefinition.supersededToolNames ?? [];
+          for (const dependency of dependencies) {
+            if (superseded.includes(dependency)) {
+              throw new DomainError(
+                "temp-tool-invalid",
+                `多 skill 复合冲突：${other.skillIdentifier} 的 ${otherDefinition.identifier} 替代了 ${dependency}，但 ${configuration.skillIdentifier} 的 ${definition.identifier} 依赖它`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 某 agent 的有效工具面（TOOL-GROUP-01）：
+ * - 未启用 skill 提供的临时工具全部不可见（其他 agent 默认不受该 skill 影响）；
+ * - 已启用 skill 声明替代的工具临时剔除（避免模型在裸工具与规范工具间误选）；
+ * - 程序化登记（无 skill 来源）的临时工具始终可见。
+ */
+export function computeEffectiveVisibleToolNames(input: {
+  candidateToolNames: readonly string[];
+  temporaryToolDefinitions: readonly TemporaryToolDefinition[];
+  skillConfigurations: readonly SkillConfiguration[];
+  enabledSkillIdentifiers: readonly string[];
+}): {
+  visibleToolNames: Set<string>;
+  suppressedToolNames: Set<string>;
+  inactiveSkillToolNames: Set<string>;
+} {
+  const enabled = new Set(input.enabledSkillIdentifiers);
+  const inactiveSkillToolNames = new Set<string>();
+  for (const definition of input.temporaryToolDefinitions) {
+    if (
+      definition.sourceSkillIdentifier !== null &&
+      !enabled.has(definition.sourceSkillIdentifier)
+    ) {
+      inactiveSkillToolNames.add(definition.identifier);
+    }
+  }
+  const suppressedToolNames = new Set<string>();
+  for (const configuration of input.skillConfigurations) {
+    if (!enabled.has(configuration.skillIdentifier)) continue;
+    for (const definition of configuration.temporaryTools) {
+      for (const supersededName of definition.supersededToolNames ?? []) {
+        suppressedToolNames.add(supersededName);
+      }
+    }
+  }
+  const visibleToolNames = new Set(
+    input.candidateToolNames.filter(
+      (toolName) => !inactiveSkillToolNames.has(toolName) && !suppressedToolNames.has(toolName),
+    ),
+  );
+  return { visibleToolNames, suppressedToolNames, inactiveSkillToolNames };
+}
+
+/**
+ * 按 agent 的 skill 启用存储（TOOL-GROUP-01）。
+ * 启用状态持久化在 stateDirectory/skill-activations.json（原子写，损坏
+ * fail-closed）；影响范围是**启用之后构造的执行面**（后续会话消息/任务），
+ * 停用即回退默认（无启用 skill ⇒ skill 来源工具全部不可见）。
+ * 内存快照供同步查询（PolicyWrapper 工厂是同步构造），写操作即时刷新快照。
+ */
+export class SkillActivationStore {
+  private readonly filePath: string;
+  private readonly snapshotByAgent = new Map<string, string[]>();
+
+  constructor(options: { stateDirectory: string }) {
+    this.filePath = path.join(options.stateDirectory, "skill-activations.json");
+  }
+
+  /** 启动时加载快照；损坏 fail-closed。 */
+  async load(): Promise<void> {
+    let recovery: Awaited<ReturnType<typeof readJsonWithBackupRecovery>>;
+    try {
+      recovery = await readJsonWithBackupRecovery(this.filePath, this.filePath + ".bak");
+    } catch (error) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `skill 启用状态文件损坏（${(error as Error).message}）`,
+      );
+    }
+    if (recovery === null) return;
+    const parsed = recovery.content as { schemaVersion?: unknown; activations?: unknown };
+    if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.activations)) {
+      throw new DomainError("temp-tool-invalid", "skill 启用状态文件结构非法");
+    }
+    for (const entry of parsed.activations as Array<{
+      agentInstanceIdentifier?: unknown;
+      enabledSkillIdentifiers?: unknown;
+    }>) {
+      if (typeof entry.agentInstanceIdentifier !== "string" ||
+          !Array.isArray(entry.enabledSkillIdentifiers) ||
+          !entry.enabledSkillIdentifiers.every((item) => typeof item === "string")) {
+        throw new DomainError("temp-tool-invalid", "skill 启用状态条目非法");
+      }
+      this.snapshotByAgent.set(
+        entry.agentInstanceIdentifier,
+        entry.enabledSkillIdentifiers as string[],
+      );
+    }
+  }
+
+  /** 同步快照（执行面构造用；load/setEnabled 维护一致性）。 */
+  getEnabledSnapshot(agentInstanceIdentifier: string): readonly string[] {
+    return this.snapshotByAgent.get(agentInstanceIdentifier) ?? [];
+  }
+
+  async listEnabled(agentInstanceIdentifier: string): Promise<string[]> {
+    return [...this.getEnabledSnapshot(agentInstanceIdentifier)];
+  }
+
+  /** 覆盖某 agent 的启用集合（空数组 = 回退默认）。 */
+  async setEnabled(
+    agentInstanceIdentifier: string,
+    enabledSkillIdentifiers: readonly string[],
+  ): Promise<void> {
+    const deduplicated = [...new Set(enabledSkillIdentifiers)].sort();
+    if (deduplicated.length === 0) {
+      this.snapshotByAgent.delete(agentInstanceIdentifier);
+    } else {
+      this.snapshotByAgent.set(agentInstanceIdentifier, deduplicated);
+    }
+    const activations = [...this.snapshotByAgent.entries()].map(
+      ([agentIdentifier, identifiers]) => ({
+        agentInstanceIdentifier: agentIdentifier,
+        enabledSkillIdentifiers: identifiers,
+        updatedAtIso: new Date().toISOString(),
+      }),
+    );
+    await writeAtomicJson(this.filePath, { schemaVersion: 1, activations });
+  }
 }
 
 /** 持久化存储（stateDirectory/temporary-tools）：程序化登记的临时工具（非 skill 来源）。 */

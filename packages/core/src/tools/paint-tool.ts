@@ -52,6 +52,7 @@ export const PAINT_COMPOSE_TOOL_DESCRIPTOR: ToolDescriptor = {
     "实验·图像合成与作画：矢量场景渲染 SVG，或按 4/8/16/32 像素块逐块合成 PNG；" +
     "可套用预设笔触部件组合（中锋/飞白/晕染/双钩等），组合不够的笔触可登记外部完全定义兜底",
   category: "restricted",
+  toolGroup: "paint",
   mutationKind: "create-only",
   backupPolicy: "not-required",
   authorizationPolicy: "standard",

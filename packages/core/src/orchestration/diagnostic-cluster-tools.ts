@@ -173,6 +173,7 @@ export function buildDiagnosticClusterToolDescriptor(): ToolDescriptor {
     name: DIAGNOSTIC_CLUSTER_TOOL_NAME,
     summary: "查询实验性诊断聚类：分组、组详情、相似案例（写 action 需额外授权）",
     category: "restricted",
+    toolGroup: "diagnostic",
     mutationKind: "create-only",
     backupPolicy: "automatic-preimage",
     authorizationPolicy: "standard",
