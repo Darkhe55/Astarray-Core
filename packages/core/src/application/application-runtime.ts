@@ -60,6 +60,7 @@ import {
   TemporaryToolDegradationStore,
   TemporaryToolExecutionSet,
   TemporaryToolStore,
+  TuningRecordStore,
   buildTemporaryToolDescriptor,
   loadAllSkillConfigurations,
 } from "../tools/temporary-tools.js";
@@ -1315,8 +1316,44 @@ export async function createApplicationRuntime(
       { reason: entry.reason, replacementToolName: entry.replacementToolName },
     ]),
   );
+  /**
+   * META-TOOL-01（分期五期）：漂移探针。
+   * 探针一只观测不拦截：入参偏离适用域声明即落诊断事件（与 DIAG-01 同开关、
+   * 同落库，缺省关）；探针二在启动末尾扫描微调记录频率趋势（见格装配之后）。
+   * 两者都是"工具是否失配"的信号源，频率升高 ⇒ 该微调活缝或升级工具。
+   */
   const temporaryToolExecutionSet = new TemporaryToolExecutionSet(
     (identifier) => toolDegradationEntries.get(identifier) ?? null,
+    options.isDiagnosticCollectionEnabled === true
+      ? (deviation) => {
+          void new DiagnosticEventStore({ baseDirectory: options.stateDirectory })
+            .append({
+              observeEventVersion: 1,
+              eventType: "diagnostic",
+              recordedAtIso: new Date().toISOString(),
+              sourceAgentInstanceId: "tool-lattice-probe",
+              missionIdentifier: null,
+              taskIdentifier: null,
+              requestIdentifier:
+                `temp-tool-domain:${deviation.toolIdentifier}:${deviation.parameter}:` +
+                deviation.violatedConstraint,
+              requestRevision: 1,
+              origin: { kind: "system" },
+              errorCode: "temp-tool-domain-deviation",
+              stage: "tool",
+              severity: "warning",
+              component: "temporary-tools",
+              messageText:
+                `临时工具 ${deviation.toolIdentifier} 入参漂移：参数 ${deviation.parameter} ` +
+                `偏离适用域约束（${deviation.violatedConstraint}：${deviation.constraintDescription}），` +
+                `实际值 ${deviation.actualValuePreview}`,
+              recoveryState: "unknown",
+              classification: "deterministic-fact",
+              chain: { rootErrorCode: "temp-tool-domain-deviation", wrapperErrorCodes: [] },
+            })
+            .catch(() => undefined);
+        }
+      : undefined,
   );
   const skillConfigurations = await loadAllSkillConfigurations(
     path.join(stateDirectory, "skills"),
@@ -1469,6 +1506,44 @@ export async function createApplicationRuntime(
     }
   }
   await saveToolLatticeEdges(stateDirectory, toolLattice.listEdges());
+  /**
+   * META-TOOL-01（分期五期）探针二：微调频率趋势扫描。
+   * 每个有微调记录的临时工具算一次 trend，"rising" ⇒ 落诊断事件
+   * （工具正在被越来越频繁地微调 ⇒ 可能已不再贴合环境，提示人工复核
+   * 是加大活缝、升级工具还是走降级通道）。观测失败不阻塞启动。
+   */
+  if (options.isDiagnosticCollectionEnabled === true) {
+    const tuningRecordStore = new TuningRecordStore({ stateDirectory });
+    for (const definition of temporaryToolExecutionSet.listExecutable()) {
+      try {
+        const trend = await tuningRecordStore.frequencyTrend(definition.identifier);
+        if (trend !== "rising") continue;
+        await new DiagnosticEventStore({ baseDirectory: options.stateDirectory }).append({
+          observeEventVersion: 1,
+          eventType: "diagnostic",
+          recordedAtIso: new Date().toISOString(),
+          sourceAgentInstanceId: "tool-lattice-probe",
+          missionIdentifier: null,
+          taskIdentifier: null,
+          requestIdentifier: `temp-tool-tuning-rising:${definition.identifier}`,
+          requestRevision: 1,
+          origin: { kind: "system" },
+          errorCode: "temp-tool-tuning-rising",
+          stage: "config",
+          severity: "warning",
+          component: "temporary-tools",
+          messageText:
+            `临时工具 ${definition.identifier} 的微调频率呈上升趋势：` +
+            "工具可能正与环境失配，建议复核活缝范围、升级工具或走降级通道",
+          recoveryState: "unknown",
+          classification: "deterministic-fact",
+          chain: { rootErrorCode: "temp-tool-tuning-rising", wrapperErrorCodes: [] },
+        });
+      } catch {
+        // 观测失败不得阻塞启动
+      }
+    }
+  }
   // AUTH-SCOPE-03：范围判定只使用显式登记的工程根，不再隐式读取 cwd。
   const registeredProjectRoots: RegisteredProjectRoot[] = [
     {

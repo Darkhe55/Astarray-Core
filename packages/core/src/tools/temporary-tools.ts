@@ -700,6 +700,26 @@ export type TemporaryToolDegradationQuery = (
   identifier: string,
 ) => { readonly reason: string; readonly replacementToolName: string } | null;
 
+/**
+ * 入参漂移观测（分期五期）：一次"实际入参偏离适用域声明"的记录。
+ * 只观测不拒绝 —— 漂移是信号不是错误；频率升高 ⇒ 工具可能失配，
+ * 是"该微调活缝还是该升级工具"的判据来源。
+ */
+export interface TemporaryToolDomainDeviation {
+  readonly toolIdentifier: string;
+  readonly parameter: string;
+  readonly violatedConstraint: "allowed-values" | "pattern" | "max-length";
+  /** 被违反约束的文本描述（如允许值列表/正则原文/长度上限）。 */
+  readonly constraintDescription: string;
+  /** 实际值预览（截断，避免把大对象写进诊断）。 */
+  readonly actualValuePreview: string;
+}
+
+/** 漂移观测上报口（可选；未注入 ⇒ 不观测，行为与分期四期一致）。 */
+export type TemporaryToolDomainDeviationSink = (
+  deviation: TemporaryToolDomainDeviation,
+) => void;
+
 export class TemporaryToolExecutionSet {
   private readonly definitionsByIdentifier = new Map<string, TemporaryToolDefinition>();
   /** targetToolName → 兜底顺序（fallback 定义登记处）。 */
@@ -709,7 +729,10 @@ export class TemporaryToolExecutionSet {
   /** 别名 → 所属代表元标识（别名归属唯一，与工具标识同一命名空间）。 */
   private readonly aliasOwnerByName = new Map<string, string>();
 
-  constructor(private readonly degradationQuery?: TemporaryToolDegradationQuery) {}
+  constructor(
+    private readonly degradationQuery?: TemporaryToolDegradationQuery,
+    private readonly domainDeviationSink?: TemporaryToolDomainDeviationSink,
+  ) {}
 
   register(definition: TemporaryToolDefinition): void {
     if (definition.kind === "fallback") {
@@ -839,6 +862,63 @@ export class TemporaryToolExecutionSet {
     return merged;
   }
 
+  /**
+   * 漂移探针（分期五期）：逐参数对照适用域声明，偏离即上报（不拒绝）。
+   * 缺失参数不算漂移（缺失由 require 类规则管）；上报口异常吞掉，
+   * 观测失败不得阻塞工具执行。
+   */
+  private reportDomainDeviations(
+    definition: TemporaryToolDefinition,
+    callerArguments: Record<string, unknown>,
+  ): void {
+    const domains = definition.applicableDomain?.parameterDomains;
+    if (domains === undefined || this.domainDeviationSink === undefined) return;
+    const sink = this.domainDeviationSink;
+    const report = (deviation: TemporaryToolDomainDeviation): void => {
+      try {
+        sink(deviation);
+      } catch {
+        // 观测失败不得阻塞业务
+      }
+    };
+    const previewOf = (value: unknown): string => {
+      const text = typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+      return text.length > 120 ? text.slice(0, 120) + "…" : text;
+    };
+    for (const domain of domains) {
+      const value = callerArguments[domain.parameter];
+      if (value === undefined || value === null) continue;
+      const text = typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+      if (domain.allowedValues !== undefined && !domain.allowedValues.includes(text)) {
+        report({
+          toolIdentifier: definition.identifier,
+          parameter: domain.parameter,
+          violatedConstraint: "allowed-values",
+          constraintDescription: domain.allowedValues.join(" | "),
+          actualValuePreview: previewOf(value),
+        });
+      }
+      if (domain.pattern !== undefined && !new RegExp(domain.pattern).test(text)) {
+        report({
+          toolIdentifier: definition.identifier,
+          parameter: domain.parameter,
+          violatedConstraint: "pattern",
+          constraintDescription: domain.pattern,
+          actualValuePreview: previewOf(value),
+        });
+      }
+      if (domain.maxLength !== undefined && text.length > domain.maxLength) {
+        report({
+          toolIdentifier: definition.identifier,
+          parameter: domain.parameter,
+          violatedConstraint: "max-length",
+          constraintDescription: `≤ ${domain.maxLength} 字符`,
+          actualValuePreview: `长度 ${text.length}`,
+        });
+      }
+    }
+  }
+
   private renderWorkflowTemplate(
     template: unknown,
     parameters: Record<string, unknown>,
@@ -901,6 +981,7 @@ export class TemporaryToolExecutionSet {
       );
     }
     const callerArguments = JSON.parse(argumentsJson) as Record<string, unknown>;
+    this.reportDomainDeviations(definition, callerArguments);
     if (definition.kind === "derived" || definition.kind === "extended") {
       let merged = this.applyArgumentRules(definition, callerArguments);
       if (definition.kind === "extended") {

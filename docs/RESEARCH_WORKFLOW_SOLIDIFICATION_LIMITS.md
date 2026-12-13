@@ -255,15 +255,15 @@ $d(t)\cdot E$ 追平处。由此直接读出三条判据：
 | 本文概念 | 现有对应 | 缺口 |
 |---|---|---|
 | 组合子六形态 | TEMP-TOOL-01 derived/extended/workflow/branch/fanin/fallback | 已齐（META-TOOL-01，2026-12-13） |
-| 格归约判等 | canonicalTemporaryToolFingerprint + 登记时等价类单例 | 已落地（META-TOOL-01）；别名机制未做 |
+| 格归约判等 | canonicalTemporaryToolFingerprint + 登记时等价类单例 | 已落地（META-TOOL-01 一/二期） |
 | 格结构 | ToolLattice（specializes/composes 双边、meet/join、边必要条件校验） | 格偏序目前纯声明，schema/权限子集仅作必要条件校验 |
-| 代表元抽取 | 登记时归约拒绝并指向代表元 | 别名不入面、代表元动态切换未做 |
+| 代表元抽取 | 登记时归约拒绝并指向代表元；registerAlias/resolveAlias 别名不入面、执行链最前解析回代表元（二期） | 代表元动态切换未做 |
 | 权限不放大 | inheritToolMapping（继承/并集） | workflow 取步骤并集是上限估计，未做格内精确化 |
-| 专家启动记录 | LESSON-01-03 经验记录、agent 记忆基底 | 缺"微调记录"一等公民（§2.1 的收敛信号无从计量） |
-| 微调活缝 | 参数授权规则（T06F 族） | 参数面未声明"冻结/开放"分区（§4.2） |
+| 专家启动记录 | LESSON-01-03 经验记录、agent 记忆基底；TuningRecordStore 微调记录一等公民（三期，追加语义 + 频率趋势） | 微调记录写入入口尚待 GUI/API 面接入 |
+| 微调活缝 | 参数授权规则（T06F 族）；tunableParameters/frozenRationale/applicableDomain 声明（三期） | 活缝的强制执行（非活缝参数禁止改）未做 |
 | 直达传递 | 工具产物回执、artifact 登记 | 下游直连的类型检查缺格位置支撑（§2.3.2） |
-| 漂移探针 | 装配扰动跟踪、性能样本 | 无适用域声明与分布探针（§3.2） |
-| 降级显式化 | ADR-0212 §1.5 | 固化物尚无"可逆降级"统一接口（§4.1） |
+| 漂移探针 | 装配扰动跟踪、性能样本；入参适用域偏差探针 + 微调频率 rising 探针（五期，落 DiagnosticEventStore，同 DIAG-01 开关缺省关） | 结果分布探针（需 GUI 埋点）未做 |
+| 降级显式化 | ADR-0212 §1.5；TemporaryToolDegradationStore + temp-tool-degraded 执行拒绝 + 描述面隐藏（四期） | 自动触发判据未接（机制已备，由探针/人工操作调用） |
 
 ## 6. 开放问题
 

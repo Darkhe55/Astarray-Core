@@ -14,7 +14,9 @@
  * ⑧ 持久化存储：listAll 读取、损坏文件 fail-closed；
  * ⑨ branch/fanin 组合子与归约判等；
  * ⑩ 代表元别名：parse 校验、不进归约指纹、登记命名空间双向碰撞；
- * ⑪ 微调活缝/适用域声明/微调记录存储（TuningRecordStore 追加语义与频率趋势）。
+ * ⑪ 微调活缝/适用域声明/微调记录存储（TuningRecordStore 追加语义与频率趋势）；
+ * ⑫ 可逆降级通道（DegradationStore 集合语义 + temp-tool-degraded 执行拒绝）；
+ * ⑬ 漂移探针（入参适用域偏差上报，只观测不拒绝）。
  */
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -45,6 +47,7 @@ import {
   loadSkillConfiguration,
   parseTemporaryToolDefinition,
   type TemporaryToolDefinition,
+  type TemporaryToolDomainDeviation,
   type TemporaryToolInnerResult,
 } from "../../packages/core/src/tools/temporary-tools.js";
 import { WorkspaceBoundary } from "../../packages/core/src/tools/workspace-boundary.js";
@@ -1048,5 +1051,71 @@ describe("TEMP-TOOL-01 ⑫ META-TOOL-01（分期四期）：可逆降级通道",
     const result = await set.execute("read_txt", JSON.stringify({ filePath: "a" }), dispatch);
     expect(result.ok).toBe(true);
     expect(calls[0]?.arguments["filePath"]).toBe("a.txt");
+  });
+});
+
+
+describe("TEMP-TOOL-01 ⑬ META-TOOL-01（分期五期）：漂移探针（入参分布）", () => {
+  const DOMAIN_DEFINITION = {
+    ...READ_TXT_DEFINITION,
+    applicableDomain: {
+      notes: "项目内短文本笔记",
+      parameterDomains: [
+        { parameter: "filePath", pattern: "^notes/", maxLength: 64 },
+        { parameter: "mode", allowedValues: ["head", "full"] },
+      ],
+    },
+  } as const;
+
+  it("偏离适用域的入参逐条上报（pattern/allowed-values/max-length），合法与缺失不报", async () => {
+    const deviations: TemporaryToolDomainDeviation[] = [];
+    const set = new TemporaryToolExecutionSet(undefined, (deviation) =>
+      deviations.push(deviation),
+    );
+    set.register(parseTemporaryToolDefinition(DOMAIN_DEFINITION));
+    const { dispatch } = makeDispatchRecorder();
+    // filePath 不以 notes/ 开头（pattern 违反）+ mode 非法（allowed-values 违反）
+    await set.execute(
+      "read_txt",
+      JSON.stringify({ filePath: "src/a.txt", mode: "tail" }),
+      dispatch,
+    );
+    expect(
+      deviations.map((entry) => `${entry.parameter}:${entry.violatedConstraint}`).sort(),
+    ).toEqual(["filePath:pattern", "mode:allowed-values"]);
+    deviations.length = 0;
+    // 超长（max-length 违反）
+    await set.execute(
+      "read_txt",
+      JSON.stringify({ filePath: `notes/${"x".repeat(100)}.txt` }),
+      dispatch,
+    );
+    expect(deviations.map((entry) => entry.violatedConstraint)).toEqual(["max-length"]);
+    deviations.length = 0;
+    // 合法入参 + mode 缺失（缺失不算漂移）⇒ 无上报
+    await set.execute("read_txt", JSON.stringify({ filePath: "notes/a.txt" }), dispatch);
+    expect(deviations).toEqual([]);
+  });
+
+  it("上报口异常不阻塞执行；未注入上报口则不观测", async () => {
+    const throwingSet = new TemporaryToolExecutionSet(undefined, () => {
+      throw new Error("sink broken");
+    });
+    throwingSet.register(parseTemporaryToolDefinition(DOMAIN_DEFINITION));
+    const { dispatch } = makeDispatchRecorder();
+    const result = await throwingSet.execute(
+      "read_txt",
+      JSON.stringify({ filePath: "src/a.txt" }),
+      dispatch,
+    );
+    expect(result.ok).toBe(true);
+    const silentSet = new TemporaryToolExecutionSet();
+    silentSet.register(parseTemporaryToolDefinition(DOMAIN_DEFINITION));
+    const silentResult = await silentSet.execute(
+      "read_txt",
+      JSON.stringify({ filePath: "src/a.txt" }),
+      dispatch,
+    );
+    expect(silentResult.ok).toBe(true);
   });
 });
