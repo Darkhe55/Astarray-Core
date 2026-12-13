@@ -320,6 +320,7 @@ $d(t)\cdot E$ 追平处。由此直接读出三条判据：
 | 等价元素分析（§2.4.2） | 临时工具指纹归约 + 等价类代表元单例（一/二期） | 跨来源（内置↔临时、skill 间）等价分析未做；workflow 步骤标识参与指纹，纯重命名会误判不等价 |
 | 轻量工具索引（§2.4.3） | getPreviewDescriptors（全量名称+摘要）；ToolIndex + searchTools/describeTools 两级加载（六期，TOOL-INDEX-01：轻量条目+格坐标检索、命中后按需加载 schema、专用低险能力 tool.index.read） | 上下文面接线未做（预览面仍全量入上下文，索引式改造是后续决策项） |
 | 元工具部件化（§2.4.4） | 六形态覆盖时序/分支/合流/输入/参数处理/堆叠；画笔部件入格示范"小单元组合" | 输出变换、稳态存储、验证单元、触发器、隔离单元缺位 |
+| 工具分组与暴露面（TOOL-GROUP-01，2026-12-13） | toolGroup 分类入描述符/索引；isHiddenFromModel 从预览/完整/任务子集全模型面剔除（注册仍在案）；skill supersededToolNames 声明替代 + assertSkillSetCompatible 多 skill 复合 fail-closed 校验；SkillActivationStore 按 agent 启用（持久快照）+ computeEffectiveVisibleToolNames 提示词/执行面共用过滤；facade 三方法（目录/读启用/写启用）+ GUI 输入框任务类型二级菜单技能开关（作用于之后发送的消息，关闭即回退默认） | 主 agent 全局投影（getMainAgentToolProjection、planTaskDecomposition 的 availableToolNames）未按 agent 过滤；默认隐藏名单未启用（机制备而未用） |
 
 ## 6. 开放问题
 
