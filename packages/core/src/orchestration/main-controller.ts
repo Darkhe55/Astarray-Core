@@ -2797,6 +2797,41 @@ export class MainController {
     );
   }
 
+  // ─── TOOL-GROUP-01：skill 目录与按 agent 启用控制面（GUI 技能菜单） ───
+
+  /** TOOL-GROUP-01：登记在案的 skill 目录（只读快照；未装配时为空数组）。 */
+  listSkillCatalog(): ReadonlyArray<{
+    readonly skillIdentifier: string;
+    readonly temporaryToolCount: number;
+    readonly hasPromptTrack: boolean;
+  }> {
+    return this.options.skillCatalog ?? [];
+  }
+
+  /** TOOL-GROUP-01：某 agent 当前启用的 skill 标识（未装配存储 ⇒ 空数组）。 */
+  async listAgentEnabledSkills(agentInstanceIdentifier: string): Promise<string[]> {
+    const store = this.options.skillActivationStore;
+    if (!store) {
+      return [];
+    }
+    return await store.listEnabled(agentInstanceIdentifier);
+  }
+
+  /**
+   * TOOL-GROUP-01：设置某 agent 启用的 skill 集合（影响之后构造的执行面/提示词面）。
+   * 装配层负责未知 skill 拒绝与多 skill 复合兼容校验；未装配控制面 ⇒ 立即拒绝。
+   */
+  async setAgentEnabledSkills(
+    agentInstanceIdentifier: string,
+    enabledSkillIdentifiers: readonly string[],
+  ): Promise<void> {
+    const setter = this.options.setAgentEnabledSkills;
+    if (!setter) {
+      throw new Error("skill-activation-unavailable");
+    }
+    await setter(agentInstanceIdentifier, enabledSkillIdentifiers);
+  }
+
   /**
    * ALIGN-01-03：**主 Agent 提交任务提案的本地入口**（不是模型可调用的工具）。
    *

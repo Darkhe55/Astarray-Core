@@ -3042,6 +3042,43 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     };
   }
 
+  // ─── TOOL-GROUP-01：skill 目录与按 agent 启用（GUI 技能菜单只走这里） ───
+
+  /** TOOL-GROUP-01：登记在案的 skill 目录（未装配 ⇒ 空数组）。 */
+  async listSkillCatalog(): Promise<
+    ReadonlyArray<{
+      readonly skillIdentifier: string;
+      readonly temporaryToolCount: number;
+      readonly hasPromptTrack: boolean;
+    }>
+  > {
+    this.assertOpen();
+    return this.runtime.controller.listSkillCatalog();
+  }
+
+  /** TOOL-GROUP-01：某 agent 当前启用的 skill 标识集合。 */
+  async listAgentEnabledSkills(input: {
+    agentInstanceIdentifier: string;
+  }): Promise<ReadonlyArray<string>> {
+    this.assertOpen();
+    return await this.runtime.controller.listAgentEnabledSkills(input.agentInstanceIdentifier);
+  }
+
+  /**
+   * TOOL-GROUP-01：设置某 agent 启用的 skill 集合。
+   * 影响**之后**构造的执行面/提示词面；未知 skill 或多 skill 复合冲突立即拒绝（fail-closed）。
+   */
+  async setAgentEnabledSkills(input: {
+    agentInstanceIdentifier: string;
+    enabledSkillIdentifiers: readonly string[];
+  }): Promise<void> {
+    this.assertOpen();
+    await this.runtime.controller.setAgentEnabledSkills(
+      input.agentInstanceIdentifier,
+      input.enabledSkillIdentifiers,
+    );
+  }
+
   /** 检查点 B：需要人工授权/归属的公共操作必须先取得可信身份，否则立即拒绝（不等待）。 */
   private requireAuthenticatedUserId(): string {
     const identifier = this.runtime.authenticatedUserId;

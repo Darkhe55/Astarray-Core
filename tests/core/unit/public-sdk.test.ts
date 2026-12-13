@@ -194,6 +194,52 @@ describe("AstarrayApplicationFacade（Public SDK）", () => {
     expect(serialized).not.toContain("credential");
     await facade.shutdown();
   });
+  it("TOOL-GROUP-01：skill 目录/启用状态往返；未知 skill ⇒ 拒绝；关闭后拒绝", async () => {
+    const facade = await AstarrayApplicationFacade.create({
+      stateDirectory,
+      mode: "assist",
+    });
+    const diagnostics = facade.getRuntimeDiagnostics();
+    const catalog = await facade.listSkillCatalog();
+    expect(Array.isArray(catalog)).toBe(true);
+    for (const entry of catalog) {
+      expect(typeof entry.skillIdentifier).toBe("string");
+      expect(typeof entry.temporaryToolCount).toBe("number");
+      expect(typeof entry.hasPromptTrack).toBe("boolean");
+    }
+    // 默认全部关闭（空集合），与"未启用 skill 的工具不暴露"一致。
+    const initial = await facade.listAgentEnabledSkills({
+      agentInstanceIdentifier: diagnostics.mainAgentInstanceId,
+    });
+    expect(initial).toEqual([]);
+    const enabledIdentifiers = catalog.map((entry) => entry.skillIdentifier);
+    await facade.setAgentEnabledSkills({
+      agentInstanceIdentifier: diagnostics.mainAgentInstanceId,
+      enabledSkillIdentifiers: enabledIdentifiers,
+    });
+    const after = await facade.listAgentEnabledSkills({
+      agentInstanceIdentifier: diagnostics.mainAgentInstanceId,
+    });
+    expect([...after].sort()).toEqual([...enabledIdentifiers].sort());
+    // 关闭全部 ⇒ 回退默认（后续消息不受 skill 影响）。
+    await facade.setAgentEnabledSkills({
+      agentInstanceIdentifier: diagnostics.mainAgentInstanceId,
+      enabledSkillIdentifiers: [],
+    });
+    expect(
+      await facade.listAgentEnabledSkills({
+        agentInstanceIdentifier: diagnostics.mainAgentInstanceId,
+      }),
+    ).toEqual([]);
+    await expect(
+      facade.setAgentEnabledSkills({
+        agentInstanceIdentifier: diagnostics.mainAgentInstanceId,
+        enabledSkillIdentifiers: ["skill-not-registered"],
+      }),
+    ).rejects.toThrow(/未登记的 skill/);
+    await facade.shutdown();
+    await expect(facade.listSkillCatalog()).rejects.toThrow();
+  });
 });
 
 describe("ExternalHarnessBridgePort 契约", () => {
