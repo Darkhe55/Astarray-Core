@@ -405,10 +405,19 @@ export const PAINT_STROKE_PARTS: ReadonlyArray<PaintStrokePart> = [
   { partIdentifier: "kernel-square", kind: "kernel", displayName: "方核", description: "方形压痕，碑刻方笔的底" },
   { partIdentifier: "kernel-slash", kind: "kernel", displayName: "侧锋椭圆核", description: "横向压扁椭圆，侧锋扫笔的底" },
   { partIdentifier: "kernel-vertical", kind: "kernel", displayName: "竖点核", description: "纵向椭圆，垂露竖点的底" },
+  { partIdentifier: "kernel-dot-hard", kind: "kernel", displayName: "硬边圆点核", description: "边缘锐利的实心圆点，点彩/印刷网点的底" },
+  { partIdentifier: "kernel-flat", kind: "kernel", displayName: "扁刷核", description: "宽扁椭圆，排刷平涂/没骨铺色的底" },
+  { partIdentifier: "kernel-drop", kind: "kernel", displayName: "滴溅核", description: "边缘不规则的液滴团，泼墨/滴洒的底" },
+  { partIdentifier: "kernel-chisel", kind: "kernel", displayName: "凿刻核", description: "斜口平行四边形，木刻刀/斧劈皴的底" },
   { partIdentifier: "body-uniform", kind: "body", displayName: "匀行", description: "全程等粗，中锋行笔" },
   { partIdentifier: "body-taper", kind: "body", displayName: "提按渐变", description: "由粗到细，悬针/撇捺的收束" },
   { partIdentifier: "body-dry", kind: "body", displayName: "枯笔", description: "墨量沿程衰减并带断续，飞白底" },
   { partIdentifier: "body-wash", kind: "body", displayName: "晕染", description: "边缘外扩的低浓度晕化" },
+  { partIdentifier: "body-bristle", kind: "body", displayName: "散锋分叉", description: "笔锋岔成多丝并行，破笔/鬃刷的底" },
+  { partIdentifier: "body-pressure-wave", kind: "body", displayName: "顿挫颤笔", description: "粗细沿程起伏，一波三折/颤笔" },
+  { partIdentifier: "body-dab", kind: "body", displayName: "断续点染", description: "行程切成离散笔触单元，点彩/碎笔/短排的底" },
+  { partIdentifier: "body-splash", kind: "body", displayName: "泼墨行笔", description: "粗细浓淡随机起伏，泼墨/泼彩的底" },
+  { partIdentifier: "body-gradient", kind: "body", displayName: "渲染渐变", description: "横向由浓到淡，没骨渲染/水彩渐变的底" },
   { partIdentifier: "cap-round", kind: "cap", displayName: "圆起收", description: "端点圆头" },
   { partIdentifier: "cap-taper", kind: "cap", displayName: "尖起收", description: "端点尖锋（起笔露锋/收笔出锋）" },
   { partIdentifier: "tex-flywhite", kind: "texture", displayName: "飞白细纹", description: "沿行进方向的干擦丝纹" },
@@ -417,6 +426,17 @@ export const PAINT_STROKE_PARTS: ReadonlyArray<PaintStrokePart> = [
   { partIdentifier: "tex-edge", kind: "texture", displayName: "双钩边缘", description: "只留轮廓边线，中空" },
   { partIdentifier: "tex-impasto", kind: "texture", displayName: "厚涂脊线", description: "油画厚涂：颜料沿笔触堆出脊线，迎光面提亮、背光面压暗" },
   { partIdentifier: "tex-emboss", kind: "texture", displayName: "浮雕光照", description: "左上定向光：按笔触 alpha 的方向导数制造凹凸起伏" },
+  { partIdentifier: "tex-hatch", kind: "texture", displayName: "排线", description: "把一笔拆成细密平行线，素描/铜版/蛋彩的排线底" },
+  { partIdentifier: "tex-stipple", kind: "texture", displayName: "点刻颗粒", description: "覆盖转为均匀点阵，点彩派/铜版点刻的底" },
+  { partIdentifier: "tex-canvas", kind: "texture", displayName: "画布织纹", description: "经纬交织的画布颗粒，油画/丙烯底" },
+  { partIdentifier: "tex-gold-leaf", kind: "texture", displayName: "金箔罩色", description: "暖金偏色并带斑驳，拜占庭金底/描金/金碧山水" },
+  { partIdentifier: "tex-woodgrain", kind: "texture", displayName: "木纹版痕", description: "波状平行纹理，木刻版画/木版的底" },
+  { partIdentifier: "tex-craquelure", kind: "texture", displayName: "开裂纹", description: "网状细裂纹，古油画/蛋彩/壁画的岁月肌理" },
+  { partIdentifier: "tex-hard-edge", kind: "texture", displayName: "硬边齐色", description: "alpha 二值化，硬边绘画/平涂/风格派的锐利边界" },
+  { partIdentifier: "tex-soft-edge", kind: "texture", displayName: "柔边晕影", description: "边缘平方衰减，sfumato 式柔化过渡" },
+  { partIdentifier: "tex-fresco", kind: "texture", displayName: "湿壁画矿物颗粒", description: "哑光矿物沉淀颗粒，湿壁画/岩彩的底" },
+  { partIdentifier: "tex-spray", kind: "texture", displayName: "喷溅", description: "笔迹外圈散布飞沫点，喷涂/涂鸦/泼洒" },
+  { partIdentifier: "tex-scumble", kind: "texture", displayName: "干擦罩染", description: "破碎低覆盖，干笔扫过底层露底" },
 ];
 
 export interface PaintStrokeComposition {
@@ -441,6 +461,34 @@ export const PAINT_PRESET_STROKES: ReadonlyArray<{ styleIdentifier: string; disp
   { styleIdentifier: "grain-skip", displayName: "跳笔", composition: { kernel: "kernel-round", body: "body-uniform", textures: ["tex-grain"] } },
   { styleIdentifier: "impasto-oil", displayName: "油画厚涂", composition: { kernel: "kernel-slash", body: "body-uniform", textures: ["tex-impasto", "tex-grain"] } },
   { styleIdentifier: "emboss-relief", displayName: "浮雕", composition: { kernel: "kernel-round", body: "body-uniform", textures: ["tex-emboss"] } },
+  /* ── 中国画体系 ── */
+  { styleIdentifier: "yousi-line", displayName: "高古游丝描", composition: { kernel: "kernel-round", body: "body-uniform", capIn: "cap-taper", capOut: "cap-taper" } },
+  { styleIdentifier: "axe-cut-cun", displayName: "斧劈皴", composition: { kernel: "kernel-chisel", body: "body-dry", textures: ["tex-flywhite"] } },
+  { styleIdentifier: "hemp-fiber-cun", displayName: "披麻皴", composition: { kernel: "kernel-round", body: "body-taper", capIn: "cap-round", capOut: "cap-taper", textures: ["tex-flywhite"] } },
+  { styleIdentifier: "boneless-wash", displayName: "没骨", composition: { kernel: "kernel-flat", body: "body-wash", textures: ["tex-bleed", "tex-soft-edge"] } },
+  { styleIdentifier: "splash-ink", displayName: "泼墨", composition: { kernel: "kernel-drop", body: "body-dab", textures: ["tex-bleed"] } },
+  { styleIdentifier: "splash-color", displayName: "泼彩", composition: { kernel: "kernel-drop", body: "body-dab", textures: ["tex-bleed", "tex-soft-edge"] } },
+  { styleIdentifier: "flat-mineral", displayName: "青绿重彩平涂", composition: { kernel: "kernel-flat", body: "body-uniform", textures: ["tex-hard-edge", "tex-fresco"] } },
+  { styleIdentifier: "outline-fill", displayName: "双钩填彩", composition: { kernel: "kernel-round", body: "body-uniform", textures: ["tex-edge", "tex-hard-edge"] } },
+  { styleIdentifier: "gold-mineral", displayName: "金碧描金", composition: { kernel: "kernel-round", body: "body-uniform", textures: ["tex-gold-leaf"] } },
+  { styleIdentifier: "tremble-wave", displayName: "颤笔", composition: { kernel: "kernel-round", body: "body-pressure-wave", capIn: "cap-taper", capOut: "cap-taper" } },
+  { styleIdentifier: "bristle-fan", displayName: "散锋破笔", composition: { kernel: "kernel-round", body: "body-bristle", textures: ["tex-flywhite"] } },
+  /* ── 素描 / 版画 / 古典西画 ── */
+  { styleIdentifier: "sketch-hatch", displayName: "素描排线", composition: { kernel: "kernel-round", body: "body-taper", textures: ["tex-hatch"] } },
+  { styleIdentifier: "engrave-line", displayName: "铜版刻线", composition: { kernel: "kernel-round", body: "body-uniform", capIn: "cap-taper", capOut: "cap-taper", textures: ["tex-hatch", "tex-hard-edge"] } },
+  { styleIdentifier: "woodcut", displayName: "木刻", composition: { kernel: "kernel-chisel", body: "body-uniform", textures: ["tex-woodgrain", "tex-hard-edge"] } },
+  { styleIdentifier: "tempera-hatch", displayName: "蛋彩排线", composition: { kernel: "kernel-round", body: "body-taper", capIn: "cap-taper", textures: ["tex-hatch", "tex-craquelure"] } },
+  { styleIdentifier: "fresco-mineral", displayName: "湿壁画/岩彩", composition: { kernel: "kernel-flat", body: "body-wash", textures: ["tex-fresco", "tex-craquelure"] } },
+  { styleIdentifier: "byzantine-gold", displayName: "金底圣像", composition: { kernel: "kernel-flat", body: "body-uniform", textures: ["tex-gold-leaf", "tex-hard-edge"] } },
+  /* ── 印象派及以后 ── */
+  { styleIdentifier: "pointillism", displayName: "点彩", composition: { kernel: "kernel-dot-hard", body: "body-dab", textures: ["tex-stipple"] } },
+  { styleIdentifier: "broken-color", displayName: "印象派碎笔", composition: { kernel: "kernel-slash", body: "body-dab", textures: ["tex-canvas"] } },
+  { styleIdentifier: "pastel-soft", displayName: "粉彩柔化", composition: { kernel: "kernel-round", body: "body-uniform", textures: ["tex-soft-edge", "tex-canvas"] } },
+  { styleIdentifier: "scumble-drybrush", displayName: "干擦罩染", composition: { kernel: "kernel-slash", body: "body-dry", textures: ["tex-scumble", "tex-canvas"] } },
+  { styleIdentifier: "hard-edge-flat", displayName: "硬边平涂", composition: { kernel: "kernel-flat", body: "body-uniform", textures: ["tex-hard-edge"] } },
+  { styleIdentifier: "spray-graffiti", displayName: "喷涂", composition: { kernel: "kernel-round", body: "body-uniform", textures: ["tex-spray"] } },
+  { styleIdentifier: "drip-pour", displayName: "滴洒", composition: { kernel: "kernel-drop", body: "body-dab", textures: ["tex-spray"] } },
+  { styleIdentifier: "gradient-wash", displayName: "水彩渲染渐变", composition: { kernel: "kernel-flat", body: "body-gradient", textures: ["tex-soft-edge", "tex-bleed"] } },
 ];
 
 /** 外部完全定义笔触（兜底）：自带 alpha 矩阵核，不依赖部件组合。 */
@@ -532,6 +580,29 @@ function kernelAlphaAt(
       const d = (normalizedX / 0.45) ** 2 + (normalizedY / 1) ** 2;
       return d <= 1 ? Math.sqrt(Math.max(0, 1 - d)) : 0;
     }
+    case "kernel-dot-hard": {
+      // 硬边圆点：内部满覆盖、边缘陡落（点彩/印刷网点）
+      const d = Math.sqrt(distanceSquared);
+      return d <= 0.82 ? 1 : d <= 1 ? (1 - d) / 0.18 : 0;
+    }
+    case "kernel-flat": {
+      // 扁刷：宽扁椭圆（排刷平涂/没骨铺色）
+      const d = (normalizedX / 1.55) ** 2 + (normalizedY / 0.34) ** 2;
+      return d <= 1 ? Math.sqrt(Math.max(0, 1 - d)) : 0;
+    }
+    case "kernel-drop": {
+      // 滴溅：半径随角度起伏的不规则液滴团（确定性正弦扰动，同参可复现）
+      const angle = Math.atan2(normalizedY, normalizedX);
+      const wobble = 0.78 + 0.22 * Math.sin(angle * 5 + 1.3) + 0.12 * Math.sin(angle * 11 + 0.5);
+      const d = Math.sqrt(distanceSquared);
+      if (d > wobble) return 0;
+      return Math.pow(Math.max(0, 1 - (d / wobble) ** 2), 0.8);
+    }
+    case "kernel-chisel": {
+      // 凿刻：斜口平行四边形（木刻刀/斧劈皴）
+      const u = normalizedX + 0.35 * normalizedY;
+      return Math.abs(u) <= 1 && Math.abs(normalizedY) <= 0.55 ? 1 : 0;
+    }
     default:
       throw new DomainError("paint-invalid-stroke", `未实现的笔核: ${kernel}`);
   }
@@ -563,7 +634,7 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
   const seed = input.seed ?? 7;
   const [red, green, blue, colorAlpha] = parseHexColor(input.color);
   // 沿折线按 ~size/3 间距重采样，压力线性插值；dx/dy 为采样点的行进方向（厚涂脊线/浮雕光照用）
-  const samples: { x: number; y: number; pressure: number; t: number; dx: number; dy: number }[] = [];
+  const samples: { x: number; y: number; pressure: number; t: number; dx: number; dy: number; distanceAlong: number }[] = [];
   const spacing = Math.max(1, size / 3);
   let accumulated = 0;
   let totalLength = 0;
@@ -578,7 +649,7 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
     const dx = directionLength === 0 ? 1 : (next.x - previousForDirection.x) / directionLength;
     const dy = directionLength === 0 ? 0 : (next.y - previousForDirection.y) / directionLength;
     if (index === 0) {
-      samples.push({ x: point.x, y: point.y, pressure: point.pressure ?? 1, t: 0, dx, dy });
+      samples.push({ x: point.x, y: point.y, pressure: point.pressure ?? 1, t: 0, dx, dy, distanceAlong: 0 });
       continue;
     }
     const previous = points[index - 1]!;
@@ -593,6 +664,7 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
         pressure: (previous.pressure ?? 1) + ((point.pressure ?? 1) - (previous.pressure ?? 1)) * ratio,
         t: totalLength === 0 ? 0 : accumulated / totalLength,
         dx, dy,
+        distanceAlong: accumulated,
       });
     }
   }
@@ -601,6 +673,11 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
   const hasEdgeTexture = textures.includes("tex-edge");
   const hasImpasto = textures.includes("tex-impasto");
   const hasEmboss = textures.includes("tex-emboss");
+  const hasSpray = textures.includes("tex-spray");
+  const hasGoldLeaf = textures.includes("tex-gold-leaf");
+  const hasHardEdge = textures.includes("tex-hard-edge");
+  /** 喷溅需要把采样半径外扩（飞沫落在笔核之外）。 */
+  const radiusBoost = hasSpray ? 1.9 : 1;
   /** 定向光（左上）：厚涂脊线与浮雕共用同一光源，保证质感之间不打架。 */
   const LIGHT_X = -0.7071;
   const LIGHT_Y = -0.7071;
@@ -623,29 +700,68 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
       opacity *= 1 - 0.6 * sample.t;
       radiusScale *= 1 - 0.3 * sample.t;
     }
+    if (composition.body === "body-pressure-wave") {
+      // 顿挫颤笔：粗细沿程三次起伏
+      radiusScale *= 0.72 + 0.28 * Math.sin(sample.t * Math.PI * 6);
+    }
+    if (composition.body === "body-splash") {
+      // 泼墨：浓淡粗细随机起伏（确定性噪声，同参可复现）
+      const distanceKey = Math.round(sample.distanceAlong * 4);
+      radiusScale *= 0.75 + 0.55 * deterministicNoise(distanceKey, 0, seed + 3);
+      opacity *= 0.5 + 0.5 * deterministicNoise(0, distanceKey, seed + 7);
+    }
+    if (composition.body === "body-dab") {
+      // 断续点染：行程切成离散单元，单元间隔处不出墨
+      const period = Math.max(size * 0.9, 2);
+      const phase = (sample.distanceAlong % period) / period;
+      if (phase >= 0.62) continue;
+      radiusScale *= 1 - 0.2 * phase;
+    }
     // 起收笔
     if (composition.capIn === "cap-taper") radiusScale *= Math.min(1, 0.2 + sample.t * 8);
     if (composition.capOut === "cap-taper") radiusScale *= Math.min(1, 0.2 + (1 - sample.t) * 8);
     if (radiusScale <= 0.02) continue;
     const sampleRadius = Math.max(0.5, radius * radiusScale);
-    const minX = Math.max(0, Math.floor(sample.x - sampleRadius - 1));
-    const maxX = Math.min(width - 1, Math.ceil(sample.x + sampleRadius + 1));
-    const minY = Math.max(0, Math.floor(sample.y - sampleRadius - 1));
-    const maxY = Math.min(height - 1, Math.ceil(sample.y + sampleRadius + 1));
+    const boundingRadius = sampleRadius * radiusBoost;
+    const minX = Math.max(0, Math.floor(sample.x - boundingRadius - 1));
+    const maxX = Math.min(width - 1, Math.ceil(sample.x + boundingRadius + 1));
+    const minY = Math.max(0, Math.floor(sample.y - boundingRadius - 1));
+    const maxY = Math.min(height - 1, Math.ceil(sample.y + boundingRadius + 1));
     for (let pixelY = minY; pixelY <= maxY; pixelY += 1) {
       for (let pixelX = minX; pixelX <= maxX; pixelX += 1) {
         const normalizedX = (pixelX + 0.5 - sample.x) / sampleRadius;
         const normalizedY = (pixelY + 0.5 - sample.y) / sampleRadius;
         let alpha = alphaAt(normalizedX, normalizedY);
+        if (alpha <= 0 && hasSpray) {
+          // 喷溅：笔核之外（半径 boost 范围内）散布稀疏飞沫点
+          const sprayDistance = Math.sqrt(normalizedX * normalizedX + normalizedY * normalizedY);
+          if (sprayDistance <= radiusBoost) {
+            const droplet = deterministicNoise(pixelX * 7 + 13, pixelY * 7 + 5, seed + 31);
+            alpha = droplet < 0.05 ? 0.55 : 0;
+          }
+        }
         if (alpha <= 0) continue;
         if (composition.body === "body-wash") {
           // 晕染：边缘软衰减
           alpha *= Math.max(0, 1 - (normalizedX * normalizedX + normalizedY * normalizedY)) * 0.7;
         }
+        // 横向局部坐标（相对行进方向）：排线/散锋/渲染渐变/厚涂脊线用
+        const across = normalizedX * -sample.dy + normalizedY * sample.dx;
+        if (composition.body === "body-bristle") {
+          // 散锋：沿横向切成多丝，丝间漏底
+          const bristleCount = Math.max(2, Math.round(size / 2.5));
+          const stripe = across * bristleCount;
+          const fraction = stripe - Math.floor(stripe);
+          alpha *= fraction < 0.62 ? 1 : 0.12;
+        }
+        if (composition.body === "body-gradient") {
+          // 渲染渐变：横向由浓到淡
+          alpha *= Math.max(0, Math.min(1, 0.55 + across * 0.85));
+        }
         if (hasEdgeTexture) {
-          // 双钩：只留轮廓环带
+          // 双钩：只留轮廓环带（窄环带让相邻戳记的环并入连续轮廓，不成串珠）
           const distance = Math.sqrt(normalizedX * normalizedX + normalizedY * normalizedY);
-          alpha = distance > 0.62 && distance <= 1 ? alpha : 0;
+          alpha = distance > 0.72 && distance <= 1 ? alpha : 0;
         }
         for (const texture of textures) {
           if (texture === "tex-flywhite") {
@@ -655,7 +771,45 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
             alpha *= 0.55 + 0.45 * deterministicNoise(pixelX, pixelY, seed + 11);
           } else if (texture === "tex-grain") {
             alpha *= deterministicNoise(pixelX, pixelY, seed + 23) < 0.18 ? 0 : 1;
+          } else if (texture === "tex-hatch") {
+            // 排线：沿横向切成细密平行线（一笔变一排线）
+            const bandCount = Math.max(3, Math.round(size / 2));
+            alpha *= Math.sin(across * Math.PI * bandCount) > -0.2 ? 1 : 0.25;
+          } else if (texture === "tex-stipple") {
+            // 点刻颗粒：覆盖转为均匀点阵（点彩派）
+            const grid = Math.max(2, Math.round(size / 4));
+            const cellX = (((pixelX % grid) + grid) % grid) / grid - 0.5;
+            const cellY = (((pixelY % grid) + grid) % grid) / grid - 0.5;
+            alpha *= cellX * cellX + cellY * cellY <= 0.1 ? 1 : 0;
+          } else if (texture === "tex-canvas") {
+            // 画布织纹：经纬交织的哑光起伏
+            alpha *= 0.8 + 0.2 *
+              Math.abs(Math.sin((pixelX * Math.PI) / 2.5)) * Math.abs(Math.sin((pixelY * Math.PI) / 2.5));
+          } else if (texture === "tex-woodgrain") {
+            // 木纹版痕：波状平行纹理
+            alpha *= Math.sin(pixelY * 0.9 + Math.sin(pixelX * 0.12) * 2.5) > 0.2 ? 1 : 0.55;
+          } else if (texture === "tex-craquelure") {
+            // 开裂纹：两组近阈噪声带叠成网状细裂
+            const crackA = deterministicNoise(pixelX * 3, pixelY * 3, seed + 41);
+            const crackB = deterministicNoise(pixelX * 5 + 17, pixelY * 5 + 3, seed + 43);
+            alpha *= (crackA > 0.47 && crackA < 0.53) || (crackB > 0.485 && crackB < 0.515) ? 0.3 : 1;
+          } else if (texture === "tex-soft-edge") {
+            // 柔边晕影：平方衰减软化边缘（sfumato）
+            alpha *= alpha;
+          } else if (texture === "tex-fresco") {
+            // 湿壁画：哑光矿物沉淀颗粒
+            alpha *= 0.72 + 0.28 * deterministicNoise(pixelX, pixelY, seed + 53);
+          } else if (texture === "tex-scumble") {
+            // 干擦罩染：破碎低覆盖
+            alpha *= 0.4 + 0.5 * deterministicNoise(pixelX * 2, pixelY * 2, seed + 61);
+          } else if (texture === "tex-spray") {
+            // 笔核内的喷涂：细颗粒雾化
+            alpha *= 0.6 + 0.4 * deterministicNoise(pixelX * 3 + 1, pixelY * 3 + 9, seed + 31);
           }
+        }
+        if (hasHardEdge) {
+          // 硬边：最后统一二值化（硬边绘画/平涂的锐利边界）
+          alpha = alpha >= 0.35 ? 1 : 0;
         }
         alpha *= opacity;
         if (composition.body === "body-dry") {
@@ -663,16 +817,30 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
         }
         if (alpha <= 0) continue;
         // 光照类肌理只调明暗不动 alpha：厚涂沿脊线堆料，浮雕按方向导数起伏
-        let rgbScale = 1;
+        let rgbScaleRed = 1;
+        let rgbScaleGreen = 1;
+        let rgbScaleBlue = 1;
         if (hasImpasto) {
           // 脊线在笔触中脊：沿法向偏离中脊越远越暗，迎光（左上）一侧提亮
-          const across = normalizedX * -sample.dy + normalizedY * sample.dx;
           const facingLight = normalizedX * LIGHT_X + normalizedY * LIGHT_Y;
-          rgbScale *= 1 + 0.45 * alpha * (facingLight - 0.3 * Math.abs(across));
+          const impastoScale = 1 + 0.45 * alpha * (facingLight - 0.3 * Math.abs(across));
+          rgbScaleRed *= impastoScale;
+          rgbScaleGreen *= impastoScale;
+          rgbScaleBlue *= impastoScale;
         }
         if (hasEmboss) {
           const shifted = alphaAt(normalizedX - LIGHT_X * 0.35, normalizedY - LIGHT_Y * 0.35);
-          rgbScale *= 1 + 1.4 * (shifted - alphaAt(normalizedX, normalizedY));
+          const embossScale = 1 + 1.4 * (shifted - alphaAt(normalizedX, normalizedY));
+          rgbScaleRed *= embossScale;
+          rgbScaleGreen *= embossScale;
+          rgbScaleBlue *= embossScale;
+        }
+        if (hasGoldLeaf) {
+          // 金箔：暖金偏色（压蓝提红黄）并带斑驳
+          const patch = 0.85 + 0.3 * deterministicNoise(pixelX * 2, pixelY * 2, seed + 71);
+          rgbScaleRed *= 1.18 * patch;
+          rgbScaleGreen *= 1.06 * patch;
+          rgbScaleBlue *= 0.78 * patch;
         }
         const targetOffset = (pixelY * width + pixelX) * 4;
         const effectiveAlpha = (colorAlpha / 255) * alpha;
@@ -681,7 +849,8 @@ export function renderStrokeOntoPixels(input: PaintStrokeRenderInput): void {
         if (outAlpha <= 0) continue;
         for (let channel = 0; channel < 3; channel += 1) {
           const baseChannel = channel === 0 ? red : channel === 1 ? green : blue;
-          const sourceChannel = Math.max(0, Math.min(255, Math.round(baseChannel * rgbScale)));
+          const channelScale = channel === 0 ? rgbScaleRed : channel === 1 ? rgbScaleGreen : rgbScaleBlue;
+          const sourceChannel = Math.max(0, Math.min(255, Math.round(baseChannel * channelScale)));
           pixels[targetOffset + channel] = Math.round(
             (sourceChannel * effectiveAlpha + pixels[targetOffset + channel]! * existingAlpha * (1 - effectiveAlpha)) / outAlpha,
           );

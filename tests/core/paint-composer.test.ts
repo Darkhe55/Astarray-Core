@@ -461,3 +461,100 @@ describe("PAINT-01 ⑤ 油画厚涂 / 浮雕 / 矢量渐变", () => {
     ).toThrowError(/url 引用格式/);
   });
 });
+
+describe("PAINT-01 ⑥ 部件扩展：皴法/点彩/排线/木刻/金箔/喷溅等", () => {
+  it("全部预设引用的部件均已登记、类别归位，标识符不重复", () => {
+    const partIdentifiers = new Set(PAINT_STROKE_PARTS.map((part) => part.partIdentifier));
+    expect(partIdentifiers.size).toBe(PAINT_STROKE_PARTS.length);
+    const styleIdentifiers = new Set(PAINT_PRESET_STROKES.map((preset) => preset.styleIdentifier));
+    expect(styleIdentifiers.size).toBe(PAINT_PRESET_STROKES.length);
+    for (const preset of PAINT_PRESET_STROKES) {
+      expect(() => validateStrokeComposition(preset.composition)).not.toThrow();
+    }
+    // 新部件按类别齐全：4 新笔核 / 5 新行笔 / 11 新肌理
+    for (const kernel of ["kernel-dot-hard", "kernel-flat", "kernel-drop", "kernel-chisel"]) {
+      expect(PAINT_STROKE_PARTS.find((part) => part.partIdentifier === kernel)?.kind).toBe("kernel");
+    }
+    for (const body of ["body-bristle", "body-pressure-wave", "body-dab", "body-splash", "body-gradient"]) {
+      expect(PAINT_STROKE_PARTS.find((part) => part.partIdentifier === body)?.kind).toBe("body");
+    }
+    for (const texture of [
+      "tex-hatch", "tex-stipple", "tex-canvas", "tex-gold-leaf", "tex-woodgrain",
+      "tex-craquelure", "tex-hard-edge", "tex-soft-edge", "tex-fresco", "tex-spray", "tex-scumble",
+    ]) {
+      expect(PAINT_STROKE_PARTS.find((part) => part.partIdentifier === texture)?.kind).toBe("texture");
+    }
+  });
+
+  async function renderPreset(context: Awaited<ReturnType<typeof makeContext>>, styleRef: string, canvasIdentifier: string) {
+    await call(context, {
+      action: "createCanvas", canvasIdentifier,
+      width: 64, height: 16, tileSize: 8, background: "f7f5f0ff",
+    });
+    await call(context, {
+      action: "putStroke", canvasIdentifier,
+      points: [{ x: 8, y: 8 }, { x: 56, y: 8 }],
+      size: 10, color: "3a5a8cff", styleRef,
+    });
+    const document = await readPaintCanvasForInspection(context.stateDirectory, canvasIdentifier);
+    return { document, pixels: composeCanvasPixels(document) };
+  }
+
+  it("新预设渲染均与中锋不同，且同参重渲染逐字节一致（确定性）", async () => {
+    const context = await makeContext();
+    const baseline = JSON.stringify((await renderPreset(context, "center-tip", "base")).document.tiles);
+    const newStyles = [
+      "yousi-line", "axe-cut-cun", "hemp-fiber-cun", "boneless-wash", "splash-ink",
+      "flat-mineral", "outline-fill", "gold-mineral", "tremble-wave", "bristle-fan",
+      "sketch-hatch", "engrave-line", "woodcut", "tempera-hatch", "fresco-mineral",
+      "byzantine-gold", "pointillism", "broken-color", "pastel-soft", "scumble-drybrush",
+      "hard-edge-flat", "spray-graffiti", "drip-pour", "gradient-wash",
+    ];
+    const fingerprints = new Set<string>();
+    for (const styleRef of newStyles) {
+      const first = await renderPreset(context, styleRef, `p3-${styleRef}-a`);
+      const second = await renderPreset(context, styleRef, `p3-${styleRef}-b`);
+      const fingerprint = JSON.stringify(first.document.tiles);
+      expect(JSON.stringify(second.document.tiles)).toBe(fingerprint);
+      expect(fingerprint).not.toBe(baseline);
+      fingerprints.add(fingerprint);
+    }
+    // 24 个新预设至少产出 20 种不同指纹（允许少数家族成员观感相近）
+    expect(fingerprints.size).toBeGreaterThanOrEqual(20);
+  });
+
+  it("金箔罩色：同位置红色通道提升、蓝色通道压低", async () => {
+    const context = await makeContext();
+    const plain = await renderPreset(context, "center-tip", "gold-plain");
+    const gilded = await renderPreset(context, "gold-mineral", "gold-gilded");
+    // 笔触中脊附近取满覆盖点
+    const offsetAt = (pixels: Uint8Array, x: number, y: number) => (y * 64 + x) * 4;
+    const plainOffset = offsetAt(plain.pixels, 32, 8);
+    const gildedOffset = offsetAt(gilded.pixels, 32, 8);
+    expect(gilded.pixels[gildedOffset]!).toBeGreaterThan(plain.pixels[plainOffset]!);
+    expect(gilded.pixels[gildedOffset + 2]!).toBeLessThan(plain.pixels[plainOffset + 2]!);
+  });
+
+  it("断续点染的覆盖率显著低于匀行；硬边二值化后像素非背景即纯色", async () => {
+    const context = await makeContext();
+    const countCovered = (pixels: Uint8Array) => {
+      let covered = 0;
+      for (let index = 3; index < pixels.length; index += 4) {
+        // 背景 f7f5f0 上的覆盖像素：alpha 满且颜色偏离背景
+        if (pixels[index]! === 255 && pixels[index - 3]! < 200) covered += 1;
+      }
+      return covered;
+    };
+    const dabbed = await renderPreset(context, "pointillism", "p3-dab");
+    const uniform = await renderPreset(context, "center-tip", "p3-uniform");
+    expect(countCovered(dabbed.pixels)).toBeLessThan(countCovered(uniform.pixels) * 0.8);
+
+    const hardEdged = await renderPreset(context, "hard-edge-flat", "p3-hard");
+    const colors = new Set<string>();
+    for (let index = 0; index < hardEdged.pixels.length; index += 4) {
+      colors.add(`${hardEdged.pixels[index]},${hardEdged.pixels[index + 1]},${hardEdged.pixels[index + 2]}`);
+    }
+    // 硬边平涂：整幅只有背景色与笔触色两种（无中间过渡色）
+    expect(colors.size).toBe(2);
+  });
+});

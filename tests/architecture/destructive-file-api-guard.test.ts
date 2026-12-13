@@ -95,6 +95,15 @@ const ALLOWED_MODULES: Record<string, { tokens: AllowedTokens; reason: string }>
     tokens: ["writeFile", "rm", "rename", "copyFile"],
     reason: "底层原子写/备份/陈旧临时文件清理白名单模块（atomic temp→rename、.bak copy、.tmp rm）",
   },
+  /**
+   * PAINT-01（2026-12-13）：图像合成工具。
+   * 理由：writeFile 一律带 `flag: "wx"`（排他新建），目标已存在即拒绝，
+   * 不覆盖任何既有内容；产物新建到工作区，中间态写软件自有状态目录。
+   */
+  "core/src/tools/paint-tool.ts": {
+    tokens: ["writeFile"],
+    reason: "图像合成产物排他新建（flag wx，已存在即拒，不覆盖既有内容）",
+  },
   "core/src/infra/task-call-budget-ledger.ts": {
     tokens: ["writeFileSync", "renameSync"],
     reason:
