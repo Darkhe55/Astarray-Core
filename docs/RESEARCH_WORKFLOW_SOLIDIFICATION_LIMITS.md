@@ -254,8 +254,10 @@ $d(t)\cdot E$ 追平处。由此直接读出三条判据：
 
 | 本文概念 | 现有对应 | 缺口 |
 |---|---|---|
-| 组合子四形态 | TEMP-TOOL-01 derived/extended/workflow/fallback | 无格归约：等价组合式不判等，别名自由登记 |
-| 代表元抽取 | 无 | 需登记时规范化 + 等价类单例策略（§1.4） |
+| 组合子六形态 | TEMP-TOOL-01 derived/extended/workflow/branch/fanin/fallback | 已齐（META-TOOL-01，2026-12-13） |
+| 格归约判等 | canonicalTemporaryToolFingerprint + 登记时等价类单例 | 已落地（META-TOOL-01）；别名机制未做 |
+| 格结构 | ToolLattice（specializes/composes 双边、meet/join、边必要条件校验） | 格偏序目前纯声明，schema/权限子集仅作必要条件校验 |
+| 代表元抽取 | 登记时归约拒绝并指向代表元 | 别名不入面、代表元动态切换未做 |
 | 权限不放大 | inheritToolMapping（继承/并集） | workflow 取步骤并集是上限估计，未做格内精确化 |
 | 专家启动记录 | LESSON-01-03 经验记录、agent 记忆基底 | 缺"微调记录"一等公民（§2.1 的收敛信号无从计量） |
 | 微调活缝 | 参数授权规则（T06F 族） | 参数面未声明"冻结/开放"分区（§4.2） |

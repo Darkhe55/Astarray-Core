@@ -35,6 +35,7 @@ import {
   TemporaryToolExecutionSet,
   TemporaryToolStore,
   buildTemporaryToolDescriptor,
+  canonicalTemporaryToolFingerprint,
   loadAllSkillConfigurations,
   loadSkillConfiguration,
   parseTemporaryToolDefinition,
@@ -617,5 +618,124 @@ describe("TEMP-TOOL-01 ⑦⑧ skill 双轨加载与持久化", () => {
     ) as TemporaryToolDefinition;
     set.register(definition);
     expect(() => set.register(definition)).toThrowError(/重复登记/);
+  });
+});
+
+describe("TEMP-TOOL-01 ⑨ META-TOOL-01：branch/fanin 组合子与归约判等", () => {
+  it("branch：按条件参数路由；未命中无兜底 ⇒ rule-violation；有兜底走兜底", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(
+      parseTemporaryToolDefinition({
+        schemaVersion: 1,
+        identifier: "read_by_type",
+        displayName: "按类型读取",
+        summary: "按 type 分流",
+        sourceSkillIdentifier: null,
+        kind: "branch",
+        conditionParameter: "type",
+        branches: { txt: "read_txt", log: "read_log" },
+      }),
+    );
+    const { calls, dispatch } = makeDispatchRecorder();
+    await set.execute("read_by_type", JSON.stringify({ type: "txt", filePath: "a.txt" }), dispatch);
+    expect(calls[0]!.toolName).toBe("read_txt");
+    await expect(
+      set.execute("read_by_type", JSON.stringify({ type: "xml" }), dispatch),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+
+    const withDefault = new TemporaryToolExecutionSet();
+    withDefault.register(
+      parseTemporaryToolDefinition({
+        schemaVersion: 1,
+        identifier: "read_any",
+        displayName: "通用读取",
+        summary: "带兜底的分流",
+        sourceSkillIdentifier: null,
+        kind: "branch",
+        conditionParameter: "type",
+        branches: { txt: "read_txt" },
+        defaultToolName: "readFile",
+      }),
+    );
+    const fallbackDispatch = makeDispatchRecorder();
+    await withDefault.execute("read_any", JSON.stringify({ type: "bin" }), fallbackDispatch.dispatch);
+    expect(fallbackDispatch.calls[0]!.toolName).toBe("readFile");
+  });
+
+  it("fanin：全部成功按声明顺序合并；任一步失败整体失败", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(
+      parseTemporaryToolDefinition({
+        schemaVersion: 1,
+        identifier: "gather_two",
+        displayName: "双源汇总",
+        summary: "两路并行合流",
+        sourceSkillIdentifier: null,
+        kind: "fanin",
+        steps: [
+          { identifier: "first", toolName: "readFile", argumentsTemplate: { filePath: "${param.a}" } },
+          { identifier: "second", toolName: "readFile", argumentsTemplate: { filePath: "${param.b}" } },
+        ],
+      }),
+    );
+    const { calls, dispatch } = makeDispatchRecorder({ outputText: "内容" });
+    const result = await set.execute("gather_two", JSON.stringify({ a: "x.txt", b: "y.txt" }), dispatch);
+    expect(result.ok).toBe(true);
+    expect(calls.map((call) => call.arguments["filePath"])).toEqual(["x.txt", "y.txt"]);
+    expect(result.outputText.indexOf("[first]")).toBeLessThan(result.outputText.indexOf("[second]"));
+
+    const failing = new TemporaryToolExecutionSet();
+    failing.register(
+      parseTemporaryToolDefinition({
+        schemaVersion: 1,
+        identifier: "gather_fail",
+        displayName: "失败合流",
+        summary: "失败即整体失败",
+        sourceSkillIdentifier: null,
+        kind: "fanin",
+        steps: [
+          { identifier: "ok_step", toolName: "readFile", argumentsTemplate: {} },
+          { identifier: "bad_step", toolName: "ghost", argumentsTemplate: {} },
+        ],
+      }),
+    );
+    let invoked = 0;
+    await expect(
+      failing.execute("gather_fail", "{}", async () => {
+        invoked += 1;
+        return invoked === 1
+          ? { ok: true, outputText: "好" }
+          : { ok: false, outputText: "坏", errorCode: "tool-execution-failed" };
+      }),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-step-failed" });
+  });
+
+  it("归约判等：形态不同语义相同的组合式指纹一致，等价登记被拒并指向代表元", () => {
+    const first = parseTemporaryToolDefinition(READ_TXT_DEFINITION);
+    // 同语义不同形态：fixedArguments 键序不同 + 参数规则顺序不同
+    const reordered = parseTemporaryToolDefinition({
+      ...READ_TXT_DEFINITION,
+      identifier: "read_text_files",
+      argumentRules: [...READ_TXT_DEFINITION.argumentRules].reverse(),
+    });
+    expect(canonicalTemporaryToolFingerprint(reordered)).toBe(
+      canonicalTemporaryToolFingerprint(first),
+    );
+    // 语义不同（固定参数值不同）⇒ 指纹不同
+    const different = parseTemporaryToolDefinition({
+      ...READ_TXT_DEFINITION,
+      identifier: "read_txt_full",
+      fixedArguments: { shouldIncludeComments: true },
+    });
+    expect(canonicalTemporaryToolFingerprint(different)).not.toBe(
+      canonicalTemporaryToolFingerprint(first),
+    );
+
+    const set = new TemporaryToolExecutionSet();
+    set.register(first);
+    expect(() => set.register(reordered)).toThrowError(/与已登记的 read_txt 等价/);
+    // 语义不同的可正常登记
+    set.register(different);
+    expect(set.get("read_txt_full")).toBeDefined();
   });
 });

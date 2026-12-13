@@ -58,6 +58,7 @@ import {
   buildTemporaryToolDescriptor,
   loadAllSkillConfigurations,
 } from "../tools/temporary-tools.js";
+import { ToolLattice, saveToolLatticeEdges } from "../tools/tool-lattice.js";
 import { WorkspaceBoundary } from "../tools/workspace-boundary.js";
 import { FolderGrantStore } from "../orchestration/folder-grant-store.js";
 import { detectFileSystemCaseSensitivity } from "../tools/cross-platform-path-canonicalization.js";
@@ -1318,16 +1319,25 @@ export async function createApplicationRuntime(
       continue;
     }
     const inheritSources =
-      definition.kind === "workflow"
+      definition.kind === "workflow" || definition.kind === "fanin"
         ? [...new Set(definition.steps.map((step) => step.toolName))]
-        : [definition.baseToolName];
+        : definition.kind === "branch"
+          ? [
+              ...new Set([
+                ...Object.values(definition.branches),
+                ...(definition.defaultToolName === undefined
+                  ? []
+                  : [definition.defaultToolName]),
+              ]),
+            ]
+          : [definition.baseToolName];
     permissionCatalog.inheritToolMapping({
       toolName: definition.identifier,
       inheritFromToolNames: inheritSources,
     });
     const descriptor = buildTemporaryToolDescriptor(
       definition,
-      definition.kind === "workflow"
+      definition.kind === "workflow" || definition.kind === "fanin" || definition.kind === "branch"
         ? null
         : registry.getDescriptor(definition.baseToolName) ?? null,
     );
@@ -1335,6 +1345,70 @@ export async function createApplicationRuntime(
     registry.register(descriptor);
     temporaryToolExecutionSet.register(definition);
   }
+  /**
+   * META-TOOL-01（2026-12-13）：元工具格装配。
+   *
+   * 内置工具登记为 kernel 核节点，临时工具登记为 composite 节点；
+   * derived/extended 与基础工具之间是 specializes 偏序边（meet/join 的抽象层级），
+   * workflow/fanin/branch 与步骤/目标工具之间是 composes 依赖边（按组校验
+   * 权限不放大，不参与抽象层级）。格是派生状态：启动时按登记行为重建，
+   * 落盘 edges.json 仅供审计与跨进程观察。
+   */
+  const toolLattice = new ToolLattice({
+    capabilityIdsOf: (toolName) => permissionCatalog.getToolCapabilityIds(toolName),
+    inputParameterNamesOf: (toolName) => {
+      const schema = registry.getDescriptor(toolName)?.inputSchema as
+        | { properties?: Record<string, unknown> }
+        | undefined;
+      return Object.keys(schema?.properties ?? {});
+    },
+    fixedParameterNamesOf: (toolName) => {
+      const definition = temporaryToolExecutionSet.get(toolName);
+      return definition !== undefined &&
+        (definition.kind === "derived" || definition.kind === "extended")
+        ? Object.keys(definition.fixedArguments)
+        : [];
+    },
+  });
+  for (const toolName of registry.listRegisteredNames()) {
+    toolLattice.addNode(
+      toolName,
+      temporaryToolExecutionSet.get(toolName) !== undefined ? "composite" : "kernel",
+    );
+  }
+  const toolLatticeNowIso = new Date().toISOString();
+  for (const definition of temporaryToolExecutionSet.listExecutable()) {
+    if (definition.kind === "derived" || definition.kind === "extended") {
+      toolLattice.addEdge({
+        childIdentifier: definition.identifier,
+        parentIdentifier: definition.baseToolName,
+        kind: "specializes",
+        declaredBy: definition.sourceSkillIdentifier ?? "runtime",
+        reason: `${definition.kind} 组合：${definition.identifier} 是 ${definition.baseToolName} 的特化（固定参数/规则收编）`,
+        declaredAtIso: toolLatticeNowIso,
+      });
+      continue;
+    }
+    // fallback 不入格（register 已分离存储，此处防御性收窄类型）
+    if (definition.kind === "fallback") continue;
+    const compositionParents =
+      definition.kind === "workflow" || definition.kind === "fanin"
+        ? [...new Set(definition.steps.map((step) => step.toolName))]
+        : [
+            ...new Set([
+              ...Object.values(definition.branches),
+              ...(definition.defaultToolName === undefined ? [] : [definition.defaultToolName]),
+            ]),
+          ];
+    toolLattice.addComposition({
+      childIdentifier: definition.identifier,
+      parentIdentifiers: compositionParents,
+      declaredBy: definition.sourceSkillIdentifier ?? "runtime",
+      reason: `${definition.kind} 组合：${definition.identifier} 依赖被组合工具的能力并集`,
+      declaredAtIso: toolLatticeNowIso,
+    });
+  }
+  await saveToolLatticeEdges(stateDirectory, toolLattice.listEdges());
   // AUTH-SCOPE-03：范围判定只使用显式登记的工程根，不再隐式读取 cwd。
   const registeredProjectRoots: RegisteredProjectRoot[] = [
     {

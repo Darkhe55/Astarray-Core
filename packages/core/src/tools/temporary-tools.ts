@@ -4,14 +4,19 @@
  * skill 双轨读取：SKILL.md 正文 = 提示词轨（注入上下文）；tools.json = 配置轨
  * （临时工具定义，调用时自动填入预设参数/校验/变换）。
  *
- * 四种临时工具形态：
- * - derived：旧工具固定部分参数 + 参数规则（校验/自动补全/防覆盖），分支为新工具。
+ * 六种临时工具形态（META-TOOL-01 组合子全集）：
+ * - derived（curry）：旧工具固定部分参数 + 参数规则（校验/自动补全/防覆盖），分支为新工具。
  *   例：read_txt 衍生自 readFile —— 必须 .txt（否则抛异常），缺后缀自动补 .txt。
- * - extended：在 derived 之上增加可选参数，由规则引擎消费后映射进基础参数。
- * - workflow：全新工具 = 声明式步骤序列（模板引用入参与前序步骤输出），
+ * - extended（map-arguments）：在 derived 之上增加可选参数，由规则引擎消费后映射进基础参数。
+ * - workflow（sequence）：全新工具 = 声明式步骤序列（模板引用入参与前序步骤输出），
  *   逐步经完整权限裁决执行；临时工具可嵌套调用，即临时工作流。
+ * - branch：按条件参数的值路由到目标工具（值即分支键），未命中且无兜底即拒。
+ * - fanin：并行合流，全部步骤成功才成功，输出按声明顺序合并。
  * - fallback：同名工具兜底顺序表 —— 调用目标工具名时按配置顺序尝试各实现
  *   （实现可以是基础工具或其他临时工具），全部失败返回最后一个错误。
+ *
+ * 归约判等（META-TOOL-01）：组合式按规范指纹判等，等价类在工作面上只保留
+ * 一个代表元；形态不同语义相同的组合式登记时即被拒并指向代表元。
  *
  * 安全边界：定义校验 fail-closed；内层调用一律回走 PolicyWrapper.execute
  * （每个实现各自重新裁决权限）；临时工具注册时继承基础工具的权限映射。
@@ -49,6 +54,13 @@ export interface TemporaryWorkflowStep {
   readonly onError: "fail" | "continue";
 }
 
+/** fan-in 步骤：与 workflow 步骤同形，但语义是并行合流（全部必须成功）。 */
+export interface TemporaryFanInStep {
+  readonly identifier: string;
+  readonly toolName: string;
+  readonly argumentsTemplate: Record<string, unknown>;
+}
+
 interface TemporaryToolBase {
   readonly schemaVersion: 1;
   readonly identifier: string;
@@ -75,6 +87,20 @@ export type TemporaryToolDefinition = TemporaryToolBase &
     | {
         readonly kind: "workflow";
         readonly steps: TemporaryWorkflowStep[];
+      }
+    | {
+        readonly kind: "branch";
+        /** 条件参数：按该参数的字符串值选择目标工具（值即分支键）。 */
+        readonly conditionParameter: string;
+        /** 分支键 → 目标工具名（目标可以是基础工具或其他临时工具）。 */
+        readonly branches: Record<string, string>;
+        /** 未命中分支键时的兜底目标；缺省 ⇒ 未命中即 rule-violation。 */
+        readonly defaultToolName?: string;
+      }
+    | {
+        readonly kind: "fanin";
+        /** 并行合流：全部步骤成功才成功，输出按声明顺序合并。 */
+        readonly steps: TemporaryFanInStep[];
       }
     | {
         readonly kind: "fallback";
@@ -243,6 +269,66 @@ export function parseTemporaryToolDefinition(raw: unknown): TemporaryToolDefinit
       });
       return { ...base, kind: "workflow", steps: parsedSteps };
     }
+    case "branch": {
+      const conditionParameter = (candidate as { conditionParameter?: unknown }).conditionParameter;
+      assertString(conditionParameter, "conditionParameter");
+      if (!TEMPORARY_TOOL_IDENTIFIER_PATTERN.test(conditionParameter)) {
+        throw new DomainError("temp-tool-invalid", "conditionParameter 标识符非法");
+      }
+      const branches = (candidate as { branches?: unknown }).branches;
+      if (branches === null || typeof branches !== "object" || Array.isArray(branches) ||
+          Object.keys(branches as Record<string, unknown>).length === 0) {
+        throw new DomainError("temp-tool-invalid", "branch 需要非空 branches 对象（分支键 → 目标工具名）");
+      }
+      for (const [branchKey, target] of Object.entries(branches as Record<string, unknown>)) {
+        if (branchKey.length === 0 || branchKey.length > 64) {
+          throw new DomainError("temp-tool-invalid", `分支键非法: ${branchKey}`);
+        }
+        if (typeof target !== "string" || target.length === 0) {
+          throw new DomainError("temp-tool-invalid", `分支 ${branchKey} 的目标工具名非法`);
+        }
+      }
+      const defaultToolName = (candidate as { defaultToolName?: unknown }).defaultToolName;
+      if (defaultToolName !== undefined &&
+          (typeof defaultToolName !== "string" || defaultToolName.length === 0)) {
+        throw new DomainError("temp-tool-invalid", "defaultToolName 必须是非空字符串（或缺省）");
+      }
+      return {
+        ...base,
+        kind: "branch",
+        conditionParameter,
+        branches: branches as Record<string, string>,
+        ...(defaultToolName === undefined ? {} : { defaultToolName: defaultToolName as string }),
+      };
+    }
+    case "fanin": {
+      const steps = (candidate as { steps?: unknown }).steps;
+      if (!Array.isArray(steps) || steps.length === 0) {
+        throw new DomainError("temp-tool-invalid", "fanin 需要非空 steps 数组");
+      }
+      const seenStepIdentifiers = new Set<string>();
+      const parsedSteps = steps.map((entry, index) => {
+        const step = entry as Partial<TemporaryFanInStep>;
+        const where = `${base.identifier}: steps[${index}]`;
+        if (step === null || typeof step !== "object") {
+          throw new DomainError("temp-tool-invalid", `${where} 必须是对象`);
+        }
+        assertString(step.identifier, `${where}.identifier`);
+        if (!STEP_IDENTIFIER_PATTERN.test(step.identifier!)) {
+          throw new DomainError("temp-tool-invalid", `${where}.identifier 非法`);
+        }
+        if (seenStepIdentifiers.has(step.identifier!)) {
+          throw new DomainError("temp-tool-invalid", `${where}.identifier 重复`);
+        }
+        seenStepIdentifiers.add(step.identifier!);
+        assertString(step.toolName, `${where}.toolName`);
+        if (step.argumentsTemplate === null || typeof step.argumentsTemplate !== "object" || Array.isArray(step.argumentsTemplate)) {
+          throw new DomainError("temp-tool-invalid", `${where}.argumentsTemplate 必须是对象`);
+        }
+        return step as TemporaryFanInStep;
+      });
+      return { ...base, kind: "fanin", steps: parsedSteps };
+    }
     case "fallback": {
       const targetToolName = (candidate as { targetToolName?: unknown }).targetToolName;
       assertString(targetToolName, "targetToolName");
@@ -255,6 +341,65 @@ export function parseTemporaryToolDefinition(raw: unknown): TemporaryToolDefinit
     }
     default:
       throw new DomainError("temp-tool-invalid", `未知临时工具形态: ${String(candidate.kind)}`);
+  }
+}
+
+/* ──────────────────────────────── 归约：组合式的规范指纹 ──────────────────────────────── */
+
+/**
+ * 递归稳定序列化（键排序、忽略空白差异），等价组合式产出同一串。
+ * 这是格代数里"幂等/吸收"律的落地：形态不同语义相同的组合式归约到同一节点。
+ */
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => stableStringify(entry)).join(",")}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .sort(([keyA], [keyB]) => (keyA < keyB ? -1 : 1));
+  return `{${entries
+    .map(([key, entryValue]) => `${JSON.stringify(key)}:${stableStringify(entryValue)}`)
+    .join(",")}}`;
+}
+
+/**
+ * 临时工具的归约指纹：只含语义字段（displayName/summary/来源标识不参与），
+ * 无序集合（参数规则、额外参数）排序后纳入，有序语义（workflow 步骤序、
+ * fallback 兜底序）保持原序。两定义指纹相同 ⇒ 同一等价类。
+ */
+export function canonicalTemporaryToolFingerprint(definition: TemporaryToolDefinition): string {
+  switch (definition.kind) {
+    case "derived": {
+      const rules = definition.argumentRules.map((rule) => stableStringify(rule)).sort();
+      return `derived|${definition.baseToolName}|${stableStringify(definition.fixedArguments)}|${rules.join("&")}`;
+    }
+    case "extended": {
+      const rules = definition.argumentRules.map((rule) => stableStringify(rule)).sort();
+      const extras = definition.extraParameters
+        .map((extra) =>
+          stableStringify({
+            name: extra.name,
+            valueType: extra.valueType,
+            mapToParameter: extra.mapToParameter ?? null,
+            default: extra.default ?? null,
+          }))
+        .sort();
+      return `extended|${definition.baseToolName}|${stableStringify(definition.fixedArguments)}|${rules.join("&")}|${extras.join("&")}`;
+    }
+    case "workflow":
+      return `workflow|${definition.steps
+        .map((step) =>
+          `${step.identifier}>${step.toolName}|${stableStringify(step.argumentsTemplate)}|${step.onError}`)
+        .join("&")}`;
+    case "branch":
+      return `branch|${definition.conditionParameter}|${stableStringify(definition.branches)}|${definition.defaultToolName ?? ""}`;
+    case "fanin":
+      return `fanin|${definition.steps
+        .map((step) => `${step.identifier}>${step.toolName}|${stableStringify(step.argumentsTemplate)}`)
+        .join("&")}`;
+    case "fallback":
+      return `fallback|${definition.targetToolName}|${definition.implementations.join(">")}`;
   }
 }
 
@@ -317,7 +462,30 @@ export function buildTemporaryToolDescriptor(
       inputSchema: { ...baseSchema, type: "object", properties, ...(required.length > 0 ? { required } : {}) },
     };
   }
-  // workflow：入参 = 模板中引用过的 param.* 集合
+  if (definition.kind === "branch") {
+    // 分支：入参以条件参数为必填，其余透传由目标工具各自校验
+    return {
+      name: definition.identifier,
+      summary: `${definition.summary}（临时工具·分支）`,
+      category: "restricted",
+      mutationKind: "none",
+      backupPolicy: "not-required",
+      authorizationPolicy: "standard",
+      supportedTaskTypes: ["data", "doc", "code"],
+      isIdempotent: false,
+      inputSchema: {
+        type: "object",
+        properties: {
+          [definition.conditionParameter]: {
+            type: "string",
+            enum: Object.keys(definition.branches),
+          },
+        },
+        required: [definition.conditionParameter],
+      },
+    };
+  }
+  // workflow / fanin：入参 = 模板中引用过的 param.* 集合
   const parameterNames = new Set<string>();
   const collect = (value: unknown): void => {
     if (typeof value === "string") {
@@ -335,7 +503,7 @@ export function buildTemporaryToolDescriptor(
   }
   return {
     name: definition.identifier,
-    summary: `${definition.summary}（临时工具·工作流）`,
+    summary: `${definition.summary}（临时工具·${definition.kind === "workflow" ? "工作流" : "并行合流"}）`,
     category: "restricted",
     mutationKind: "none",
     backupPolicy: "not-required",
@@ -368,6 +536,8 @@ export class TemporaryToolExecutionSet {
   private readonly definitionsByIdentifier = new Map<string, TemporaryToolDefinition>();
   /** targetToolName → 兜底顺序（fallback 定义登记处）。 */
   private readonly fallbackOrdersByTarget = new Map<string, string[]>();
+  /** 归约指纹 → 代表元标识（等价类在工作面上保持单例，META-TOOL-01）。 */
+  private readonly identifierByFingerprint = new Map<string, string>();
 
   register(definition: TemporaryToolDefinition): void {
     if (definition.kind === "fallback") {
@@ -377,7 +547,17 @@ export class TemporaryToolExecutionSet {
     if (this.definitionsByIdentifier.has(definition.identifier)) {
       throw new DomainError("temp-tool-invalid", `临时工具重复登记: ${definition.identifier}`);
     }
+    const fingerprint = canonicalTemporaryToolFingerprint(definition);
+    const representative = this.identifierByFingerprint.get(fingerprint);
+    if (representative !== undefined) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `临时工具 ${definition.identifier} 与已登记的 ${representative} 等价` +
+          "（归约指纹相同）；等价类只保留一个代表元，请直接调用代表元",
+      );
+    }
     this.definitionsByIdentifier.set(definition.identifier, definition);
+    this.identifierByFingerprint.set(fingerprint, definition.identifier);
   }
 
   get(identifier: string): TemporaryToolDefinition | undefined {
@@ -529,11 +709,43 @@ export class TemporaryToolExecutionSet {
       }
       return await dispatchInner(definition.baseToolName, JSON.stringify(merged));
     }
-    // workflow：逐步模板渲染 + 派发；任一步 fail 且 onError=fail 即中止
+    if (definition.kind === "branch") {
+      // 分支：按条件参数的字符串值路由，未命中且无兜底即拒（fail-closed）
+      const rawValue = callerArguments[definition.conditionParameter];
+      const branchKey = rawValue === undefined || rawValue === null ? "" : String(rawValue);
+      const target = definition.branches[branchKey] ?? definition.defaultToolName;
+      if (target === undefined) {
+        throw new DomainError(
+          "temp-tool-rule-violation",
+          `${identifier}: 条件参数 ${definition.conditionParameter} 的值 ${branchKey === "" ? "（缺失）" : branchKey} 无对应分支`,
+        );
+      }
+      return await dispatchInner(target, JSON.stringify(callerArguments));
+    }
+    if (definition.kind === "fanin") {
+      /**
+       * 并行合流：步骤语义上无依赖（模板不引用 steps.*.output），按声明顺序
+       * 依次派发以保持确定性输出；任一步失败整体失败（合流不吞错）。
+       */
+      const parts: string[] = [];
+      for (const step of definition.steps) {
+        const rendered = this.renderWorkflowTemplate(step.argumentsTemplate, callerArguments, {});
+        const result = await dispatchInner(step.toolName, JSON.stringify(rendered));
+        if (!result.ok) {
+          throw new DomainError(
+            result.errorCode === "temp-tool-rule-violation" ? "temp-tool-rule-violation" : "temp-tool-step-failed",
+            `${identifier}: 合流步骤 ${step.identifier}（${step.toolName}）失败：${result.outputText}`,
+          );
+        }
+        parts.push(`[${step.identifier}] ${result.outputText}`);
+      }
+      return { ok: true, outputText: parts.join("\n") };
+    }
     if (definition.kind !== "workflow") {
       // register 已拦截 fallback 登记，此处仅为类型收窄兜底（fail-closed）。
       throw new DomainError("temp-tool-invalid", `临时工具 ${identifier} 形态不可执行: ${definition.kind}`);
     }
+    // workflow：逐步模板渲染 + 派发；任一步 fail 且 onError=fail 即中止
     const stepOutputs: Record<string, string> = {};
     const transcript: string[] = [];
     for (const step of definition.steps) {
