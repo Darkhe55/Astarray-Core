@@ -20,12 +20,15 @@ export type DomainErrorCode =
    * - `temp-tool-invalid`：临时工具定义非法（未知形态/标识/参数/步骤/正则）；
    * - `temp-tool-rule-violation`：参数规则校验失败（如强制 .txt 后缀）；
    * - `temp-tool-missing`：引用了未登记的临时工具；
-   * - `temp-tool-step-failed`：工作流步骤失败（onError=fail 时中止）。
+   * - `temp-tool-step-failed`：工作流步骤失败（onError=fail 时中止）；
+   * - `temp-tool-degraded`：临时工具已降级（META-TOOL-01 分期四期），
+   *   拒绝执行并指向替代工具，恢复前不可调用。
    */
   | "temp-tool-invalid"
   | "temp-tool-rule-violation"
   | "temp-tool-missing"
   | "temp-tool-step-failed"
+  | "temp-tool-degraded"
   /** D5（2026-11-23）：执行输出未通过敏感扫描，按 block 策略不释放正文。 */
   | "execution-output-scan-blocked"
   /** D2（2026-11-23）：派发前已取消的序列节点，禁止创建 mission。 */

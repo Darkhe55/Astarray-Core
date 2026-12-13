@@ -57,6 +57,7 @@ import {
   PAINT_STROKE_PARTS,
 } from "../tools/paint-composer.js";
 import {
+  TemporaryToolDegradationStore,
   TemporaryToolExecutionSet,
   TemporaryToolStore,
   buildTemporaryToolDescriptor,
@@ -1303,7 +1304,20 @@ export async function createApplicationRuntime(
    * 权限不放大：derived/extended 继承基础工具映射，workflow 取步骤工具映射并集；
    * 两者都要求继承源已映射，否则拒绝登记。
    */
-  const temporaryToolExecutionSet = new TemporaryToolExecutionSet();
+  /**
+   * META-TOOL-01（分期四期）：可逆降级通道。启动时读取降级登记，
+   * 降级工具保留注册（权限映射/审计连续）但从全部描述面隐藏，
+   * 执行时抛 temp-tool-degraded 并指向替代工具；restore 后下次启动恢复。
+   */
+  const toolDegradationEntries = new Map(
+    (await new TemporaryToolDegradationStore({ stateDirectory }).list()).map((entry) => [
+      entry.identifier,
+      { reason: entry.reason, replacementToolName: entry.replacementToolName },
+    ]),
+  );
+  const temporaryToolExecutionSet = new TemporaryToolExecutionSet(
+    (identifier) => toolDegradationEntries.get(identifier) ?? null,
+  );
   const skillConfigurations = await loadAllSkillConfigurations(
     path.join(stateDirectory, "skills"),
   );
@@ -1346,7 +1360,12 @@ export async function createApplicationRuntime(
         : registry.getDescriptor(definition.baseToolName) ?? null,
     );
     if (descriptor === null) continue;
-    registry.register(descriptor);
+    // 降级工具：保留注册（权限/审计连续），但从预览与完整描述面都隐藏。
+    const isDegraded = toolDegradationEntries.has(definition.identifier);
+    registry.register(
+      descriptor,
+      isDegraded ? { isHiddenFromPreview: true, isHiddenFromFull: true } : undefined,
+    );
     temporaryToolExecutionSet.register(definition);
     /**
      * META-TOOL-01（分期二期）：代表元别名随登记生效。

@@ -35,6 +35,7 @@ import { PolicyWrapper } from "../../packages/core/src/tools/policy-wrapper.js";
 import { ProtectedStoragePolicy } from "../../packages/core/src/tools/protected-storage-policy.js";
 import { ToolRegistry } from "../../packages/core/src/tools/registry.js";
 import {
+  TemporaryToolDegradationStore,
   TemporaryToolExecutionSet,
   TemporaryToolStore,
   TuningRecordStore,
@@ -991,5 +992,61 @@ describe("TEMP-TOOL-01 ⑪ META-TOOL-01（分期三期）：微调活缝/适用�
     await expect(store.listFor("read_txt")).rejects.toMatchObject({
       errorCode: "temp-tool-invalid",
     });
+  });
+});
+
+
+describe("TEMP-TOOL-01 ⑫ META-TOOL-01（分期四期）：可逆降级通道", () => {
+  it("降级登记：degrade/list/修订/restore；损坏 fail-closed", async () => {
+    const directory = await makeDirectory("astarray-degrade-");
+    const store = new TemporaryToolDegradationStore({ stateDirectory: directory });
+    expect(await store.list()).toEqual([]);
+    await store.degrade({
+      identifier: "read_txt",
+      reason: "漂移探针报警",
+      replacementToolName: "readFile",
+    });
+    expect(await store.list()).toHaveLength(1);
+    // 重复降级 = 修订（同一工具始终至多一条记录）
+    const revised = await store.degrade({
+      identifier: "read_txt",
+      reason: "人工确认降级",
+      replacementToolName: "read_file_raw",
+    });
+    expect(revised.reason).toBe("人工确认降级");
+    const listed = await store.list();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.replacementToolName).toBe("read_file_raw");
+    expect(await store.restore("no_such_tool")).toBe(false);
+    expect(await store.restore("read_txt")).toBe(true);
+    expect(await store.list()).toEqual([]);
+    // 损坏 fail-closed
+    await writeFile(
+      path.join(directory, "temporary-tools", "degraded.json"),
+      "{ broken",
+      "utf8",
+    );
+    await expect(store.list()).rejects.toMatchObject({ errorCode: "temp-tool-invalid" });
+  });
+
+  it("执行集：降级工具拒绝执行并指向替代工具；恢复后正常执行", async () => {
+    let degraded: { reason: string; replacementToolName: string } | null = {
+      reason: "测试结果漂移",
+      replacementToolName: "readFile",
+    };
+    const set = new TemporaryToolExecutionSet(() => degraded);
+    set.register(parseTemporaryToolDefinition(READ_TXT_DEFINITION));
+    const { calls, dispatch } = makeDispatchRecorder();
+    await expect(
+      set.execute("read_txt", JSON.stringify({ filePath: "a" }), dispatch),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-degraded" });
+    await expect(
+      set.execute("read_txt", JSON.stringify({ filePath: "a" }), dispatch),
+    ).rejects.toThrowError(/请改用 readFile/);
+    expect(calls).toHaveLength(0);
+    degraded = null;
+    const result = await set.execute("read_txt", JSON.stringify({ filePath: "a" }), dispatch);
+    expect(result.ok).toBe(true);
+    expect(calls[0]?.arguments["filePath"]).toBe("a.txt");
   });
 });

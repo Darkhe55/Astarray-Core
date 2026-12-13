@@ -16,6 +16,12 @@ export class ToolRegistry {
   /** 不进入主 Agent 预览、但仍可按允许列表执行的工具（如目标提议）。 */
   private readonly previewHiddenToolNames = new Set<string>();
   /**
+   * 不进入完整描述面的工具（META-TOOL-01 分期四期：已降级的临时工具）。
+   * 降级工具仍注册在案（权限映射/审计不受影响），但从所有描述面隐藏，
+   * 调用时由执行层抛出 temp-tool-degraded 并指向替代工具。
+   */
+  private readonly fullHiddenToolNames = new Set<string>();
+  /**
    * 代表元别名（META-TOOL-01 分期二期）：别名 → 代表元工具名。
    * 别名只是指向已注册工具的另一把钥匙：不生成 Descriptor、不进
    * 预览/完整描述面/listRegisteredNames，调用时在包装层解析为代表元，
@@ -29,7 +35,7 @@ export class ToolRegistry {
     this.capabilityCatalog = capabilityCatalog ?? new PermissionCapabilityCatalog();
   }
 
-  register(descriptor: ToolDescriptor, options?: { isHiddenFromPreview?: boolean }): void {
+  register(descriptor: ToolDescriptor, options?: { isHiddenFromPreview?: boolean; isHiddenFromFull?: boolean }): void {
     if (this.descriptorsByName.has(descriptor.name)) {
       throw new Error(`工具重复注册: ${descriptor.name}`);
     }
@@ -59,6 +65,9 @@ export class ToolRegistry {
     this.descriptorsByName.set(descriptor.name, descriptor);
     if (options?.isHiddenFromPreview === true) {
       this.previewHiddenToolNames.add(descriptor.name);
+    }
+    if (options?.isHiddenFromFull === true) {
+      this.fullHiddenToolNames.add(descriptor.name);
     }
   }
 
@@ -122,7 +131,9 @@ export class ToolRegistry {
   }
 
   getFullDescriptors(): ToolDescriptor[] {
-    return [...this.descriptorsByName.values()];
+    return [...this.descriptorsByName.values()].filter(
+      (descriptor) => !this.fullHiddenToolNames.has(descriptor.name),
+    );
   }
 
   /** 三级 Agent 最小工具集：仅支持该任务类型的工具。 */

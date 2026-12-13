@@ -695,6 +695,11 @@ export type TemporaryToolInnerDispatch = (
   argumentsJson: string,
 ) => Promise<TemporaryToolInnerResult>;
 
+/** 降级查询口（分期四期）：返回 null ⇒ 正常；返回条目 ⇒ 拒绝执行并指向替代工具。 */
+export type TemporaryToolDegradationQuery = (
+  identifier: string,
+) => { readonly reason: string; readonly replacementToolName: string } | null;
+
 export class TemporaryToolExecutionSet {
   private readonly definitionsByIdentifier = new Map<string, TemporaryToolDefinition>();
   /** targetToolName → 兜底顺序（fallback 定义登记处）。 */
@@ -703,6 +708,8 @@ export class TemporaryToolExecutionSet {
   private readonly identifierByFingerprint = new Map<string, string>();
   /** 别名 → 所属代表元标识（别名归属唯一，与工具标识同一命名空间）。 */
   private readonly aliasOwnerByName = new Map<string, string>();
+
+  constructor(private readonly degradationQuery?: TemporaryToolDegradationQuery) {}
 
   register(definition: TemporaryToolDefinition): void {
     if (definition.kind === "fallback") {
@@ -881,6 +888,17 @@ export class TemporaryToolExecutionSet {
     const definition = this.definitionsByIdentifier.get(identifier);
     if (definition === undefined) {
       throw new DomainError("temp-tool-missing", `临时工具未登记: ${identifier}`);
+    }
+    /**
+     * 可逆降级（分期四期）：降级工具保留登记但拒绝执行，
+     * 错误明确指向替代工具；恢复（restore）后即重新可用。
+     */
+    const degraded = this.degradationQuery?.(identifier);
+    if (degraded !== null && degraded !== undefined) {
+      throw new DomainError(
+        "temp-tool-degraded",
+        `临时工具 ${identifier} 已降级（${degraded.reason}），请改用 ${degraded.replacementToolName}`,
+      );
     }
     const callerArguments = JSON.parse(argumentsJson) as Record<string, unknown>;
     if (definition.kind === "derived" || definition.kind === "extended") {
@@ -1157,5 +1175,87 @@ export class TuningRecordStore {
     if (recentDensity > earlierDensity * 1.5) return "rising";
     if (recentDensity * 1.5 < earlierDensity) return "falling";
     return "flat";
+  }
+}
+
+
+/* ──────────────────────────────── 可逆降级（分期四期） ──────────────────────────────── */
+
+/** 一条降级记录：工具被降级的原因与指向的替代工具。 */
+export interface TemporaryToolDegradationEntry {
+  readonly identifier: string;
+  readonly reason: string;
+  readonly replacementToolName: string;
+  readonly degradedAtIso: string;
+}
+
+/**
+ * 降级登记存储（META-TOOL-01 分期四期）。
+ *
+ * 每个工具至多一条降级记录（集合语义）：重复 degrade 视为修订
+ * （更新理由/替代工具/时间），restore 移除记录即恢复可用。
+ * 持久化在 stateDirectory/temporary-tools/degraded.json（原子写），
+ * 损坏 fail-closed。本卡只提供机制（存储 + 执行拒绝 + 启动隐藏），
+ * 自动触发降级的判据由后续漂移探针/人工操作接入。
+ */
+export class TemporaryToolDegradationStore {
+  private readonly filePath: string;
+
+  constructor(options: { stateDirectory: string }) {
+    this.filePath = path.join(options.stateDirectory, "temporary-tools", "degraded.json");
+  }
+
+  private async readEntries(): Promise<TemporaryToolDegradationEntry[]> {
+    let recovery: Awaited<ReturnType<typeof readJsonWithBackupRecovery>>;
+    try {
+      recovery = await readJsonWithBackupRecovery(this.filePath, this.filePath + ".bak");
+    } catch (error) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `降级登记文件损坏（${(error as Error).message}）`,
+      );
+    }
+    if (recovery === null) return [];
+    const parsed = recovery.content as { schemaVersion?: unknown; degraded?: unknown };
+    if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.degraded)) {
+      throw new DomainError("temp-tool-invalid", "降级登记文件结构非法");
+    }
+    return parsed.degraded as TemporaryToolDegradationEntry[];
+  }
+
+  private async writeEntries(entries: TemporaryToolDegradationEntry[]): Promise<void> {
+    await writeAtomicJson(this.filePath, { schemaVersion: 1, degraded: entries });
+  }
+
+  /** 当前全部降级记录。 */
+  async list(): Promise<TemporaryToolDegradationEntry[]> {
+    return await this.readEntries();
+  }
+
+  /** 降级一个工具；已降级则修订记录（同一工具始终至多一条）。 */
+  async degrade(input: {
+    identifier: string;
+    reason: string;
+    replacementToolName: string;
+  }): Promise<TemporaryToolDegradationEntry> {
+    const entries = await this.readEntries();
+    const entry: TemporaryToolDegradationEntry = {
+      identifier: input.identifier,
+      reason: input.reason,
+      replacementToolName: input.replacementToolName,
+      degradedAtIso: new Date().toISOString(),
+    };
+    const remaining = entries.filter((existing) => existing.identifier !== input.identifier);
+    await this.writeEntries([...remaining, entry]);
+    return entry;
+  }
+
+  /** 恢复一个工具（移除降级记录）；返回是否存在过记录。 */
+  async restore(identifier: string): Promise<boolean> {
+    const entries = await this.readEntries();
+    const remaining = entries.filter((existing) => existing.identifier !== identifier);
+    if (remaining.length === entries.length) return false;
+    await this.writeEntries(remaining);
+    return true;
   }
 }
