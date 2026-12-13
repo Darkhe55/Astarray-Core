@@ -1,6 +1,6 @@
 # TASKBRIEF-01：任务简报最小必需集
 
-**状态**：`implemented`（有捕获真实请求的反例）；**验收口径仍待人工复核**
+**状态**：`implemented-unverified`（原 implemented；有捕获真实请求的反例，验收口径仍待人工复核）
 **立卡**：2026-11-17
 **触发**：复核 T09A-R1-01 时发现其验收只覆盖"四段装配"，
 不含任务正文、验收要求、依赖任务与上下文包（见 `docs/reports/T09A_R1_01_CONTEXT_ASSEMBLY_EVIDENCE.md` §6）。

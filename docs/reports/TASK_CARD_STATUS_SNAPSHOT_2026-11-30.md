@@ -8,13 +8,13 @@
 
 | 状态桶 | 数量 |
 |---|---|
-| done | 0 |
-| implemented-unverified | 25 |
-| in_progress | 17 |
+| done | 1 |
+| implemented-unverified | 26 |
+| in_progress | 18 |
 | pending | 5 |
 | blocked | 1 |
 | superseded | 0 |
-| other | 6 |
+| other | 3 |
 | missing | 0 |
 
 ## 明细
@@ -32,7 +32,7 @@
 | AUTH_REPAIR_CORE_01.md | AUTH-CORE-01　工具调用授权返修任务卡 | implemented-unverified | implemented-unverified |
 | B6R-04b-TUI-PERMISSION-PROFILES.md | B6R-04b：TUI 权限组控制面（B6R-04 后继卡） | implemented-unverified（2026-11-06）——核心生命周期 + TUI 面板交互已交付 | implemented-unverified |
 | B6R10_FINAL_ACCEPTANCE.md | B6R-10 终验证据（2026-08-16，B6R-11 更新） | 未通过（保持） | other |
-| CENTRAL_TASK_LOOP_CLOSURE_AND_RETRY_TASK_CARD.md | 中心任务循环、三态闭合与可恢复重试任务卡 | C0–C8 完成（核心全量 6951/6952 | other |
+| CENTRAL_TASK_LOOP_CLOSURE_AND_RETRY_TASK_CARD.md | 中心任务循环、三态闭合与可恢复重试任务卡 | done（C0–C8 完成 | done |
 | CLIENT01_FOLDER_GRANTS_SECRETARY_AND_ONBOARDING_TASK_CARDS.md | CLIENT-01：对话文件夹授权、实验秘书与工作习惯引导 | in_progress（2026-11-22 对账）：FOLDER-01-01 纯判定层已落地 | in_progress |
 | CLUSTER01_EXPERIMENTAL_DIAGNOSTIC_SIMILARITY.md | CLUSTER-01：实验性错误聚类与相似案例检索 | implemented-unverified | implemented-unverified |
 | COORD01_TASK_FEEDBACK_CONSUMPTION_REPAIR.md | COORD-01：任务与反馈统一消费协调及恢复闭环返修 | in_progress | in_progress |
@@ -68,10 +68,10 @@
 | SESSION_SUMMARY_AND_STEERING_TASK_CARDS.md | 长会话摘要与运行中引导：四组任务卡 | in_progress | in_progress |
 | SMART01_INSTRUCTION_WINDOW_AND_MAIN_RESPONSIVENESS_TASK_CARD.md | SMART-01：智能指令窗口与主 Agent 响应期限 | in_progress | in_progress |
 | STARTUP_RECOVERY_TASK_CARD.md | STARTUP-RECOVERY：启动自动恢复任务卡 | implemented-unverified | implemented-unverified |
-| TASKBRIEF01_TASK_BRIEFING_MINIMUM_SET.md | TASKBRIEF-01：任务简报最小必需集 | implemented | other |
+| TASKBRIEF01_TASK_BRIEFING_MINIMUM_SET.md | TASKBRIEF-01：任务简报最小必需集 | implemented-unverified | implemented-unverified |
 | TIERED_AGENT_AUTHORIZATION_TASK_CARD.md | 分层授权与非技术用户确认任务卡 | in_progress | in_progress |
 | TOKTRACE01_TOOL_FAILURE_TOKEN_TRACE.md | TOKTRACE-01：工具失败 → 下一次成功的 token 消耗与日志关联 | implemented-unverified | implemented-unverified |
 | TOOLKIT01_PROJECT_TO_GENERAL_TOOL_LIFECYCLE_TASK_CARD.md | TOOLKIT-01：项目工具孵化、用户级复用与通用工具包 | in_progress | in_progress |
-| UX01_IMPLEMENTATION_MAP.md | UX-01 实施映射（UX-01-01） | 进行中（静态盘点完成，按任务卡固定信息架构实施 | other |
+| UX01_IMPLEMENTATION_MAP.md | UX-01 实施映射（UX-01-01） | in_progress | in_progress |
 | WINDOW_RECOVERY02_PROJECT_POLLER_AND_RESUME_TASK_CARD.md | WINDOW-RECOVERY-02：按项目独立计数的任务队列与启动恢复 | in_progress | in_progress |
 | WIRING04_DURABLE_CONSUMPTION_AND_CONTEXT_REPAIR.md | WIRING-04：可靠消费、请求投递与上下文生产接线返修 | implemented-unverified | implemented-unverified |
