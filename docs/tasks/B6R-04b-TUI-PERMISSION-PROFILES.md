@@ -1,6 +1,13 @@
 # B6R-04b：TUI 权限组控制面（B6R-04 后继卡）
 
 > 状态：**implemented-unverified（2026-11-06）**——核心生命周期 + TUI 面板交互已交付；真实 TTY 人工验收未做
+
+## 验收记录（2026-12-13）
+
+- 现状对账：权限组生命周期与 TUI 面板实现与 `permission-profile*` 测试入口均在。
+- L2 证据：与 auth-core/merge 合跑 25 files（24 通过）/ 181 passed。
+- 结论：维持 `implemented-unverified`（卡内"真实 TTY 人工验收未做"仍成立）。
+- 下一步：在真实 TTY 里创建/切换/重置权限组并观察面板。
 > 编制日期：2026-08-16
 > 适用提交：`5609ed1`（B6R-04 CLI 控制面已完成）
 > 对应整改项：AR-06F / AR-06G

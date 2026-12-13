@@ -2,6 +2,13 @@
 
 状态：`implemented-unverified`（2026-12-09 对账；原状态词不规范）**
 
+## 验收记录（2026-12-13）
+
+- 现状对账：出口扫描默认 block、MCP 授权、受控执行实现与 `mcp-*`/`provider-egress*` 测试入口均在。
+- L2 证据：与 exec01/wiring04 合跑 53 files（52 通过 / 1 skipped）/ 319 passed。
+- 结论：维持 `implemented-unverified`；03（B3 Windows 受控执行）仍为平台阻塞，卡内记录不变。
+- 下一步：`verify:security-coverage` + 一次真实出口请求；03 待平台条件。
+
 状态：**01 主体完成、02 完成、04 复核通过；03 平台阻塞**（2026-11-24）。基线：c3264ceb。B1–B4 指 11 月 23 日的[阻塞汇总](../reports/BLOCKERS_2026-11-23.md)。本卡将建议细化为施工口径，实施、验证和发布分别记录。各子卡可独立推进。
 
 ## 01　B1：MCP 会话授权到每次结果释放

@@ -2,6 +2,18 @@
 
 状态：`implemented-unverified`（2026-11-23 对账）：01–04 已落地并有反例，05 隔离包已执行；**D2 取消语义已落地**（派发过滤 + 真实派发入口反例）；剩余见文末「整卡剩余」。
 
+## 验收记录（2026-12-13）
+
+- 现状对账：执行前重读有效权限的实现仍在（`resolveCurrentPermissionProfileReference`）。
+- L2 证据：`audit01-*` 4 个测试文件中 **`audit01-worker-permission-refresh.test.ts` 2 个用例失败**：
+  1) 第一次 `readFile` 即被 `tool-permission-denied`（assist 下 `project.read` 应为 allow）；
+  2) 对照组第二次 `readFile` 被 `resource-already-read`（【读抑制】是后续卡新增的设计：同资源未变化拒绝返回正文）。
+  其余 `audit01-*` 测试通过（与 auth-core/b6r/merge 合跑 25 files 中 24 通过 / 181 passed）。
+- 结论：**暂不判定为回归或测试过时**；两条失败与卡内"收紧前成功/收紧后拒绝"的旧断言冲突，
+  需要裁决：①第一次 deny 是否因当前默认权限组/派发路径变化（若为设计变更，断言需按新语义更新）；
+  ②对照组断言"第二次读到正文"与读抑制设计冲突（应改为验证 `resource-already-read` 或换不同文件）。
+- 下一步：修复/更新该测试需用户或负责人确认方向；修复前本卡保持 `implemented-unverified`，不填绿。
+
 ## 0. 执行契约与已裁定边界
 
 - 顺序固定：01 → 02 → 03 → 04 → 05；一次只推进一个检查点，超过 3 小时记录断点再继续。不得同时改共享装配入口。

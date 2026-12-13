@@ -2,6 +2,13 @@
 
 状态：`implemented-unverified`（2026-12-09 对账；原状态词不规范）**
 
+## 验收记录（2026-12-13）
+
+- 现状对账：受控执行/沙箱后端/输出扫描实现与 `exec01-*` 测试入口均在（30+ 文件）。
+- L2 证据：`exec01-*` + `mcp-*` + `provider-egress*` + `wiring04-*` 合跑 53 files → 52 通过 / 1 skipped，319 passed / 2 skipped。
+- 结论：维持 `implemented-unverified`（B1–B3 已在 RELEASE-01 跟踪，平台相关项单列）。
+- 下一步：平台侧（Windows 受控执行/沙箱 helper）验证与人工验收。
+
 状态：**主体已交付（6 项）；2 项 implemented-unverified；B1–B3 已细化为 RELEASE-01 待实施；B4 公开包验收已通过（2026-11-23 对账）**。核查基线：`5fa12ef3`。
 
 用户修订（2026-11-09）：取消用户预装 Docker/工具链的要求。执行能力依赖由产品交付负责，支持平台必须通过干净设备开箱即用验收；不把“提示用户自行找依赖”当作完成。

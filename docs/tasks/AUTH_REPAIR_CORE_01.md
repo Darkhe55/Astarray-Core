@@ -2,6 +2,13 @@
 
 状态：`implemented-unverified`（2026-11-22）：五项均已落地并有反例；残留验证缺口见文末（生产构建下的别名/逐 action 端到端、可计数执行端口的真实派发）。本卡以本仓库的运行时、SDK、CLI 和测试独立交付。历史依据为 T06F、B6R-03 和 MERGE-01 §1.3。验收对象是通过正常派发路径执行的一次工具调用。
 
+## 验收记录（2026-12-13）
+
+- 现状对账：授权返修实现与 `auth-core01-*` 测试入口均在。
+- L2 证据：`audit01-*` + `auth-core01-*` + `permission-profile*` + `merge01-*` 合跑 25 files（24 通过 / 1 个 audit01 失败见 AUDIT-REPAIR-01 卡）/ 181 passed。
+- 结论：维持 `implemented-unverified`（缺 L3 真实授权路径与 L4 人工验收；生产构建下的别名/逐 action 端到端仍待验）。
+- 下一步：真实工具调用走一次拒绝→批准→重跑路径。
+
 ## 已知缺口
 
 生产装配 application-runtime.ts 构造 ConfigurablePermissionPolicyEngine 时仅传 catalog 和 profileStore；policy-wrapper.ts 调用 decide 时缺少 action。parameter-authorization.ts 接收 toolName 却未据此过滤候选规则。引擎收到参数结果 ask 后仍可能按原基线 allow 返回。目录反向索引只含整工具映射，另存的逐 action 映射没有进入该索引。存储层用空参数试算并检查是否跳过评估，无法证明字段或条件有效。
