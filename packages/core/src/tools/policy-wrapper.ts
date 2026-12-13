@@ -80,6 +80,13 @@ export interface PolicyWrapperOptions {
     string,
     (argumentsJson: string, callId: string) => Promise<ToolCallResult>
   >;
+  /**
+   * TEMP-TOOL-01（2026-12-13）：同名工具兜底顺序表（fallback 形态临时工具）。
+   * 返回 null ⇒ 保持原始单实现行为；返回顺序表 ⇒ 按序尝试各实现（元素等于
+   * 目标工具名自身表示原始实现），首个成功即返回，全部失败返回末次错误。
+   * 每个实现各自回走完整权限裁决，兜底不构成权限绕行。
+   */
+  toolFallbackOrderProvider?: (toolName: string) => ReadonlyArray<string> | null;
   nowUnixSeconds: () => number;
   getCurrentMode: () => "ponder" | "assist" | "devolve";
   auditSink?: (event: ToolAuditEvent) => void;
@@ -486,7 +493,19 @@ export class PolicyWrapper implements ToolPort {
     toolName: string,
     argumentsJson: string,
     callId: string,
+    fallbackResolved = false,
   ): Promise<ToolCallResult> {
+    /**
+     * TEMP-TOOL-01：兜底顺序在实现分派之前展开。
+     * 嵌套防护：来自兜底链的调用 callId 带 "/fallback:" 标记 ⇒ 不再展开
+     * 其自身的兜底链，把 A→B→A 这类循环配置压成最多一层展开。
+     */
+    if (!fallbackResolved && !callId.includes("/fallback:")) {
+      const order = this.options.toolFallbackOrderProvider?.(toolName);
+      if (order !== null && order !== undefined && order.length >= 2) {
+        return await this.executeWithFallbackOrder(toolName, argumentsJson, callId, order);
+      }
+    }
     const builtinDescriptor = BUILTIN_TOOL_DESCRIPTORS.find(
       (descriptor) => descriptor.name === toolName,
     );
@@ -640,6 +659,48 @@ export class PolicyWrapper implements ToolPort {
       errorMessage: `工具 ${toolName} 未提供实现`,
       isIdempotencyConfirmed: false,
     };
+  }
+
+  /**
+   * TEMP-TOOL-01：按兜底顺序依次尝试实现；首个成功即返回，全部失败返回末次错误。
+   * 元素等于目标工具名自身 ⇒ 原始实现（跳过兜底再展开）；其他实现回走
+   * execute 完整裁决（权限/门禁/审计各自独立），失败的副作用结算由
+   * execute 内部照常处理。
+   */
+  private async executeWithFallbackOrder(
+    toolName: string,
+    argumentsJson: string,
+    callId: string,
+    order: ReadonlyArray<string>,
+  ): Promise<ToolCallResult> {
+    let lastError: ToolCallResult | null = null;
+    const visited = new Set<string>();
+    for (const implementation of order) {
+      if (visited.has(implementation)) continue;
+      visited.add(implementation);
+      const result =
+        implementation === toolName
+          ? await this.executeWithRetryOnAbort(toolName, argumentsJson, callId, true)
+          : await this.execute(
+              implementation,
+              argumentsJson,
+              `${callId}/fallback:${implementation}`,
+              new AbortController().signal,
+            );
+      if (result.kind === "success") {
+        return result;
+      }
+      lastError = result;
+    }
+    return (
+      lastError ?? {
+        kind: "error",
+        callId,
+        errorCode: "tool-execution-failed",
+        errorMessage: `工具 ${toolName} 的兜底顺序表为空`,
+        isIdempotencyConfirmed: false,
+      }
+    );
   }
 }
 

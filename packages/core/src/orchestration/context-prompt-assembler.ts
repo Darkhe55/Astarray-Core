@@ -92,6 +92,11 @@ export interface AssembleContextPromptInput {
   systemRulesText: string;
   /** 实验「需求膨胀器」（EXPAND-01）开启时传入的要求字段；缺省不注入。 */
   requirementExpansionInstruction?: string;
+  /**
+   * TEMP-TOOL-01（2026-12-13）：skill 提示词轨（各 skill 的 SKILL.md 正文合并）。
+   * 缺省/空串不注入该区块（旧行为不变）。
+   */
+  skillInstruction?: string;
   necessaryConditions: NecessaryContextCondition[];
   globalDecisionRecords: ContextPromptGlobalDecision[];
   activeFrontier: ContextPromptActiveFrontier | null;
@@ -130,6 +135,8 @@ export interface AssembledContextPrompt {
   promptText: string;
   /** 是否注入了需求膨胀器要求字段（实验开关的装配侧投影；假 provider 可缺省）。 */
   injectedRequirementExpansion?: boolean;
+  /** TEMP-TOOL-01：是否注入了 skill 提示词轨（缺省区块不注入 ⇒ undefined/false）。 */
+  injectedSkillInstruction?: boolean;
   /**
    * R14（2026-10-29）：**注入侧扫描标注**（只标注、不阻断）。
    * 由 `buildReadSideContentScanLabel` 在装配完成时计算；旧调用方忽略即可。
@@ -196,10 +203,17 @@ export function assembleContextPrompt(
     .map((condition) => condition.conditionIdentifier);
   const requirementExpansionInstruction = (input.requirementExpansionInstruction ?? "").trim();
   const injectedRequirementExpansion = requirementExpansionInstruction !== "";
+  const skillInstruction = (input.skillInstruction ?? "").trim();
+  const injectedSkillInstruction = skillInstruction !== "";
   const lines: string[] = ["[系统规则]", input.systemRulesText.trim(), ""];
   if (injectedRequirementExpansion) {
     lines.push("[需求膨胀器（实验）]");
     lines.push(requirementExpansionInstruction);
+    lines.push("");
+  }
+  if (injectedSkillInstruction) {
+    lines.push("[Skill 提示]");
+    lines.push(skillInstruction);
     lines.push("");
   }
   lines.push("[任务必要条件]");
@@ -361,6 +375,7 @@ export function assembleContextPrompt(
   return {
     promptText,
     injectedRequirementExpansion,
+    injectedSkillInstruction,
     estimatedPromptTokenCount,
     /**
      * SEC-02 通道 12 / R14（2026-10-29）：**注入侧扫描标注**。
@@ -398,6 +413,8 @@ export interface ContextPromptProviderOptions {
   mandatoryConditions?: NecessaryContextCondition[];
   /** 实验「需求膨胀器」（EXPAND-01）：返回要求字段文本；null/缺省不注入。 */
   requirementExpansionInstructionProvider?: () => Promise<string | null> | string | null;
+  /** TEMP-TOOL-01：skill 提示词轨文本；null/缺省不注入。 */
+  skillInstructionProvider?: () => Promise<string | null> | string | null;
   /**
    * WIRING-04-04（返修卡方案 C）：按 mission↔序列**精确映射**解析当前任务包。
    *
@@ -797,6 +814,11 @@ export function createContextPromptProvider(
         : {
             requirementExpansionInstruction:
               (await options.requirementExpansionInstructionProvider()) ?? undefined,
+          }),
+      ...(options.skillInstructionProvider === undefined
+        ? {}
+        : {
+            skillInstruction: (await options.skillInstructionProvider()) ?? undefined,
           }),
       necessaryConditions: options.mandatoryConditions ?? [],
       globalDecisionRecords: selection.selected.map((record) => ({

@@ -10,6 +10,7 @@
  * 不属于可配置权限，不进入目录、设置、帮助、导出、普通审计或模型描述。
  */
 import type { PermissionResult, ToolDescriptor } from "../core/types.js";
+import { DomainError } from "../core/errors.js";
 
 /**
  * EXEC-01-01（2026-11-09）：版本 1 → 2。
@@ -244,6 +245,51 @@ export class PermissionCapabilityCatalog {
 
   isToolMapped(toolName: string): boolean {
     return this.toolMappings.has(toolName);
+  }
+
+  /**
+   * TEMP-TOOL-01（2026-12-13）：临时工具的权限继承。
+   *
+   * 衍生/拓展/工作流形态的临时工具不自带权限映射（否则权限面会随 skill
+   * 静默扩张）。继承语义是**不放大**：新工具沿用被继承工具（或其步骤工具
+   * 并集）的能力集合，让既有授权/裁决直接生效。被继承工具未映射即拒绝，
+   * 因为无映射工具本身不可执行，继承它只会造出一个看似可注册的幽灵工具。
+   */
+  inheritToolMapping(input: {
+    toolName: string;
+    inheritFromToolNames: string[];
+  }): void {
+    if (input.inheritFromToolNames.length === 0) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `临时工具 ${input.toolName} 的权限继承源为空，拒绝登记`,
+      );
+    }
+    const merged = new Set<string>();
+    const mergedActions: Record<string, string[]> = {};
+    for (const base of input.inheritFromToolNames) {
+      const capabilityIds = this.toolMappings.get(base);
+      if (capabilityIds === undefined) {
+        throw new DomainError(
+          "temp-tool-invalid",
+          `临时工具 ${input.toolName} 的权限继承源 ${base} 未映射任何能力，拒绝登记`,
+        );
+      }
+      for (const capabilityId of capabilityIds) {
+        merged.add(capabilityId);
+      }
+      const actionMapping = this.actionMappings.get(base);
+      if (actionMapping !== undefined) {
+        for (const [action, ids] of Object.entries(actionMapping)) {
+          const existing = mergedActions[action] ?? [];
+          mergedActions[action] = [...new Set([...existing, ...ids])];
+        }
+      }
+    }
+    this.toolMappings.set(input.toolName, [...merged]);
+    if (Object.keys(mergedActions).length > 0) {
+      this.actionMappings.set(input.toolName, mergedActions);
+    }
   }
 
   /**

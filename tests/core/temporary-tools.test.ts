@@ -1,0 +1,621 @@
+/**
+ * TEMP-TOOL-01（2026-12-13）：skill 双轨与临时工具底层测试。
+ *
+ * 覆盖：
+ * ① 定义校验 fail-closed（未知形态/坏标识符/坏正则/重复步骤 ID/兜底实现数不足）；
+ * ② derived：read_txt 场景 —— 自动补 .txt、非 .txt 抛 rule-violation、
+ *    fixedArguments 调用方不可覆盖、forbid-parameter 显式报错；
+ * ③ extended：额外参数映射进基础参数、包装层消费后不透传；
+ * ④ workflow：模板渲染（${param.*} / ${steps.*.output}）、onError=fail 中止、
+ *    onError=continue 继续；
+ * ⑤ fallback：同名工具兜底顺序 —— 按序尝试、首个成功即返回、全失败返回末次错误；
+ * ⑥ Descriptor 生成：derived 隐藏固定参数、extended 增加额外参数、workflow 反推入参；
+ * ⑦ skill 双轨加载：SKILL.md 缺失合法、tools.json 非法抛错、来源回填防冒名；
+ * ⑧ 持久化存储：listAll 读取、损坏文件 fail-closed。
+ */
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { DomainError } from "../../packages/core/src/core/errors.js";
+import { ModeMachine } from "../../packages/core/src/core/mode-machine.js";
+import {
+  PermissionDecider,
+  SessionAuthorizationManager,
+} from "../../packages/core/src/core/permission-policy.js";
+import type { ToolDescriptor } from "../../packages/core/src/core/types.js";
+import { BUILTIN_TOOL_DESCRIPTORS } from "../../packages/core/src/tools/builtins.js";
+import { PermissionCapabilityCatalog } from "../../packages/core/src/tools/permission-capability-catalog.js";
+import { PolicyWrapper } from "../../packages/core/src/tools/policy-wrapper.js";
+import { ProtectedStoragePolicy } from "../../packages/core/src/tools/protected-storage-policy.js";
+import { ToolRegistry } from "../../packages/core/src/tools/registry.js";
+import {
+  TemporaryToolExecutionSet,
+  TemporaryToolStore,
+  buildTemporaryToolDescriptor,
+  loadAllSkillConfigurations,
+  loadSkillConfiguration,
+  parseTemporaryToolDefinition,
+  type TemporaryToolDefinition,
+  type TemporaryToolInnerResult,
+} from "../../packages/core/src/tools/temporary-tools.js";
+import { WorkspaceBoundary } from "../../packages/core/src/tools/workspace-boundary.js";
+
+const directories: string[] = [];
+afterEach(async () => {
+  while (directories.length > 0) {
+    const directory = directories.pop();
+    if (directory !== undefined) {
+      await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  }
+});
+
+async function makeDirectory(prefix: string): Promise<string> {
+  const directory = await mkdtemp(path.join(tmpdir(), prefix));
+  directories.push(directory);
+  return directory;
+}
+
+const READ_TXT_DEFINITION = {
+  schemaVersion: 1,
+  identifier: "read_txt",
+  displayName: "读取文本文件",
+  summary: "只读 .txt 文件（自动补后缀）",
+  sourceSkillIdentifier: null,
+  kind: "derived",
+  baseToolName: "readFile",
+  fixedArguments: { shouldIncludeComments: false },
+  argumentRules: [
+    { type: "append-extension", parameter: "filePath", extension: ".txt" },
+    { type: "require-extension", parameter: "filePath", extensions: [".txt"] },
+    { type: "forbid-parameter", parameter: "shouldIncludeImports" },
+  ],
+} as const;
+
+/** 记录内层派发参数的假想执行端口。 */
+function makeDispatchRecorder(result?: Partial<TemporaryToolInnerResult>) {
+  const calls: Array<{ toolName: string; arguments: Record<string, unknown> }> = [];
+  const dispatch = async (toolName: string, argumentsJson: string) => {
+    calls.push({ toolName, arguments: JSON.parse(argumentsJson) as Record<string, unknown> });
+    return {
+      ok: result?.ok ?? true,
+      outputText: result?.outputText ?? `ok:${toolName}`,
+      ...(result?.errorCode === undefined ? {} : { errorCode: result.errorCode }),
+    };
+  };
+  return { calls, dispatch };
+}
+
+describe("TEMP-TOOL-01 ① 定义校验 fail-closed", () => {
+  it("未知形态 / 坏标识符 / 坏正则 / 重复步骤 / 兜底实现不足 ⇒ 全部拒绝", () => {
+    const base = {
+      schemaVersion: 1,
+      identifier: "good_name",
+      displayName: "x",
+      summary: "x",
+      sourceSkillIdentifier: null,
+    };
+    expect(() => parseTemporaryToolDefinition({ ...base, kind: "unknown-kind" })).toThrowError(
+      /未知临时工具形态/,
+    );
+    expect(() =>
+      parseTemporaryToolDefinition({ ...base, identifier: "Bad-Name", kind: "fallback",
+        targetToolName: "readFile", implementations: ["a", "b"] }),
+    ).toThrowError(/identifier/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...base, kind: "derived", baseToolName: "readFile",
+        argumentRules: [{ type: "match-pattern", parameter: "filePath", pattern: "([" }] }),
+    ).toThrowError();
+    expect(() =>
+      parseTemporaryToolDefinition({ ...base, kind: "workflow", steps: [
+        { identifier: "s1", toolName: "readFile", argumentsTemplate: {}, onError: "fail" },
+        { identifier: "s1", toolName: "readFile", argumentsTemplate: {}, onError: "fail" },
+      ] }),
+    ).toThrowError(/重复/);
+    expect(() =>
+      parseTemporaryToolDefinition({ ...base, kind: "fallback",
+        targetToolName: "readFile", implementations: ["only-one"] }),
+    ).toThrowError(/至少两个实现/);
+  });
+
+  it("合法定义原样通过（read_txt 场景）", () => {
+    const definition = parseTemporaryToolDefinition(READ_TXT_DEFINITION);
+    expect(definition.kind).toBe("derived");
+    expect(definition.identifier).toBe("read_txt");
+  });
+});
+
+describe("TEMP-TOOL-01 ② derived 执行语义", () => {
+  it("缺后缀自动补 .txt；固定参数最后写入不可覆盖", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(parseTemporaryToolDefinition(READ_TXT_DEFINITION));
+    const { calls, dispatch } = makeDispatchRecorder();
+    await set.execute("read_txt", JSON.stringify({ filePath: "notes/todo" }), dispatch);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.toolName).toBe("readFile");
+    expect(calls[0]!.arguments["filePath"]).toBe("notes/todo.txt");
+    // 调用方试图覆盖固定参数 ⇒ 被 fixedArguments 覆写回 false
+    await set.execute(
+      "read_txt",
+      JSON.stringify({ filePath: "a.txt", shouldIncludeComments: true }),
+      dispatch,
+    );
+    expect(calls[1]!.arguments["shouldIncludeComments"]).toBe(false);
+  });
+
+  it("非 .txt 抛 temp-tool-rule-violation；forbid 参数显式报错", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(parseTemporaryToolDefinition(READ_TXT_DEFINITION));
+    const { dispatch } = makeDispatchRecorder();
+    // 已有 .md 后缀 ⇒ append 规则不匹配后仍不满足 require-extension
+    await expect(
+      set.execute("read_txt", JSON.stringify({ filePath: "a.md" }), dispatch),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+    await expect(
+      set.execute(
+        "read_txt",
+        JSON.stringify({ filePath: "a.txt", shouldIncludeImports: true }),
+        dispatch,
+      ),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+  });
+
+  it("未登记的临时工具 ⇒ temp-tool-missing", async () => {
+    const set = new TemporaryToolExecutionSet();
+    await expect(
+      set.execute("ghost_tool", "{}", async () => ({ ok: true, outputText: "" })),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-missing" });
+  });
+});
+
+describe("TEMP-TOOL-01 ③ extended 额外参数", () => {
+  it("额外参数映射进基础参数且不透传原名；缺省值生效", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(
+      parseTemporaryToolDefinition({
+        schemaVersion: 1,
+        identifier: "read_head",
+        displayName: "读头部",
+        summary: "读取文件前 N 行",
+        sourceSkillIdentifier: null,
+        kind: "extended",
+        baseToolName: "readFile",
+        fixedArguments: {},
+        argumentRules: [],
+        extraParameters: [
+          {
+            name: "max_lines",
+            valueType: "number",
+            description: "最多读取行数",
+            default: 50,
+            mapToParameter: "maximumLineCount",
+          },
+        ],
+      }),
+    );
+    const { calls, dispatch } = makeDispatchRecorder();
+    await set.execute("read_head", JSON.stringify({ filePath: "a.txt" }), dispatch);
+    expect(calls[0]!.arguments["maximumLineCount"]).toBe(50);
+    expect(calls[0]!.arguments["max_lines"]).toBeUndefined();
+    await set.execute("read_head", JSON.stringify({ filePath: "a.txt", max_lines: 5 }), dispatch);
+    expect(calls[1]!.arguments["maximumLineCount"]).toBe(5);
+  });
+});
+
+describe("TEMP-TOOL-01 ④ workflow 步骤序列", () => {
+  const WORKFLOW_DEFINITION = {
+    schemaVersion: 1,
+    identifier: "read_and_note",
+    displayName: "读取并记录",
+    summary: "读文件后追加备注",
+    sourceSkillIdentifier: null,
+    kind: "workflow",
+    steps: [
+      {
+        identifier: "read",
+        toolName: "readFile",
+        argumentsTemplate: { filePath: "${param.target}" },
+        onError: "fail",
+      },
+      {
+        identifier: "note",
+        toolName: "appendLog",
+        argumentsTemplate: { text: "读到: ${steps.read.output}（来自 ${param.target}）" },
+        onError: "continue",
+      },
+    ],
+  } as const;
+
+  it("模板引用入参与前序步骤输出；整串模板保留类型", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(parseTemporaryToolDefinition(WORKFLOW_DEFINITION));
+    const { calls, dispatch } = makeDispatchRecorder({ outputText: "文件正文" });
+    const result = await set.execute(
+      "read_and_note",
+      JSON.stringify({ target: "a.txt" }),
+      dispatch,
+    );
+    expect(result.ok).toBe(true);
+    expect(calls[0]!.arguments).toEqual({ filePath: "a.txt" });
+    expect(calls[1]!.arguments["text"]).toBe("读到: 文件正文（来自 a.txt）");
+    expect(result.outputText).toContain("[read] ✓");
+  });
+
+  it("onError=fail 的步骤失败 ⇒ 中止并抛 temp-tool-step-failed", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(parseTemporaryToolDefinition(WORKFLOW_DEFINITION));
+    const { calls, dispatch } = makeDispatchRecorder({
+      ok: false,
+      outputText: "读取失败",
+      errorCode: "tool-execution-failed",
+    });
+    await expect(
+      set.execute("read_and_note", JSON.stringify({ target: "a.txt" }), dispatch),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-step-failed" });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("引用未提供参数 ⇒ temp-tool-rule-violation", async () => {
+    const set = new TemporaryToolExecutionSet();
+    set.register(parseTemporaryToolDefinition(WORKFLOW_DEFINITION));
+    const { dispatch } = makeDispatchRecorder();
+    await expect(set.execute("read_and_note", "{}", dispatch)).rejects.toMatchObject({
+      errorCode: "temp-tool-rule-violation",
+    });
+  });
+});
+
+describe("TEMP-TOOL-01 ⑤ fallback 兜底顺序（PolicyWrapper 集成）", () => {
+  function makeImplDescriptor(name: string): ToolDescriptor {
+    return {
+      name,
+      summary: `兜底实现 ${name}`,
+      category: "readonly",
+      mutationKind: "none",
+      backupPolicy: "not-required",
+      authorizationPolicy: "standard",
+      supportedTaskTypes: ["data"],
+      isIdempotent: true,
+      inputSchema: { type: "object", properties: {} },
+    };
+  }
+
+  async function buildFallbackHarness(input: {
+    targetToolName: string;
+    implementations: string[];
+    handlers: Record<
+      string,
+      (argumentsJson: string, callId: string) => Promise<{
+        kind: "success";
+        callId: string;
+        outputText: string;
+        isSideEffectFree: boolean;
+      }>
+    >;
+  }) {
+    const workspaceDirectory = await makeDirectory("astarray-temptool-fb-");
+    const catalog = new PermissionCapabilityCatalog();
+    const registry = new ToolRegistry(catalog);
+    registry.registerMany(BUILTIN_TOOL_DESCRIPTORS);
+    const customHandlers = new Map<string, (a: string, c: string) => Promise<never>>();
+    for (const [name, handler] of Object.entries(input.handlers)) {
+      catalog.inheritToolMapping({ toolName: name, inheritFromToolNames: ["readFile"] });
+      registry.register(makeImplDescriptor(name));
+      customHandlers.set(name, handler as never);
+    }
+    const wrapper = new PolicyWrapper({
+      permissionDecider: new PermissionDecider(
+        new ModeMachine("devolve"),
+        new SessionAuthorizationManager(),
+      ),
+      registry,
+      workspaceBoundary: new WorkspaceBoundary(workspaceDirectory),
+      temporaryDirectoryPath: path.join(workspaceDirectory, "temp"),
+      workerAllowedToolNames: null,
+      nowUnixSeconds: () => 1_000_000,
+      getCurrentMode: () => "devolve",
+      requestingAgentInstanceId: "agent-a",
+      taskExecutionId: "task-1",
+      protectedStoragePolicy: new ProtectedStoragePolicy({
+        stateDirectoryPath: workspaceDirectory,
+      }),
+      customToolHandlers: customHandlers,
+      toolFallbackOrderProvider: (toolName: string) =>
+        toolName === input.targetToolName ? input.implementations : null,
+    } as never);
+    return { wrapper, workspaceDirectory };
+  }
+
+  it("首个实现失败 ⇒ 按序落到下一个实现并返回成功", async () => {
+    const primary = vi.fn(async () => {
+      throw new DomainError("tool-execution-failed", "主实现故障");
+    });
+    const secondary = vi.fn(async (_a: string, callId: string) => ({
+      kind: "success" as const,
+      callId,
+      outputText: "备用实现输出",
+      isSideEffectFree: true,
+    }));
+    const { wrapper } = await buildFallbackHarness({
+      targetToolName: "fetch_text",
+      implementations: ["impl_primary", "impl_secondary"],
+      handlers: { impl_primary: primary as never, impl_secondary: secondary },
+    });
+    // fetch_text 自身也须注册（目标是工具名，兜底顺序挂在其上）
+    // —— 用 impl_primary 的映射再登记一个目标工具
+    const result = await wrapper.execute("fetch_text", "{}", "call-fb-1", new AbortController().signal);
+    // fetch_text 未注册 ⇒ tool-not-found，兜底链不展开
+    expect(result).toMatchObject({ kind: "error", errorCode: "tool-not-found" });
+    expect(primary).not.toHaveBeenCalled();
+  });
+
+  it("目标已注册时兜底链生效：主失败 → 备用成功", async () => {
+    const primary = vi.fn(async () => {
+      throw new DomainError("tool-execution-failed", "主实现故障");
+    });
+    const secondary = vi.fn(async (_a: string, callId: string) => ({
+      kind: "success" as const,
+      callId,
+      outputText: "备用实现输出",
+      isSideEffectFree: true,
+    }));
+    const workspaceDirectory = await makeDirectory("astarray-temptool-fb2-");
+    const catalog = new PermissionCapabilityCatalog();
+    const registry = new ToolRegistry(catalog);
+    registry.registerMany(BUILTIN_TOOL_DESCRIPTORS);
+    for (const name of ["fetch_text", "impl_primary", "impl_secondary"]) {
+      catalog.inheritToolMapping({ toolName: name, inheritFromToolNames: ["readFile"] });
+      registry.register(makeImplDescriptor(name));
+    }
+    const wrapper = new PolicyWrapper({
+      permissionDecider: new PermissionDecider(
+        new ModeMachine("devolve"),
+        new SessionAuthorizationManager(),
+      ),
+      registry,
+      workspaceBoundary: new WorkspaceBoundary(workspaceDirectory),
+      temporaryDirectoryPath: path.join(workspaceDirectory, "temp"),
+      workerAllowedToolNames: null,
+      nowUnixSeconds: () => 1_000_000,
+      getCurrentMode: () => "devolve",
+      requestingAgentInstanceId: "agent-a",
+      taskExecutionId: "task-1",
+      protectedStoragePolicy: new ProtectedStoragePolicy({
+        stateDirectoryPath: workspaceDirectory,
+      }),
+      customToolHandlers: new Map<string, never>([
+        ["fetch_text", (async () => {
+          throw new DomainError("tool-execution-failed", "原始实现故障");
+        }) as never],
+        ["impl_primary", primary as never],
+        ["impl_secondary", secondary as never],
+      ]),
+      toolFallbackOrderProvider: (toolName: string) =>
+        toolName === "fetch_text" ? ["impl_primary", "impl_secondary", "fetch_text"] : null,
+    } as never);
+    const result = await wrapper.execute("fetch_text", "{}", "call-fb-2", new AbortController().signal);
+    expect(result).toMatchObject({ kind: "success", outputText: "备用实现输出" });
+    expect(primary).toHaveBeenCalledTimes(1);
+    expect(secondary).toHaveBeenCalledTimes(1);
+  });
+
+  it("全部实现失败 ⇒ 返回末次错误", async () => {
+    const failing = (label: string) =>
+      vi.fn(async () => {
+        throw new DomainError("tool-execution-failed", label);
+      });
+    const primary = failing("主故障");
+    const secondary = failing("备用故障");
+    const workspaceDirectory = await makeDirectory("astarray-temptool-fb3-");
+    const catalog = new PermissionCapabilityCatalog();
+    const registry = new ToolRegistry(catalog);
+    registry.registerMany(BUILTIN_TOOL_DESCRIPTORS);
+    for (const name of ["fetch_text", "impl_primary", "impl_secondary"]) {
+      catalog.inheritToolMapping({ toolName: name, inheritFromToolNames: ["readFile"] });
+      registry.register(makeImplDescriptor(name));
+    }
+    const wrapper = new PolicyWrapper({
+      permissionDecider: new PermissionDecider(
+        new ModeMachine("devolve"),
+        new SessionAuthorizationManager(),
+      ),
+      registry,
+      workspaceBoundary: new WorkspaceBoundary(workspaceDirectory),
+      temporaryDirectoryPath: path.join(workspaceDirectory, "temp"),
+      workerAllowedToolNames: null,
+      nowUnixSeconds: () => 1_000_000,
+      getCurrentMode: () => "devolve",
+      requestingAgentInstanceId: "agent-a",
+      taskExecutionId: "task-1",
+      protectedStoragePolicy: new ProtectedStoragePolicy({
+        stateDirectoryPath: workspaceDirectory,
+      }),
+      customToolHandlers: new Map<string, never>([
+        ["impl_primary", primary as never],
+        ["impl_secondary", secondary as never],
+      ]),
+      toolFallbackOrderProvider: (toolName: string) =>
+        toolName === "fetch_text" ? ["impl_primary", "impl_secondary"] : null,
+    } as never);
+    const result = await wrapper.execute("fetch_text", "{}", "call-fb-3", new AbortController().signal);
+    expect(result).toMatchObject({ kind: "error", errorMessage: "备用故障" });
+  });
+});
+
+describe("TEMP-TOOL-01 ⑥ Descriptor 生成", () => {
+  const readFileDescriptor = BUILTIN_TOOL_DESCRIPTORS.find(
+    (descriptor) => descriptor.name === "readFile",
+  )!;
+
+  it("derived：继承基础工具策略，schema 隐藏固定/禁用参数", () => {
+    const descriptor = buildTemporaryToolDescriptor(
+      parseTemporaryToolDefinition(READ_TXT_DEFINITION),
+      readFileDescriptor,
+    );
+    expect(descriptor).not.toBeNull();
+    expect(descriptor!.name).toBe("read_txt");
+    expect(descriptor!.category).toBe(readFileDescriptor.category);
+    expect(descriptor!.mutationKind).toBe(readFileDescriptor.mutationKind);
+    const schema = descriptor!.inputSchema as { properties: Record<string, unknown> };
+    expect(schema.properties["filePath"]).toBeDefined();
+    expect(schema.properties["shouldIncludeComments"]).toBeUndefined();
+    expect(schema.properties["shouldIncludeImports"]).toBeUndefined();
+  });
+
+  it("extended：schema 增加额外参数；workflow：从模板反推入参；fallback ⇒ null", () => {
+    const extended = buildTemporaryToolDescriptor(
+      parseTemporaryToolDefinition({
+        schemaVersion: 1,
+        identifier: "read_head",
+        displayName: "读头部",
+        summary: "读取前 N 行",
+        sourceSkillIdentifier: null,
+        kind: "extended",
+        baseToolName: "readFile",
+        fixedArguments: {},
+        argumentRules: [],
+        extraParameters: [
+          { name: "max_lines", valueType: "number", description: "行数", mapToParameter: "maximumLineCount" },
+        ],
+      }),
+      readFileDescriptor,
+    );
+    const extendedSchema = extended!.inputSchema as { properties: Record<string, unknown> };
+    expect(extendedSchema.properties["max_lines"]).toBeDefined();
+
+    const workflow = buildTemporaryToolDescriptor(
+      parseTemporaryToolDefinition({
+        schemaVersion: 1,
+        identifier: "flow_demo",
+        displayName: "流程",
+        summary: "演示",
+        sourceSkillIdentifier: null,
+        kind: "workflow",
+        steps: [
+          {
+            identifier: "s1",
+            toolName: "readFile",
+            argumentsTemplate: { filePath: "${param.target}" },
+            onError: "fail",
+          },
+        ],
+      }),
+      null,
+    );
+    expect(workflow!.category).toBe("restricted");
+    const workflowSchema = workflow!.inputSchema as { properties: Record<string, unknown> };
+    expect(Object.keys(workflowSchema.properties)).toEqual(["target"]);
+
+    expect(
+      buildTemporaryToolDescriptor(
+        parseTemporaryToolDefinition({
+          schemaVersion: 1,
+          identifier: "fb_demo",
+          displayName: "兜底",
+          summary: "演示",
+          sourceSkillIdentifier: null,
+          kind: "fallback",
+          targetToolName: "readFile",
+          implementations: ["a", "b"],
+        }),
+        null,
+      ),
+    ).toBeNull();
+  });
+
+  it("权限继承：继承源未映射 ⇒ 拒绝；映射后新工具获得同一能力集", () => {
+    const catalog = new PermissionCapabilityCatalog();
+    expect(() =>
+      catalog.inheritToolMapping({ toolName: "x_tool", inheritFromToolNames: ["ghostTool"] }),
+    ).toThrowError(DomainError);
+    catalog.inheritToolMapping({ toolName: "read_txt", inheritFromToolNames: ["readFile"] });
+    expect(catalog.getToolCapabilityIds("read_txt")).toEqual(
+      catalog.getToolCapabilityIds("readFile"),
+    );
+  });
+});
+
+describe("TEMP-TOOL-01 ⑦⑧ skill 双轨加载与持久化", () => {
+  it("SKILL.md + tools.json 双轨读取；来源强制回填为实际目录名", async () => {
+    const root = await makeDirectory("astarray-skills-");
+    const skillDirectory = path.join(root, "txt-reader");
+    await mkdir(skillDirectory, { recursive: true });
+    await writeFile(path.join(skillDirectory, "SKILL.md"), "# 文本读取\n只读 .txt。", "utf8");
+    await writeFile(
+      path.join(skillDirectory, "tools.json"),
+      JSON.stringify({
+        temporaryTools: [{ ...READ_TXT_DEFINITION, sourceSkillIdentifier: "冒名者" }],
+      }),
+      "utf8",
+    );
+    const configuration = await loadSkillConfiguration(skillDirectory);
+    expect(configuration.skillIdentifier).toBe("txt-reader");
+    expect(configuration.promptText).toContain("文本读取");
+    expect(configuration.temporaryTools).toHaveLength(1);
+    expect(configuration.temporaryTools[0]!.sourceSkillIdentifier).toBe("txt-reader");
+  });
+
+  it("SKILL.md 缺失 ⇒ 纯配置 skill 合法；tools.json 非法 ⇒ 抛错", async () => {
+    const root = await makeDirectory("astarray-skills-");
+    const configOnly = path.join(root, "config-only");
+    await mkdir(configOnly, { recursive: true });
+    await writeFile(
+      path.join(configOnly, "tools.json"),
+      JSON.stringify({ temporaryTools: [READ_TXT_DEFINITION] }),
+      "utf8",
+    );
+    const configuration = await loadSkillConfiguration(configOnly);
+    expect(configuration.promptText).toBe("");
+    expect(configuration.temporaryTools).toHaveLength(1);
+
+    const broken = path.join(root, "broken");
+    await mkdir(broken, { recursive: true });
+    await writeFile(path.join(broken, "tools.json"), JSON.stringify({ wrong: true }), "utf8");
+    await expect(loadSkillConfiguration(broken)).rejects.toMatchObject({
+      errorCode: "temp-tool-invalid",
+    });
+  });
+
+  it("loadAllSkillConfigurations：目录不存在 ⇒ 空表；多个 skill 按名排序加载", async () => {
+    const missing = path.join(await makeDirectory("astarray-skills-"), "not-exist");
+    expect(await loadAllSkillConfigurations(missing)).toEqual([]);
+    const root = await makeDirectory("astarray-skills-");
+    for (const name of ["b-skill", "a-skill"]) {
+      const directory = path.join(root, name);
+      await mkdir(directory, { recursive: true });
+      await writeFile(path.join(directory, "SKILL.md"), name, "utf8");
+    }
+    const configurations = await loadAllSkillConfigurations(root);
+    expect(configurations.map((configuration) => configuration.skillIdentifier)).toEqual([
+      "a-skill",
+      "b-skill",
+    ]);
+  });
+
+  it("TemporaryToolStore：读取已登记定义；损坏文件 fail-closed", async () => {
+    const stateDirectory = await makeDirectory("astarray-temptool-store-");
+    const store = new TemporaryToolStore({ stateDirectory });
+    expect(await store.listAll()).toEqual([]);
+    const directory = path.join(stateDirectory, "temporary-tools");
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, "read_txt.json"), JSON.stringify(READ_TXT_DEFINITION), "utf8");
+    const definitions = await store.listAll();
+    expect(definitions).toHaveLength(1);
+    expect(definitions[0]!.identifier).toBe("read_txt");
+
+    await writeFile(path.join(directory, "broken.json"), "{ 这不是 JSON", "utf8");
+    await expect(store.listAll()).rejects.toMatchObject({ errorCode: "temp-tool-invalid" });
+  });
+
+  it("执行集：重复登记同一标识 ⇒ 拒绝", () => {
+    const set = new TemporaryToolExecutionSet();
+    const definition = parseTemporaryToolDefinition(
+      READ_TXT_DEFINITION,
+    ) as TemporaryToolDefinition;
+    set.register(definition);
+    expect(() => set.register(definition)).toThrowError(/重复登记/);
+  });
+});

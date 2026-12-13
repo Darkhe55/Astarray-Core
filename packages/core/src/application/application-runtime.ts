@@ -52,6 +52,12 @@ import {
   executePaintCompose,
   type PaintComposeToolContext,
 } from "../tools/paint-tool.js";
+import {
+  TemporaryToolExecutionSet,
+  TemporaryToolStore,
+  buildTemporaryToolDescriptor,
+  loadAllSkillConfigurations,
+} from "../tools/temporary-tools.js";
 import { WorkspaceBoundary } from "../tools/workspace-boundary.js";
 import { FolderGrantStore } from "../orchestration/folder-grant-store.js";
 import { detectFileSystemCaseSensitivity } from "../tools/cross-platform-path-canonicalization.js";
@@ -1244,7 +1250,13 @@ export async function createApplicationRuntime(
     algorithmVersion: "diagnostic-cluster-v1",
     isEnabled: options.isDiagnosticClusteringEnabled === true,
   });
-  const registry = new ToolRegistry();
+  /**
+   * TEMP-TOOL-01（2026-12-13）：权限目录单实例 —— 注册表（注册校验）与
+   * 权限组存储/策略引擎（执行裁决）共用同一目录，否则临时工具的权限继承
+   * 只对一边生效。
+   */
+  const permissionCatalog = new PermissionCapabilityCatalog();
+  const registry = new ToolRegistry(permissionCatalog);
   /** REPAIR（T07E-04）：预算控制器单实例，注册/执行/读取路径共用。 */
   const taskChainCumulativeBudgetController = new TaskChainCumulativeBudgetController({
     stateBaseDirectory: stateDirectory,
@@ -1277,6 +1289,52 @@ export async function createApplicationRuntime(
   registry.register(GOAL_PROPOSAL_TOOL_DESCRIPTOR, { isHiddenFromPreview: true });
   /** WIRING-04-05：回访工具单独注册（非内置描述符，走自定义处理器）。 */
   registry.register(RECALL_CLOSED_CONTEXT_TOOL_DESCRIPTOR, { isHiddenFromPreview: true });
+  /**
+   * TEMP-TOOL-01（2026-12-13）：skill 双轨与临时工具登记。
+   *
+   * 定义来源：`<stateDirectory>/skills/<id>/tools.json`（skill 配置轨）与
+   * `<stateDirectory>/temporary-tools/*.json`（程序化登记）。定义非法即抛
+   * （fail-closed：宁可启动失败并点名问题 skill，也不静默跳过半个工具面）。
+   * 权限不放大：derived/extended 继承基础工具映射，workflow 取步骤工具映射并集；
+   * 两者都要求继承源已映射，否则拒绝登记。
+   */
+  const temporaryToolExecutionSet = new TemporaryToolExecutionSet();
+  const skillConfigurations = await loadAllSkillConfigurations(
+    path.join(stateDirectory, "skills"),
+  );
+  const temporaryToolDefinitions = [
+    ...skillConfigurations.flatMap((configuration) => configuration.temporaryTools),
+    ...(await new TemporaryToolStore({ stateDirectory }).listAll()),
+  ];
+  /** 提示词轨：各 skill 的 SKILL.md 正文（合并后注入上下文；启动时快照，改动需重启会话生效）。 */
+  const skillPromptInstructionText = skillConfigurations
+    .map((configuration) => configuration.promptText.trim())
+    .filter((text) => text.length > 0)
+    .join("\n\n");
+  for (const definition of temporaryToolDefinitions) {
+    if (definition.kind === "fallback") {
+      // 兜底顺序不生成 Descriptor（目标工具名保持原注册），只登记顺序表。
+      temporaryToolExecutionSet.register(definition);
+      continue;
+    }
+    const inheritSources =
+      definition.kind === "workflow"
+        ? [...new Set(definition.steps.map((step) => step.toolName))]
+        : [definition.baseToolName];
+    permissionCatalog.inheritToolMapping({
+      toolName: definition.identifier,
+      inheritFromToolNames: inheritSources,
+    });
+    const descriptor = buildTemporaryToolDescriptor(
+      definition,
+      definition.kind === "workflow"
+        ? null
+        : registry.getDescriptor(definition.baseToolName) ?? null,
+    );
+    if (descriptor === null) continue;
+    registry.register(descriptor);
+    temporaryToolExecutionSet.register(definition);
+  }
   // AUTH-SCOPE-03：范围判定只使用显式登记的工程根，不再隐式读取 cwd。
   const registeredProjectRoots: RegisteredProjectRoot[] = [
     {
@@ -1625,7 +1683,6 @@ export async function createApplicationRuntime(
     /** EXEC-01-02：把"是否已尝试探测"传下去，区分"未装配"与"探测未命中"。 */
     isSandboxBackendDetectionAttempted: options.isSandboxBackendAutoDetected === true,
   });
-  const permissionCatalog = new PermissionCapabilityCatalog();
   const permissionProfileStore = new PermissionProfileStore({
     baseDirectory: stateDirectory,
     catalog: permissionCatalog,
@@ -3402,6 +3459,12 @@ export async function createApplicationRuntime(
           ? REQUIREMENT_EXPANDER_INSTRUCTION
           : null;
       },
+      /**
+       * TEMP-TOOL-01：skill 提示词轨（启动时快照的 SKILL.md 合并文本）。
+       * 空串 ⇒ 不注入；skill 提示词改动需重启会话生效（启动时一次性加载）。
+       */
+      skillInstructionProvider: () =>
+        skillPromptInstructionText === "" ? null : skillPromptInstructionText,
       mandatoryConditions: options.mandatoryContextConditions,
       /**
        * WIRING-04-05：只注入**显式请求并登记**的回访块；
@@ -4077,7 +4140,66 @@ export async function createApplicationRuntime(
         nowIso: new Date().toISOString(),
       });
     };
-    return new PolicyWrapper({
+    /**
+     * TEMP-TOOL-01：临时工具处理器（本 wrapper 实例的内层派发回引用）。
+     * 内层调用一律回走本实例 execute —— 每个步骤/基础工具各自重新裁决权限，
+     * 临时工具不构成权限绕行。嵌套深度以 callId 标记计数，防 A→B→A 循环。
+     */
+    let policyWrapperInstance: PolicyWrapper | null = null;
+    const temporaryToolHandlers = new Map<
+      string,
+      (argumentsJson: string, callId: string) => Promise<ToolCallResult>
+    >();
+    for (const definition of temporaryToolExecutionSet.listExecutable()) {
+      const identifier = definition.identifier;
+      temporaryToolHandlers.set(identifier, async (argumentsJson, callId) => {
+        const wrapper = policyWrapperInstance;
+        if (wrapper === null) {
+          return {
+            kind: "error",
+            callId,
+            errorCode: "tool-execution-failed",
+            errorMessage: "临时工具执行端口尚未就绪",
+            isIdempotencyConfirmed: false,
+          };
+        }
+        const nestedDepth = (callId.match(/\/inner:/g) ?? []).length;
+        if (nestedDepth >= 8) {
+          throw new DomainError("temp-tool-invalid", "临时工具嵌套调用深度超限（疑似循环引用）");
+        }
+        const innerResult = await temporaryToolExecutionSet.execute(
+          identifier,
+          argumentsJson,
+          async (innerToolName, innerArgumentsJson) => {
+            const result = await wrapper.execute(
+              innerToolName,
+              innerArgumentsJson,
+              `${callId}/inner:${innerToolName}`,
+              new AbortController().signal,
+            );
+            return result.kind === "success"
+              ? { ok: true, outputText: result.outputText }
+              : { ok: false, outputText: result.errorMessage, errorCode: result.errorCode };
+          },
+        );
+        return {
+          kind: "success",
+          callId,
+          outputText: innerResult.outputText,
+          isSideEffectFree: false,
+        };
+      });
+    }
+    const mergedCustomToolHandlers = (() => {
+      if (temporaryToolHandlers.size === 0) return input.customToolHandlers;
+      const merged = new Map(input.customToolHandlers ?? []);
+      for (const [toolName, handler] of temporaryToolHandlers) {
+        // 既有显式处理器优先（同名冲突不静默覆盖装配方意图）
+        if (!merged.has(toolName)) merged.set(toolName, handler);
+      }
+      return merged;
+    })();
+    const policyWrapper = new PolicyWrapper({
       permissionDecider,
       registry,
       workspaceBoundary: taskWorkspaceBoundary,
@@ -4250,9 +4372,12 @@ export async function createApplicationRuntime(
       ...(input.taskChainIdentifier === undefined
         ? {}
         : { taskChainIdentifier: input.taskChainIdentifier }),
-      ...(input.customToolHandlers === undefined
+      ...(mergedCustomToolHandlers === undefined
         ? {}
-        : { customToolHandlers: input.customToolHandlers }),
+        : { customToolHandlers: mergedCustomToolHandlers }),
+      /** TEMP-TOOL-01：同名工具兜底顺序（无配置返回 null，行为完全不变）。 */
+      toolFallbackOrderProvider: (toolName) =>
+        temporaryToolExecutionSet.fallbackOrderFor(toolName),
       nowUnixSeconds: () => Math.floor(Date.now() / 1000),
       getCurrentMode: () => modeMachine.getCurrentMode(),
       auditSink: undefined,
@@ -4326,6 +4451,8 @@ export async function createApplicationRuntime(
         ? resolveEffectivePermissionProfileReferenceNow
         : null,
     });
+    policyWrapperInstance = policyWrapper;
+    return policyWrapper;
   };
 
   /**
