@@ -503,6 +503,14 @@ export interface PublicApplicationOptions {
   startupRecoveryPolicy?: StartupRecoveryPolicy;
   /** 启动后自动执行恢复（默认 false；策略关闭时仍不会恢复）。 */
   isStartupRecoveryOnBootEnabled?: boolean;
+  /**
+   * 2026-12-15（P3）：长任务周期汇报阈值（毫秒）。
+   *
+   * mission 连续运行超过该时长即由主 Agent 生成一次进展汇报
+   * （进展/安排/问题），并允许其顺带取消确需调整的下级任务。
+   * 缺省 5 小时；`<= 0` 关闭。重启后按"上次汇报时刻"续算，不重复汇报。
+   */
+  longRunReportThresholdMs?: number;
   mode: AgentMode;
   /** 运行时选择：mock（离线）或 provider（真实 Provider，T07D-R2）。 */
   runtime?: "mock" | "provider";

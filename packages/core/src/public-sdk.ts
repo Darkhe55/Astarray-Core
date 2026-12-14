@@ -11,6 +11,7 @@ import { AgentCreationRegistry } from "./orchestration/agent-parent-binding-stor
 import { AgentProfileRegistry } from "./orchestration/agent-profile-registry.js";
 import { toolNamesAllowedByDefault } from "./orchestration/permission-tool-mapping.js";
 import { PermissionCapabilityCatalog } from "./tools/permission-capability-catalog.js";
+import { LongRunReportStore } from "./orchestration/long-run-report-store.js";
 import type { AgentRole } from "./core/types.js";
 import { CollaborationInboxStore } from "./orchestration/collaboration-inbox-store.js";
 import { ArtifactManifestStore } from "./orchestration/artifact-manifest-store.js";
@@ -2717,7 +2718,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         options.crossProjectHumanEditGuard ?? createCrossProjectHumanEditGuard(),
       installationInquiryRegistry,
       permissionAskDefaultLifetimeSeconds: options.permissionAskDefaultLifetimeSeconds ?? null,
+      ...(options.longRunReportThresholdMs === undefined
+        ? {}
+        : { longRunReportThresholdMs: options.longRunReportThresholdMs }),
     });
+    facade.startLongRunReportMonitor();
     monitoringDeliveryFacade = facade;
     return facade;
   }
@@ -2960,6 +2965,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       }>;
       /** astarray-dev：本门面安装的原始请求/返回存储（null/缺省 ⇒ 未安装）；shutdown 时卸载并 flush。 */
       rawExchangeStore?: RawExchangeStore | null;
+      /** 2026-12-15（P3）：长任务周期汇报阈值（毫秒；缺省 5 小时；<=0 关闭）。 */
+      longRunReportThresholdMs?: number;
   /**
    * G4（2026-11-08 第 281 轮）：**工具公开用法登记**（缺省空 ⇒ 不注入任何说明）。
    *
@@ -2971,6 +2978,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   ) {
     this.statusPollIntervalMilliseconds =
       options.statusPollIntervalMilliseconds ?? 25;
+    this.longRunReportThresholdMs =
+      options.longRunReportThresholdMs ?? 5 * 60 * 60 * 1000;
     this.stateDirectory = options.stateDirectory ?? null;
     this.modelCandidates = options.modelCandidates ?? [];
     this.rawExchangeStore = options.rawExchangeStore ?? null;
@@ -3126,6 +3135,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private readonly inFlightPolls = new Set<Promise<void>>();
   private readonly listeners = new Set<(event: PublicAstarrayEvent) => void>();
   private readonly statusPollIntervalMilliseconds: number;
+  /** 2026-12-15（P3）：长任务周期汇报阈值（毫秒；<=0 关闭）。 */
+  private readonly longRunReportThresholdMs: number;
+  /** 2026-12-15（P3）：长任务周期汇报定时器（unref；shutdown 清除）。 */
+  private longRunReportTimer: ReturnType<typeof setInterval> | null = null;
   private isClosedFlag = false;
 
   get isClosed(): boolean {
@@ -8128,11 +8141,179 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return await this.getFolderGrantStore().evaluate(input);
   }
 
+  /**
+   * 2026-12-15（P3）：长任务周期汇报监视（由 create() 启动）。
+   *
+   * 每 60s 扫描一次 mission 摘要：连续运行超阈值 ⇒ 主 Agent 只读回合生成
+   * 一次「进展/安排/问题」汇报（落成主 Agent 回复气泡），并允许其顺带取消
+   * 确需调整的下级任务。unref 定时器，不拖住进程退出。
+   */
+  private startLongRunReportMonitor(): void {
+    if (this.longRunReportThresholdMs <= 0 || this.stateDirectory === null) return;
+    if (this.longRunReportTimer !== null) return;
+    this.longRunReportTimer = setInterval(() => {
+      void this.runLongRunReportSweep().catch(() => undefined);
+    }, 60_000);
+    this.longRunReportTimer.unref();
+  }
+
+  /** 手动触发一次长任务汇报扫描（定时器之外的宿主/测试入口）。 */
+  async runLongRunReportSweep(): Promise<void> {
+    const stateDirectory = this.stateDirectory;
+    if (stateDirectory === null || this.longRunReportThresholdMs <= 0) return;
+    const missionsDirectory = path.join(stateDirectory, "missions");
+    const entries = await fs
+      .readdir(missionsDirectory, { withFileTypes: true })
+      .catch(() => null);
+    if (entries === null) return;
+    const store = new LongRunReportStore({ stateDirectory });
+    const reportedAtByMission = await store.readAll();
+    const nowMs = Date.now();
+    for (const entry of entries) {
+      /** mission-main-* 是主 Agent 回复类记录，不产生汇报对象。 */
+      if (
+        !entry.isDirectory() ||
+        !entry.name.startsWith("mission-") ||
+        entry.name.startsWith("mission-main-")
+      ) {
+        continue;
+      }
+      const summary = await fs
+        .readFile(path.join(missionsDirectory, entry.name, "summary.json"), "utf8")
+        .then(
+          (raw) =>
+            JSON.parse(raw) as {
+              status?: unknown;
+              createdAtIso?: unknown;
+              prompt?: unknown;
+              projectIdentifier?: unknown;
+              conversationIdentifier?: unknown;
+            },
+        )
+        .catch(() => null);
+      if (summary === null || summary.status !== "running") continue;
+      if (typeof summary.createdAtIso !== "string") continue;
+      const createdAtMs = Date.parse(summary.createdAtIso);
+      if (!Number.isFinite(createdAtMs)) continue;
+      const reportedAtIso = reportedAtByMission[entry.name];
+      const baselineMs =
+        reportedAtIso === undefined ? createdAtMs : Date.parse(reportedAtIso);
+      if (!Number.isFinite(baselineMs)) continue;
+      if (nowMs - baselineMs < this.longRunReportThresholdMs) continue;
+      /**
+       * 先落汇报时刻再生成：模型故障也不会在下一扫描周期风暴重试
+       * （下一轮仍按阈值后移，不会每 60s 打一次）。
+       */
+      await store
+        .markReported(entry.name, new Date(nowMs).toISOString())
+        .catch(() => undefined);
+      await this.produceLongRunReport({
+        missionIdentifier: entry.name,
+        promptText: typeof summary.prompt === "string" ? summary.prompt : "",
+        ...(typeof summary.projectIdentifier === "string"
+          ? { projectIdentifier: summary.projectIdentifier }
+          : {}),
+        ...(typeof summary.conversationIdentifier === "string"
+          ? { conversationIdentifier: summary.conversationIdentifier }
+          : {}),
+        elapsedMs: nowMs - createdAtMs,
+      }).catch(() => undefined);
+    }
+  }
+
+  private async produceLongRunReport(input: {
+    readonly missionIdentifier: string;
+    readonly promptText: string;
+    readonly projectIdentifier?: string;
+    readonly conversationIdentifier?: string;
+    readonly elapsedMs: number;
+  }): Promise<void> {
+    const sessionId = "long-run-report";
+    if (!this.sessionStates.has(sessionId)) {
+      this.createSession({ sessionId, mode: this.runtime.controller.getCurrentMode() });
+    }
+    const elapsedHours = (input.elapsedMs / 3_600_000).toFixed(1);
+    const prompt =
+      "长任务周期汇报：任务 " +
+      input.missionIdentifier +
+      "（" +
+      input.promptText.slice(0, 200) +
+      "）已连续运行 " +
+      elapsedHours +
+      " 小时，目前仍在执行。" +
+      "请向用户汇报：目前进展、接下来的安排、需要用户决定的问题（只写这三类，不带下级执行细节）。" +
+      "如确需取消某个下级任务来纠正方向，只输出一行 JSON：" +
+      '{"report":"汇报正文","cancelMissionIdentifiers":["mission-..."]}；否则直接输出汇报正文。';
+    const decision = await this.runMainAgentDecision({
+      sessionId,
+      prompt,
+      ...(input.projectIdentifier === undefined
+        ? {}
+        : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === undefined
+        ? {}
+        : { conversationIdentifier: input.conversationIdentifier }),
+    });
+    const raw = decision.answerText.trim();
+    if (raw === "") return;
+    let reportText = raw;
+    let cancelMissionIdentifiers: string[] = [];
+    const jsonStart = raw.indexOf("{");
+    const jsonEnd = raw.lastIndexOf("}");
+    if (jsonStart >= 0 && jsonEnd > jsonStart) {
+      try {
+        const parsed = JSON.parse(raw.slice(jsonStart, jsonEnd + 1)) as {
+          report?: unknown;
+          cancelMissionIdentifiers?: unknown;
+        };
+        if (typeof parsed.report === "string" && parsed.report.trim() !== "") {
+          reportText = parsed.report.trim();
+          if (Array.isArray(parsed.cancelMissionIdentifiers)) {
+            cancelMissionIdentifiers = parsed.cancelMissionIdentifiers.filter(
+              (identifier): identifier is string =>
+                typeof identifier === "string" &&
+                identifier.startsWith("mission-") &&
+                /** 汇报调整对象是下级任务；不得取消被汇报的任务本身。 */
+                identifier !== input.missionIdentifier,
+            );
+          }
+        }
+      } catch {
+        /* 非 JSON 按纯文本汇报 */
+      }
+    }
+    for (const cancelMissionIdentifier of cancelMissionIdentifiers) {
+      await this.runtime.controller
+        .cancelMission(cancelMissionIdentifier)
+        .catch(() => undefined);
+    }
+    await this.submitMainAgentReply({
+      sessionId,
+      prompt:
+        "长任务周期汇报（" +
+        input.missionIdentifier +
+        "，已运行 " +
+        elapsedHours +
+        " 小时）",
+      replyText: reportText,
+      ...(input.projectIdentifier === undefined
+        ? {}
+        : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === undefined
+        ? {}
+        : { conversationIdentifier: input.conversationIdentifier }),
+    });
+  }
+
   async shutdown(): Promise<void> {
     if (this.isClosedFlag) {
       return;
     }
     this.isClosedFlag = true;
+    if (this.longRunReportTimer !== null) {
+      clearInterval(this.longRunReportTimer);
+      this.longRunReportTimer = null;
+    }
     /**
      * astarray-dev：卸载本门面安装的原始请求/返回接收方并 flush 排队写入。
      * 不卸载的话，门面关闭后同进程的运行时记录仍会写入本门面的状态目录。
