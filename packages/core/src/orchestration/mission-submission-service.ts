@@ -56,6 +56,11 @@ export interface MissionSubmissionInputData {
   targetAgentDisplayName?: string;
   targetAgentHierarchyLevel?: number;
   targetAgentParentIdentifier?: string | null;
+  /**
+   * 2026-12-14（P1 工具授权接线）：上级授予目标 Agent 的工具白名单。
+   * 仅在指定了目标 Agent 时生效；缺省保持旧行为（不收窄）。
+   */
+  allowedToolNames?: ReadonlyArray<string>;
   goalIdentifier?: string;
 }
 
@@ -88,6 +93,7 @@ export interface MissionSubmissionServicePorts {
     targetAgentDisplayName?: string;
     targetAgentHierarchyLevel?: number;
     targetAgentParentIdentifier?: string | null;
+    allowedToolNames?: ReadonlyArray<string>;
     goalIdentifier?: string;
   }): Promise<string>;
   registerTaskRecord(taskIdentifier: string, record: MissionTaskRecordData): void;
@@ -272,6 +278,9 @@ export class MissionSubmissionService {
       ...(input.targetAgentParentIdentifier === undefined
         ? {}
         : { targetAgentParentIdentifier: input.targetAgentParentIdentifier }),
+      ...(input.allowedToolNames === undefined
+        ? {}
+        : { allowedToolNames: input.allowedToolNames }),
       ...(input.goalIdentifier === undefined ? {} : { goalIdentifier: input.goalIdentifier }),
     });
     ports.assertOpen();

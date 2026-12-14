@@ -357,6 +357,12 @@ export interface MissionOrchestratorOptions {
   agentIdentityProfile?: AgentIdentityProfile;
   /** 2026-12-02（S4）：只读工具白名单（主/次级只允许这些工具）。 */
   readonlyToolNames?: ReadonlyArray<string>;
+  /**
+   * 2026-12-14（P1）：上级对本次 mission 的工具授权（无身份档案时的兜底）。
+   * 身份档案自带 allowedToolNames 时以档案为准；本字段只覆盖"授权存在、
+   * 目标 Agent 未命名"的规划链提交，避免授权被丢弃后静默放开全部工具。
+   */
+  delegatedToolNames?: ReadonlyArray<string>;
   /** 2026-12-02（S4）：委托端口；次级/主 Agent 通过 agent.delegate 派发子任务。 */
   delegationPort?: {
     delegate(input: {
@@ -1730,11 +1736,20 @@ export class MissionOrchestrator {
     const identity = options.agentIdentityProfile;
     const isDelegatingLayer =
       identity !== undefined && identity.hierarchyLevel <= 2 && this.options.delegationPort !== undefined;
+    /**
+     * 2026-12-15（P2）：三级可在任务量/难度超出单链时创建四级并行加速。
+     * 三级**保留上级授予的工具面**（不切只读），只额外获得委托三件套；
+     * 四级及以下不再下发（委派链最深四级）。
+     */
+    const canSpawnQuaternary =
+      identity !== undefined && identity.hierarchyLevel === 3 && this.options.delegationPort !== undefined;
     const readonlyNames = new Set(this.options.readonlyToolNames ?? []);
     const grantedNames =
-      identity?.allowedToolNames === undefined
-        ? null
-        : new Set(identity.allowedToolNames);
+      identity?.allowedToolNames !== undefined
+        ? new Set(identity.allowedToolNames)
+        : this.options.delegatedToolNames !== undefined
+          ? new Set(this.options.delegatedToolNames)
+          : null;
     const filteredDescriptors = isDelegatingLayer
       ? (options.availableToolDescriptors ?? []).filter((descriptor) =>
           readonlyNames.has(descriptor.name),
@@ -1744,11 +1759,11 @@ export class MissionOrchestrator {
           grantedNames === null ? null : [...grantedNames],
         );
     const delegationDescriptor =
-      isDelegatingLayer
+      isDelegatingLayer || canSpawnQuaternary
         ? {
             name: "agent.delegate",
             summary:
-              "把一个或多个子任务派发给下级 Agent；主 Agent 用它分派，次级 Agent 用它创建/派发三级 Agent。",
+              "把一个或多个子任务派发给下级 Agent；主 Agent 用它分派，次级 Agent 用它创建/派发三级 Agent，三级 Agent 用它创建四级 Agent 并行加速。",
             category: "restricted" as const,
             mutationKind: "none" as const,
             backupPolicy: "not-required" as const,
@@ -1918,12 +1933,13 @@ export class MissionOrchestrator {
       ...(this.options.indexedToolSurface == null
         ? {}
         : { indexedToolSurface: this.options.indexedToolSurface }),
-      ...(delegationDescriptor === null
-        ? {}
-        : {
-            availableToolDescriptors: [...filteredDescriptors, ...delegationDescriptors],
-            toolPort: wrappedToolPort,
-          }),
+      /**
+       * 2026-12-14（P1 修正）：过滤后的工具面**必须生效**。
+       * 此前 availableToolDescriptors 只在有委托工具时才覆盖，三级 Worker 的
+       * 白名单（身份档案 / mission 级兜底授权）被整体丢弃 ⇒ 静默全量。
+       */
+      availableToolDescriptors: [...filteredDescriptors, ...delegationDescriptors],
+      ...(delegationDescriptor === null ? {} : { toolPort: wrappedToolPort }),
       /**
        * G5（第 233 轮）：早停**只记录、不续跑**（本增量行为中性）。
        * 上游若自带回调则一并转发。

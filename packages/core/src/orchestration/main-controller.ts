@@ -1039,6 +1039,10 @@ export class MainController {
   private readonly missionTargetAgentIdentifiers = new Map<string, string>();
   /** 2026-12-02：本次 mission 的对话身份（提示词用）。 */
   private readonly missionAgentIdentityProfiles = new Map<string, AgentIdentityProfile>();
+  /** 2026-12-14（P1）：上级对本 mission 的工具授权（无身份档案时兜底收窄 Worker 工具面）。 */
+  private readonly missionDelegatedToolNames = new Map<string, ReadonlyArray<string>>();
+  /** 2026-12-15（P2）：各 mission 经 agent.delegate 派生的直属子 mission（manage 权限边界）。 */
+  private readonly delegatedChildMissionIdentifiers = new Map<string, Set<string>>();
 
   /** GUI-03-02：按 mission 解析所属项目（只读；未知返回 null）。 */
   getMissionProjectIdentifier(missionId: string): string | null {
@@ -1437,6 +1441,12 @@ export class MainController {
       readonly targetAgentInstanceIdentifier?: string;
       /** 2026-12-02：对话身份（显示名/层级/上级）。 */
       readonly agentIdentityProfile?: AgentIdentityProfile;
+      /**
+       * 2026-12-14（P1）：上级授予的工具白名单。
+       * 有身份档案时解析进档案的 allowedToolNames；无档案时作为 mission 级
+       * 兜底授权交给编排器收窄 Worker 工具面。缺省不收窄（旧行为）。
+       */
+      readonly requestedDelegatedToolNames?: ReadonlyArray<string>;
       readonly sessionIdentifier?: string;
       /**
        * ALIGN-01-01：显式指定的**稳定会话**标识。
@@ -1768,7 +1778,26 @@ export class MainController {
       );
     }
     if (options?.agentIdentityProfile !== undefined) {
-      this.missionAgentIdentityProfiles.set(missionId, options.agentIdentityProfile);
+      const profile = options.agentIdentityProfile;
+      this.missionAgentIdentityProfiles.set(
+        missionId,
+        options?.requestedDelegatedToolNames === undefined
+          ? profile
+          : {
+              ...profile,
+              allowedToolNames: resolveDelegatedToolScope({
+                hierarchyLevel: profile.hierarchyLevel,
+                requestedToolNames: options.requestedDelegatedToolNames,
+                readonlyToolNames: toolNamesAllowedByDefault(
+                  new PermissionCapabilityCatalog(),
+                  "assist",
+                ),
+              }),
+            },
+      );
+    }
+    if (options?.requestedDelegatedToolNames !== undefined) {
+      this.missionDelegatedToolNames.set(missionId, options.requestedDelegatedToolNames);
     }
     const preparedLease = await this.options.missionRuntimePreparer?.({
       missionId,
@@ -5878,9 +5907,13 @@ export class MainController {
       ...(this.missionAgentIdentityProfiles.has(missionId)
         ? { agentIdentityProfile: this.missionAgentIdentityProfiles.get(missionId) }
         : {}),
+      ...(this.missionDelegatedToolNames.has(missionId)
+        ? { delegatedToolNames: this.missionDelegatedToolNames.get(missionId) }
+        : {}),
       readonlyToolNames: this.getMainAgentToolProjection(),
       delegationPort: {
         delegate: async (delegateInput) => {
+          const delegatorProfile = this.missionAgentIdentityProfiles.get(missionId) ?? null;
           const missionIdentifiers: string[] = [];
           for (const task of delegateInput.tasks) {
             const profile =
@@ -5890,6 +5923,27 @@ export class MainController {
                 : await this.options.agentProfileResolver(
                     task.targetAgentInstanceIdentifier,
                   ).catch(() => null);
+            /**
+             * 2026-12-15（P2）：三级（及以下）委派链**只允许指向下一级**。
+             * 三级 ⇒ 四级；不得越级回派或平级互派。主/次级保持既有行为。
+             */
+            if (
+              delegatorProfile !== null &&
+              delegatorProfile.hierarchyLevel >= 3 &&
+              profile !== null &&
+              profile.hierarchyLevel !== delegatorProfile.hierarchyLevel + 1
+            ) {
+              throw new DomainError(
+                "invalid-task-chain",
+                "L" +
+                  String(delegatorProfile.hierarchyLevel) +
+                  " Agent 只能派发给 L" +
+                  String(delegatorProfile.hierarchyLevel + 1) +
+                  " Agent（目标实际为 L" +
+                  String(profile.hierarchyLevel) +
+                  "）。",
+              );
+            }
             const childMissionIdentifier = await this.handleUserMessage(task.description, {
               ...(this.missionProjectIdentifiers.get(missionId) === undefined
                 ? {}
@@ -5918,13 +5972,32 @@ export class MainController {
                     },
                   }),
             });
+            let children = this.delegatedChildMissionIdentifiers.get(missionId);
+            if (children === undefined) {
+              children = new Set<string>();
+              this.delegatedChildMissionIdentifiers.set(missionId, children);
+            }
+            children.add(childMissionIdentifier);
             missionIdentifiers.push(childMissionIdentifier);
           }
           return { missionIdentifiers };
         },
         manage: async (manageInput) => {
           const cancelled: string[] = [];
+          const ownedChildren = this.delegatedChildMissionIdentifiers.get(missionId);
+          /**
+           * 2026-12-15（P2）：三级（及以下）只能管理**自己派生**的直属子 mission；
+           * 非直属标识直接不收（返回里不会出现），不越权取消他人任务。
+           */
+          const restrictToOwned =
+            (this.missionAgentIdentityProfiles.get(missionId)?.hierarchyLevel ?? 1) >= 3;
           for (const childMissionIdentifier of manageInput.missionIdentifiers) {
+            if (
+              restrictToOwned &&
+              (ownedChildren === undefined || !ownedChildren.has(childMissionIdentifier))
+            ) {
+              continue;
+            }
             await this.cancelMission(childMissionIdentifier).catch(() => undefined);
             cancelled.push(childMissionIdentifier);
           }
@@ -6284,6 +6357,9 @@ export class MainController {
       failureThreshold: this.options.failureThreshold,
       ...(this.missionAgentIdentityProfiles.has(missionId)
         ? { agentIdentityProfile: this.missionAgentIdentityProfiles.get(missionId) }
+        : {}),
+      ...(this.missionDelegatedToolNames.has(missionId)
+        ? { delegatedToolNames: this.missionDelegatedToolNames.get(missionId) }
         : {}),
       ...(this.options.lessonDeliveryPorts === undefined
         ? {}

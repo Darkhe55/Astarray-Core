@@ -13,6 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.setConfig({ testTimeout: 60_000 });
 
 import { AstarrayApplicationFacade } from "../../../packages/core/src/public-sdk.js";
+import { AgentProfileRegistry } from "../../../packages/core/src/orchestration/agent-profile-registry.js";
+import { AgentCreationRegistry } from "../../../packages/core/src/orchestration/agent-parent-binding-store.js";
 import {
   OPENAI_COMPATIBLE_PROVIDER_ID,
   createOpenAiCompatibleProviderRegistration,
@@ -53,7 +55,7 @@ beforeEach(async () => {
           tasks: [
             {
               description: "读取 README",
-              allowedToolNames: ["read_file"],
+              allowedToolNames: ["readFile"],
             },
           ],
         },
@@ -67,6 +69,18 @@ beforeEach(async () => {
         },
         { text: "完成 A" },
         { text: "完成 B" },
+        {
+          decision: "delegate",
+          groups: [
+            {
+              title: "无授权组",
+              description: "只读检查",
+              targetSecondary: "agent-secondary",
+            },
+          ],
+        },
+        { tasks: [{ description: "只读检查 README" }] },
+        { text: "子任务完成" },
       ];
       const payload = payloads[Math.min(responseIndex, payloads.length - 1)] ?? payloads[0]!;
       responseIndex += 1;
@@ -238,6 +252,154 @@ describe("多级会话端到端", () => {
         targetAgentHierarchyLevel: 1,
       });
       expect(requestBodies.some((body) => body.includes("上一轮真实回答"))).toBe(true);
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
+
+  /**
+   * 2026-12-14（P1）：次级规划给出的 allowedToolNames 必须直达三级 Worker 工具面；
+   * 修复前该字段在 submitTask 处被丢弃，三级静默拿到全部工具。
+   */
+  /** 只统计**包含指定任务描述**的请求（三级 Worker 回合），排除主决策/次级规划回合。 */
+  function collectRequestedToolNames(taskDescription: string): ReadonlyArray<string> {
+    const names = new Set<string>();
+    for (const body of requestBodies) {
+      if (!body.includes(taskDescription)) continue;
+      try {
+        const parsed = JSON.parse(body) as {
+          tools?: ReadonlyArray<{ function?: { name?: unknown } }>;
+        };
+        for (const tool of parsed.tools ?? []) {
+          if (typeof tool.function?.name === "string") names.add(tool.function.name);
+        }
+      } catch {
+        /* 非 JSON 请求体忽略 */
+      }
+    }
+    return [...names];
+  }
+
+  /** 子 mission 异步启动：轮询直到三级 Worker 的请求出现（其请求必含任务描述）。 */
+  async function waitForTertiaryRequest(
+    taskDescription: string,
+  ): Promise<ReadonlyArray<string>> {
+    const deadline = Date.now() + 10_000;
+    let toolNames = collectRequestedToolNames(taskDescription);
+    while (toolNames.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      toolNames = collectRequestedToolNames(taskDescription);
+    }
+    return toolNames;
+  }
+
+  it("次级规划授权直达三级 Worker（不出现写工具）", async () => {
+    const facade = await createFacade();
+    try {
+      facade.createSession({ sessionId: "session-scope", mode: "assist" });
+      responseIndex = 3;
+      requestBodies.length = 0;
+      const turn = await facade.submitConversationTurn({
+        sessionId: "session-scope",
+        prompt: "整理文档",
+        conversationIdentifier: "conv-scope",
+        targetAgentHierarchyLevel: 1,
+      });
+      expect(turn.kind).toBe("delegated");
+      const toolNames = await waitForTertiaryRequest("读取 README");
+      expect(toolNames.length).toBeGreaterThan(0);
+      expect(toolNames).toContain("readFile");
+      expect(toolNames).not.toContain("writeFileTemporary");
+      expect(toolNames).not.toContain("createProjectFile");
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
+
+  it("次级未给授权时三级 fail-closed 到只读工具面", async () => {
+    const facade = await createFacade();
+    try {
+      facade.createSession({ sessionId: "session-scope-default", mode: "assist" });
+      responseIndex = 9;
+      requestBodies.length = 0;
+      const turn = await facade.submitConversationTurn({
+        sessionId: "session-scope-default",
+        prompt: "只读检查",
+        conversationIdentifier: "conv-scope-default",
+        targetAgentHierarchyLevel: 1,
+      });
+      expect(turn.kind).toBe("delegated");
+      const toolNames = await waitForTertiaryRequest("只读检查 README");
+      expect(toolNames.length).toBeGreaterThan(0);
+      expect(toolNames).not.toContain("writeFileTemporary");
+      expect(toolNames).not.toContain("createProjectFile");
+      expect(toolNames).not.toContain("processExecution");
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
+
+  /**
+   * 2026-12-15（P2）：三级可在任务量/难度超出单链时创建四级并行加速。
+   * 三级保留上级授予的工具面并额外获得 delegate/spawn/manage；四级不再下发。
+   */
+  it("三级 Worker 获得委托三件套且保留授予工具，四级不再下发", async () => {
+    const registry = new AgentProfileRegistry({ stateDirectory });
+    await registry.register({
+      agentInstanceIdentifier: "agent-l3",
+      projectIdentifier: null,
+      displayName: "三级甲",
+      hierarchyLevel: 3,
+      parentAgentInstanceIdentifier: "agent-secondary",
+      modelIdentifier: null,
+    });
+    await registry.register({
+      agentInstanceIdentifier: "agent-l4",
+      projectIdentifier: null,
+      displayName: "四级甲",
+      hierarchyLevel: 4,
+      parentAgentInstanceIdentifier: "agent-l3",
+      modelIdentifier: null,
+    });
+    /** 投递校验走创建登记处：两个主体都登记为已创建。 */
+    const creationRegistry = new AgentCreationRegistry({ stateDirectory });
+    await creationRegistry.registerCreatedAgent({
+      agentInstanceId: "agent-l3",
+      createdByAgentInstanceId: "agent-secondary",
+    });
+    await creationRegistry.registerCreatedAgent({
+      agentInstanceId: "agent-l4",
+      createdByAgentInstanceId: "agent-l3",
+    });
+    const facade = await createFacade();
+    try {
+      facade.createSession({ sessionId: "session-l3", mode: "assist" });
+      requestBodies.length = 0;
+      await facade.submitTask({
+        sessionId: "session-l3",
+        taskIdentifier: "task-l3",
+        prompt: "三级任务正文标记",
+        targetAgentInstanceIdentifier: "agent-l3",
+        allowedToolNames: ["readFile"],
+      });
+      const l3ToolNames = await waitForTertiaryRequest("三级任务正文标记");
+      expect(l3ToolNames).toContain("readFile");
+      expect(l3ToolNames).toContain("agent.delegate");
+      expect(l3ToolNames).toContain("agent.spawn");
+      expect(l3ToolNames).toContain("agent.manage");
+
+      await facade.submitTask({
+        sessionId: "session-l3",
+        taskIdentifier: "task-l4",
+        prompt: "四级任务正文标记",
+        targetAgentInstanceIdentifier: "agent-l4",
+        allowedToolNames: ["readFile"],
+      });
+      const l4ToolNames = await waitForTertiaryRequest("四级任务正文标记");
+      expect(l4ToolNames).toContain("readFile");
+      expect(l4ToolNames).not.toContain("agent.delegate");
+      expect(l4ToolNames).not.toContain("agent.spawn");
+      expect(l4ToolNames).not.toContain("agent.manage");
     } finally {
       await facade.shutdown().catch(() => undefined);
     }

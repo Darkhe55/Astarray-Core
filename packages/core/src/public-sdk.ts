@@ -9,6 +9,8 @@ import type { ToolPublicDocumentationRegistryEntry } from "./tools/tool-public-d
 import { promises as fs } from "node:fs";
 import { AgentCreationRegistry } from "./orchestration/agent-parent-binding-store.js";
 import { AgentProfileRegistry } from "./orchestration/agent-profile-registry.js";
+import { toolNamesAllowedByDefault } from "./orchestration/permission-tool-mapping.js";
+import { PermissionCapabilityCatalog } from "./tools/permission-capability-catalog.js";
 import type { AgentRole } from "./core/types.js";
 import { CollaborationInboxStore } from "./orchestration/collaboration-inbox-store.js";
 import { ArtifactManifestStore } from "./orchestration/artifact-manifest-store.js";
@@ -4567,6 +4569,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
                   };
             return await this.runtime.controller.handleUserMessage(input.prompt, {
               sessionIdentifier: input.sessionId,
+              /**
+               * 2026-12-14（P1）：授权原样交给控制器解析（有档案挂档案、
+               * 无档案走 mission 级兜底），不在门面各自为政。
+               */
+              ...(input.allowedToolNames === undefined
+                ? {}
+                : { requestedDelegatedToolNames: input.allowedToolNames }),
               ...(input.projectIdentifier === undefined
                 ? {}
                 : { projectIdentifier: input.projectIdentifier }),
@@ -6912,6 +6921,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               taskIdentifier:
                 "gui-plan-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
               prompt: plannedTask.description,
+              /**
+               * 2026-12-14（P1）：次级规划的授权**直达**三级 Worker；
+               * 次级未给授权时 fail-closed 到只读白名单，不再静默放开全部工具。
+               */
+              allowedToolNames:
+                plannedTask.allowedToolNames ??
+                toolNamesAllowedByDefault(new PermissionCapabilityCatalog(), "assist"),
               ...(input.projectIdentifier === undefined
                 ? {}
                 : { projectIdentifier: input.projectIdentifier }),
@@ -7013,6 +7029,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     targetAgentDisplayName?: string;
     targetAgentHierarchyLevel?: number;
     targetAgentParentIdentifier?: string | null;
+    /**
+     * 2026-12-14（P1 工具授权接线）：上级授予目标 Agent 的工具白名单。
+     * 给出时目标 Worker 只暴露这些工具（编排器再与真实工具表求交）；
+     * 缺省保持旧行为（不收窄），仅委托/规划链路应显式传入。
+     */
+    allowedToolNames?: ReadonlyArray<string>;
     /**
      * R81（2026-10-31）：本次 mission **归属的目标**（创建时绑定）。
      *
