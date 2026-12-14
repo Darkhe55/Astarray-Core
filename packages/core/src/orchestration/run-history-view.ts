@@ -85,7 +85,10 @@ export const RUN_HISTORY_EVENT_KINDS: ReadonlyArray<RunHistoryEventKind> = [
   "resume-boundary",
 ];
 
-/** 事件种类的**稳定文本标签**（状态不只靠颜色，卡内 §4）。 */
+/**
+ * 事件种类的**稳定文本标签**（状态不只靠颜色，卡内 §4）。
+ * checkpoint / resume-boundary 已退役（2026-12-14）：标签仅为正确展示旧文件保留。
+ */
 const EVENT_KIND_LABELS: Readonly<Record<RunHistoryEventKind, string>> = {
   "tool-call": "工具调用",
   "tool-failure": "工具失败",

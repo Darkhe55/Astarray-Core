@@ -17,13 +17,23 @@ import { redactSensitiveText } from "./diagnostic-event-store.js";
 
 import { writeAtomicJson } from "../infra/atomic-json.js";
 
-/** 事件种类（覆盖卡内 §2 要求的最小集合）。 */
+/**
+ * 事件种类（覆盖卡内 §2 要求的最小集合）。
+ *
+ * 2026-12-14（用户裁决）：`checkpoint` / `resume-boundary` **正式退役**——
+ * 从未有写入方（HISTORY-01 卡如实记录的采集面缺口），恢复可见性已由
+ * continuation 断点卡（会话内续接）与 recovery-checkpoint（机器对账）覆盖。
+ * 两个成员仅**为读取旧文件保留**（含下方的 resume 开段语义与视图层标签/计数，
+ * 属兼容代码而非死代码）；不再新增任何写入方，也不把 recovery 事实镜像进来。
+ */
 export type RunHistoryEventKind =
   | "tool-call"
   | "tool-failure"
   | "model-note"
   | "reasoning-note"
+  /** @deprecated 只为读取旧文件保留；不再产生新事件（2026-12-14 退役）。 */
   | "checkpoint"
+  /** @deprecated 只为读取旧文件保留；不再产生新事件（2026-12-14 退役）。 */
   | "resume-boundary";
 
 /** 一条历史事件（`payloadJson` 已序列化，避免存任意对象）。 */
@@ -184,6 +194,7 @@ export class RunHistoryStore {
       events: [...segment.events],
     }));
 
+    /** resume-boundary 已退役（2026-12-14）：开段语义仅为兼容旧文件/外部写入保留。 */
     if (input.event.kind === "resume-boundary" || segments.length === 0) {
       segments.push({
         segmentRevision: segments.length + 1,
