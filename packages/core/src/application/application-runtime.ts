@@ -4953,11 +4953,42 @@ export async function createApplicationRuntime(
    * 需要真实 worker 运行时；未配置时保持旧行为（单节点 + 摘要如实标注）。
    */
   const planningWorkerRuntimeFactory = options.workerRuntimeFactory;
+  /**
+   * TOOL-INDEX-01 三期（2026-12-14）：索引模式的常驻工具名解析（装配层单点）。
+   *
+   * 二期只把常驻名透传到 tool-loop，但 worker 的候选描述符来自
+   * `resolveToolDescriptors(task)`（= 任务子集），权限允许集来自
+   * `task.toolNames` —— 规划器几乎不会把 searchTools/describeTools 分配给任务节点，
+   * 于是常驻名 ∉ 候选集，tool-loop 按 fail-closed 抛 `indexed-surface-invalid`，
+   * 索引模式端到端必坏。现由装配层把常驻工具**并入候选描述符与权限允许集**
+   * （仅索引模式；未注册名不并入 —— 仍由 tool-loop fail-closed 兜住配置错误）。
+   */
+  const indexedResidentToolNames: readonly string[] | null =
+    options.toolSurfaceMode === "indexed"
+      ? (options.indexedSurfaceInitialToolNames ?? [
+          SEARCH_TOOLS_TOOL_DESCRIPTOR.name,
+          DESCRIBE_TOOLS_TOOL_DESCRIPTOR.name,
+        ])
+      : null;
   const taskDecompositionDraftProvider =
     options.isModelTaskPlanningEnabled === true &&
     planningWorkerRuntimeFactory !== undefined
       ? createModelBackedTaskDecompositionProvider({
-          availableToolNames: registry.getFullDescriptors().map((descriptor) => descriptor.name),
+          /**
+           * TOOL-INDEX-01 三期：索引模式下常驻索引工具不进规划器的授权菜单 ——
+           * worker 由装配层常驻授予（见 indexedResidentToolNames），把它们列进
+           * 菜单只是噪音并诱导规划器把基础设施当成任务工具分配。校验侧
+           * （main-controller 的 availableToolNames）仍用全量名单，模型即便
+           * 写出这些名字也不会被判非法降级。
+           */
+          availableToolNames: registry
+            .getFullDescriptors()
+            .filter(
+              (descriptor) =>
+                indexedResidentToolNames === null ||
+                !indexedResidentToolNames.includes(descriptor.name),
+            )
+            .map((descriptor) => descriptor.name),
           runtimeFactory: (plannerAgentInstanceIdentifier) =>
             planningWorkerRuntimeFactory(
               plannerAgentInstanceIdentifier,
@@ -6004,17 +6035,15 @@ const controller = new MainController({
     /**
      * TOOL-INDEX-01 二期：索引式工具面（可选；缺省全量声明）。
      * 常驻集默认 searchTools/describeTools；别名解析回代表元（登记面一致）。
+     * 三期：常驻名与 indexedResidentToolNames 同源（单点解析，避免两处漂移）。
      */
     indexedToolSurface:
-      options.toolSurfaceMode === "indexed"
-        ? {
-            initialToolNames: options.indexedSurfaceInitialToolNames ?? [
-              "searchTools",
-              "describeTools",
-            ],
+      indexedResidentToolNames === null
+        ? null
+        : {
+            initialToolNames: indexedResidentToolNames,
             resolveToolName: (name: string) => registry.resolveAlias(name) ?? name,
-          }
-        : null,
+          },
     isMainAgentProposalAutoSubmitEnabled: options.isMainAgentProposalAutoSubmitEnabled,
     secondaryDispatchLoop,
     tertiaryLifecycleController,
@@ -6070,6 +6099,19 @@ const controller = new MainController({
        * 不落盘；已分配仍照常走权限裁决（deny 即拒绝）。绝不全局自动追加。
        */
       const effectiveAllowedToolNames = new Set(allowedToolNames);
+      /**
+       * TOOL-INDEX-01 三期：索引模式的常驻工具（searchTools/describeTools）由
+       * 装配层常驻授权 —— 它们是索引模式的基础设施，不属于"任务工具子集"语义；
+       * 只读元数据能力 tool.index.read 在内置 profile 默认 allow。
+       * 未注册名不并入（配置错误由 tool-loop 的 indexed-surface-invalid 兜住）。
+       */
+      if (indexedResidentToolNames !== null) {
+        for (const residentName of indexedResidentToolNames) {
+          if (registry.getDescriptor(residentName) !== undefined) {
+            effectiveAllowedToolNames.add(residentName);
+          }
+        }
+      }
       const goalProposalHandler = createGoalProposalToolHandler({
         isGoalModeActivated: () => isGoalModeActivated,
         missionIdentifier,
@@ -6304,6 +6346,22 @@ const controller = new MainController({
        */
       if (isGoalModeActivated) {
         descriptors.push(GOAL_PROPOSAL_TOOL_DESCRIPTOR);
+      }
+      /**
+       * TOOL-INDEX-01 三期：索引模式的常驻工具必须进 worker 候选描述符 ——
+       * 否则常驻名 ∉ 候选集，tool-loop 按 fail-closed 抛 indexed-surface-invalid。
+       * 仅索引模式追加；未注册名跳过（配置错误仍由 tool-loop 兜住）。
+       */
+      if (indexedResidentToolNames !== null) {
+        for (const residentName of indexedResidentToolNames) {
+          if (descriptors.some((descriptor) => descriptor.name === residentName)) {
+            continue;
+          }
+          const residentDescriptor = registry.getDescriptor(residentName);
+          if (residentDescriptor !== undefined) {
+            descriptors.push(residentDescriptor);
+          }
+        }
       }
       return descriptors;
     },

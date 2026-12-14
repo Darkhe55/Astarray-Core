@@ -64,6 +64,13 @@ const TOOL_NAME_CLASS: Record<string, SensitiveOperationClass> = {
     // G3a（第 215 轮）：内置证据工具。此前未登记 ⇒ 被判 unknown ⇒ 走安装门禁被 fail-closed 拒绝；
     // 其网络检索由权限能力 network.read 管辖，不需安装门禁。
     factVerification: "network-access",
+  /**
+   * TOOL-INDEX-01 三期（2026-12-14）：索引查询工具此前未登记 ⇒ 被判 unknown ⇒
+   * 走安装门禁被 fail-closed 拒绝（与 WIRING-04-05 回访工具同型缺陷）。
+   * 它们只读本地工具索引元数据，属**状态查询**，不应进入安装门禁。
+   */
+  searchTools: "state-query",
+  describeTools: "state-query",
   gitReadonlyView: "git-readonly",
 };
 
