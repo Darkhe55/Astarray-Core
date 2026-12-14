@@ -1863,6 +1863,81 @@ describe("TEMP-TOOL-01 ⑯ 隔离更强形态与时序触发器：定义解析 f
     });
     expect(legal.triggers?.[0]?.eventSource).toBe("mission");
   });
+
+  it("delivery 解析：错挂事件/坏 mode/缺项目/agentInstanceId 错挂 ⇒ 拒；合法声明透传", () => {
+    const base = {
+      schemaVersion: 1,
+      identifier: "delivery_tool",
+      displayName: "投递",
+      summary: "投递",
+      sourceSkillIdentifier: null,
+      kind: "derived",
+      baseToolName: "readFile",
+      fixedArguments: {},
+      argumentRules: [],
+    } as const;
+    const scheduleTrigger = {
+      event: "on-schedule",
+      toolName: "readFile",
+      argumentsTemplate: {},
+      onError: "ignore",
+      intervalMilliseconds: 1000,
+    } as const;
+    /** 执行管线内的触发器有调用方上下文，delivery 只允许时序触发器。 */
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        triggers: [
+          {
+            event: "after-success",
+            toolName: "readFile",
+            argumentsTemplate: {},
+            onError: "ignore",
+            delivery: { mode: "user", projectIdentifier: "p-1" },
+          },
+        ],
+      }),
+    ).toThrowError(/delivery 只允许挂在 on-schedule\/on-event/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        triggers: [
+          { ...scheduleTrigger, delivery: { mode: "broadcast", projectIdentifier: "p-1" } },
+        ],
+      }),
+    ).toThrowError(/delivery\.mode 必须是 user\/agent/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        triggers: [{ ...scheduleTrigger, delivery: { mode: "user" } }],
+      }),
+    ).toThrowError(/delivery\.projectIdentifier 必填/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        triggers: [
+          {
+            ...scheduleTrigger,
+            delivery: { mode: "user", projectIdentifier: "p-1", agentInstanceId: "agent-x" },
+          },
+        ],
+      }),
+    ).toThrowError(/agentInstanceId 只在 mode=agent 时有意义/);
+    const legal = parseTemporaryToolDefinition({
+      ...base,
+      triggers: [
+        {
+          ...scheduleTrigger,
+          delivery: { mode: "agent", projectIdentifier: "p-1", label: "每日天气" },
+        },
+      ],
+    });
+    expect(legal.triggers?.[0]?.delivery).toEqual({
+      mode: "agent",
+      projectIdentifier: "p-1",
+      label: "每日天气",
+    });
+  });
 });
 
 describe("TEMP-TOOL-01 ⑰ 隔离更强形态：执行语义", () => {
@@ -2280,5 +2355,121 @@ describe("TEMP-TOOL-01 ⑱ 时序触发器调度器（on-schedule / on-event）"
     const found = TemporaryToolTriggerScheduler.listScheduledTriggers([definition]);
     expect(found).toHaveLength(1);
     expect(found[0]?.trigger.event).toBe("on-schedule");
+  });
+
+  it("delivery：成功结果经 deliverySink 投递；未声明 delivery 的成功保持静默", async () => {
+    const deliveries: Array<{
+      toolIdentifier: string;
+      delivery: { mode: string; projectIdentifier: string; label?: string };
+      outputText: string;
+    }> = [];
+    const withDelivery = parseTemporaryToolDefinition({
+      ...base,
+      identifier: "sched_deliver",
+      triggers: [
+        {
+          event: "on-event",
+          toolName: "taskSequenceStatus",
+          argumentsTemplate: {},
+          onError: "ignore",
+          eventSource: "src",
+          delivery: { mode: "user", projectIdentifier: "p-1", label: "每日天气" },
+        },
+      ],
+    });
+    const silent = parseTemporaryToolDefinition({
+      ...base,
+      identifier: "sched_silent",
+      triggers: [
+        {
+          event: "on-event",
+          toolName: "readFile",
+          argumentsTemplate: {},
+          onError: "ignore",
+          eventSource: "src",
+        },
+      ],
+    });
+    const source = makeFakeEventSource();
+    const scheduler = new TemporaryToolTriggerScheduler({
+      definitions: [withDelivery, silent],
+      dispatchInner: async (toolName) => ({ ok: true, outputText: `结果:${toolName}` }),
+      eventSourcePort: source.port,
+      deliverySink: (entry) => {
+        deliveries.push(entry);
+      },
+      nowIso: () => "2026-12-14T00:00:00.000Z",
+    });
+    scheduler.start();
+    source.emit("src", {});
+    await flushMicrotasks();
+    /** 只有声明了 delivery 的触发器投递；静默触发器成功不落任何记录。 */
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]?.toolIdentifier).toBe("sched_deliver");
+    expect(deliveries[0]?.delivery).toEqual({
+      mode: "user",
+      projectIdentifier: "p-1",
+      label: "每日天气",
+    });
+    expect(deliveries[0]?.outputText).toBe("结果:taskSequenceStatus");
+    scheduler.stop();
+  });
+
+  it("delivery：投递口失败按触发器失败同路进观测口（结果没到该到的地方不静默）", async () => {
+    const failures: TemporaryToolTriggerFailureEntry[] = [];
+    const definition = parseTemporaryToolDefinition({
+      ...base,
+      identifier: "sched_deliver_broken",
+      triggers: [
+        {
+          event: "on-event",
+          toolName: "readFile",
+          argumentsTemplate: {},
+          onError: "fail",
+          eventSource: "src",
+          delivery: { mode: "user", projectIdentifier: "p-1" },
+        },
+      ],
+    });
+    const source = makeFakeEventSource();
+    const scheduler = new TemporaryToolTriggerScheduler({
+      definitions: [definition],
+      dispatchInner: async () => ({ ok: true, outputText: "ok" }),
+      eventSourcePort: source.port,
+      deliverySink: () => {
+        throw new Error("存储写不进去");
+      },
+      failureSink: (entry) => failures.push(entry),
+      nowIso: () => "2026-12-14T00:00:00.000Z",
+    });
+    scheduler.start();
+    source.emit("src", {});
+    await flushMicrotasks();
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.errorMessage).toContain("投递失败：存储写不进去");
+    expect(failures[0]?.triggerDisabled).toBe(true);
+    scheduler.stop();
+  });
+
+  it("delivery：声明了投递但未装配投递口 ⇒ start fail-closed 并点名工具", () => {
+    const definition = parseTemporaryToolDefinition({
+      ...base,
+      triggers: [
+        {
+          event: "on-schedule",
+          toolName: "readFile",
+          argumentsTemplate: {},
+          onError: "ignore",
+          intervalMilliseconds: 1000,
+          delivery: { mode: "user", projectIdentifier: "p-1" },
+        },
+      ],
+    });
+    const scheduler = new TemporaryToolTriggerScheduler({
+      definitions: [definition],
+      dispatchInner: async () => ({ ok: true, outputText: "x" }),
+    });
+    expect(() => scheduler.start()).toThrowError(/未装配投递口/);
+    expect(() => scheduler.start()).toThrowError(/sched_tool/);
   });
 });

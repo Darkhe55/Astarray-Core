@@ -53,7 +53,11 @@
 
 旁路（并行于主流程）：
 ┌ 触发器  TemporaryToolTriggerScheduler（on-schedule 定时 / on-event 事件源）  ┐
-│         └─► 派发临时工具 ─► 结果进观测口（**当前不进会话**，见 §四 P2 缺口）   │
+│         └─► 派发临时工具 ─► 成功：声明 delivery ⇒ 分类投递（§四 ① 已落地）：  │
+│               user ⇒ MonitoringMessageStore ⇒ GUI 并入会话气泡（带来源小标）  │
+│               agent ⇒ 门面回灌桥 deliverMonitoringAgentTurn ⇒ agent 回合      │
+│             失败：MonitoringAlertStore（GUI 待处理中心「软件告警」）           │
+│             未声明 delivery 的成功保持静默                                    │
 ├ 恢复    recovery-checkpoint：工具边界写检查点（哈希链）──► recover resume CLI │
 │         continuation-breakpoint ──► GUI 断点卡 ──► 用户点击显式续接           │
 └ 注意    两者与 run-history 平行；run-history 的 checkpoint/resume-boundary    ┘
@@ -93,9 +97,17 @@ GET /projects/chat?missionIdentifier=…
 
 ## 四、已知缺口（用户已裁决的处理方向）
 
-1. **监控/触发结果不进会话**：触发器能把工具按时跑起来，但结果只进观测口。
-   规划（P2/P3）：项目相关、经 agent 处理过、需要告知用户的 ⇒ 写项目消息存储
-   成会话气泡（带来源标注）；**软件端告警 ⇒ 只进待处理中心**，不冒泡。
+1. ~~监控/触发结果不进会话~~ **已落地（2026-12-14，P2/P3）**：触发器声明
+   `delivery`（`user` 直投 / `agent` 回灌，均绑定 projectIdentifier）——
+   - `user`：成功结果落 `MonitoringMessageStore`（core `tools/monitoring-delivery-store.ts`），
+     GUI 按时间归并进 `/projects/chat` 气泡（category=monitoring，不升格回复、
+     不进过程组）并投影进群聊消息流；气泡带「来自监控：label」小标（P3）。
+   - `agent`：经 `monitoringAgentDeliveryBridge`（门面 `deliverMonitoringAgentTurn`，
+     专用会话 monitoring-delivery）回走 submitTask 全链路；桥未装配 ⇒ 记软件告警
+     （fail-closed，结果不静默丢弃）。
+   - 失败：`MonitoringAlertStore` 一律落库（不再挂诊断采集开关），
+     GUI 待处理中心「软件告警」区块呈递，标记已处理备注必填。
+   - 投递口失败按触发器失败同路处理；双存储按文件串行化读改写（并发触发不丢记录）。
 2. **runMainAgentDecision / submitMainAgentReply 在 GUI 是死接线**：
    声明并转发但无路由调用（2026-12-14 核查）。
 

@@ -2511,7 +2511,19 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         }));
     }
 
+    /**
+     * 监控投递 agent 回灌桥（2026-12-14 P2）：运行时在门面构造之前创建，
+     * 桥体经holder延迟绑定到门面实例；触发只发生在装配完成之后，
+     * holder 为空只能说明装配流程被破坏（fail-closed 抛错，进软件告警）。
+     */
+    let monitoringDeliveryFacade: AstarrayApplicationFacade | null = null;
     const runtime = await createApplicationRuntime({
+      monitoringAgentDeliveryBridge: async (input) => {
+        if (monitoringDeliveryFacade === null) {
+          throw new DomainError("temp-tool-delivery-unavailable", "监控投递桥尚未绑定门面");
+        }
+        await monitoringDeliveryFacade.deliverMonitoringAgentTurn(input);
+      },
       ...(missionRuntimePreparer === undefined ? {} : { missionRuntimePreparer }),
       ...(options.sandboxExecutionBackend === undefined
         ? {}
@@ -2704,6 +2716,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       installationInquiryRegistry,
       permissionAskDefaultLifetimeSeconds: options.permissionAskDefaultLifetimeSeconds ?? null,
     });
+    monitoringDeliveryFacade = facade;
     return facade;
   }
 
@@ -7023,6 +7036,35 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       }
     }
     return await this.getMissionSubmissionService().submitTask(resolvedInput);
+  }
+
+  /**
+   * 监控投递 agent 回灌（2026-12-14 P2，气泡内容规范）：
+   * delivery.mode="agent" 的时序触发器成功结果经此入口提交一个 agent 回合 ——
+   * 监控结果先经 agent 可见并处理，是否汇报由 agent 判断
+   * （项目相关 + 经 agent 处理 + 需告知 ⇒ 气泡）。专用系统会话懒建复用。
+   */
+  async deliverMonitoringAgentTurn(input: {
+    readonly projectIdentifier: string;
+    readonly agentInstanceId: string | null;
+    readonly prompt: string;
+    readonly idempotencyKey: string;
+  }): Promise<void> {
+    const sessionId = "monitoring-delivery";
+    if (!this.sessionStates.has(sessionId)) {
+      this.createSession({ sessionId, mode: this.runtime.controller.getCurrentMode() });
+    }
+    await this.submitTask({
+      sessionId,
+      taskIdentifier:
+        "monitoring-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+      prompt: input.prompt,
+      projectIdentifier: input.projectIdentifier,
+      ...(input.agentInstanceId === null
+        ? {}
+        : { targetAgentInstanceIdentifier: input.agentInstanceId }),
+      idempotencyKey: input.idempotencyKey,
+    });
   }
 
   /**

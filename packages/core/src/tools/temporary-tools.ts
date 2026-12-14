@@ -187,6 +187,24 @@ export interface TemporaryToolStableStoreBinding {
  * 失败只能进观测口；onError=fail 的触发器首次失败即停用（不静默重试坏触发器），
  * onError=ignore 的失败记录后继续照常触发。
  */
+/**
+ * 时序触发结果的投递声明（2026-12-14，气泡内容规范 P2/P3）：
+ * 仅限 on-schedule / on-event（它们没有调用方上下文，结果默认静默丢弃）——
+ * - mode="user"：成功结果原文写给用户（项目会话气泡，带来源小标）；
+ *   对应「agent 写好的脚本按监控情况自动填充气泡」的许可路径。
+ * - mode="agent"：成功结果回灌一个 agent 回合（经 agent 可见并处理后再决定是否汇报）。
+ * 两种模式都必须绑定 projectIdentifier（监控消息落到哪个项目）。
+ * 失败一律是软件端告警（待处理中心），不走 delivery —— delivery 只分类成功结果。
+ */
+export interface TemporaryToolTriggerDelivery {
+  readonly mode: "user" | "agent";
+  readonly projectIdentifier: string;
+  /** 来源标注（「来自监控：…」）；缺省回退为来源工具标识。 */
+  readonly label?: string;
+  /** mode="agent" 可选：指定接收的 agent 实例；缺省由装配层解析（项目主 Agent）。 */
+  readonly agentInstanceId?: string;
+}
+
 export interface TemporaryToolTrigger {
   readonly event:
     | "before-execute"
@@ -206,6 +224,8 @@ export interface TemporaryToolTrigger {
   readonly immediate?: boolean;
   /** on-event 必填：宿主机装配的事件源标识。 */
   readonly eventSource?: string;
+  /** 仅 on-schedule / on-event：成功结果的投递声明（缺省 = 静默）。 */
+  readonly delivery?: TemporaryToolTriggerDelivery;
 }
 
 /** 隔离单元：执行边界声明（fail-closed 强制执行）。 */
@@ -575,6 +595,50 @@ function parseTriggers(raw: unknown, owner: string): TemporaryToolTrigger[] | un
         `${where}.eventSource 只允许挂在 on-event 触发器上`,
       );
     }
+    let delivery: TemporaryToolTriggerDelivery | undefined;
+    if (trigger.delivery !== undefined) {
+      if (!isScheduled && !isEventDriven) {
+        throw new DomainError(
+          "temp-tool-invalid",
+          `${where}.delivery 只允许挂在 on-schedule/on-event 触发器上（执行管线内的触发器有调用方上下文）`,
+        );
+      }
+      const candidate = trigger.delivery as Partial<TemporaryToolTriggerDelivery>;
+      if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) {
+        throw new DomainError("temp-tool-invalid", `${where}.delivery 必须是对象`);
+      }
+      if (candidate.mode !== "user" && candidate.mode !== "agent") {
+        throw new DomainError("temp-tool-invalid", `${where}.delivery.mode 必须是 user/agent`);
+      }
+      if (typeof candidate.projectIdentifier !== "string" || candidate.projectIdentifier.trim() === "") {
+        throw new DomainError(
+          "temp-tool-invalid",
+          `${where}.delivery.projectIdentifier 必填（监控消息必须绑定项目）`,
+        );
+      }
+      let label: string | undefined;
+      if (candidate.label !== undefined) {
+        assertString(candidate.label, `${where}.delivery.label`);
+        label = candidate.label;
+      }
+      let agentInstanceId: string | undefined;
+      if (candidate.agentInstanceId !== undefined) {
+        if (candidate.mode !== "agent") {
+          throw new DomainError(
+            "temp-tool-invalid",
+            `${where}.delivery.agentInstanceId 只在 mode=agent 时有意义`,
+          );
+        }
+        assertString(candidate.agentInstanceId, `${where}.delivery.agentInstanceId`);
+        agentInstanceId = candidate.agentInstanceId;
+      }
+      delivery = {
+        mode: candidate.mode,
+        projectIdentifier: candidate.projectIdentifier,
+        ...(label === undefined ? {} : { label }),
+        ...(agentInstanceId === undefined ? {} : { agentInstanceId }),
+      };
+    }
     assertTriggerTemplateTokens(trigger.argumentsTemplate, event, where);
     return {
       event,
@@ -585,6 +649,7 @@ function parseTriggers(raw: unknown, owner: string): TemporaryToolTrigger[] | un
       ...(intervalMilliseconds === undefined ? {} : { intervalMilliseconds }),
       ...(immediate === undefined ? {} : { immediate }),
       ...(eventSource === undefined ? {} : { eventSource }),
+      ...(delivery === undefined ? {} : { delivery }),
     };
   });
 }
@@ -2771,6 +2836,24 @@ export type TemporaryToolTriggerFailureSink = (
   entry: TemporaryToolTriggerFailureEntry,
 ) => void;
 
+/**
+ * 时序触发**成功结果**的投递记录（2026-12-14 P2）：声明了 delivery 的
+ * 触发器成功时经 deliverySink 交给装配层分类投递（user→监控消息存储；
+ * agent→回灌 agent 回合）；未声明 delivery 的成功结果保持静默（现状）。
+ */
+export interface TemporaryToolTriggerDeliveryEntry {
+  readonly toolIdentifier: string;
+  readonly event: "on-schedule" | "on-event";
+  readonly targetToolName: string;
+  readonly delivery: TemporaryToolTriggerDelivery;
+  readonly outputText: string;
+  readonly occurredAtIso: string;
+}
+
+export type TemporaryToolTriggerDeliverySink = (
+  entry: TemporaryToolTriggerDeliveryEntry,
+) => void | Promise<void>;
+
 export interface TemporaryToolTriggerSchedulerOptions {
   /** 已登记的可执行临时工具定义（扫描其中的 on-schedule/on-event 触发器）。 */
   readonly definitions: readonly TemporaryToolDefinition[];
@@ -2783,6 +2866,8 @@ export interface TemporaryToolTriggerSchedulerOptions {
   readonly eventSourcePort?: TemporaryToolEventSourcePort;
   /** 失败观测口（可选；未注入 ⇒ 失败只停用/忽略，不上报）。 */
   readonly failureSink?: TemporaryToolTriggerFailureSink;
+  /** 成功结果投递口（可选；未注入 ⇒ 声明了 delivery 的触发器登记时即应被装配层拦下）。 */
+  readonly deliverySink?: TemporaryToolTriggerDeliverySink;
   readonly nowIso?: () => string;
 }
 
@@ -2869,6 +2954,14 @@ export class TemporaryToolTriggerScheduler {
         `临时工具 ${owners} 声明了 on-event 触发器，但未装配事件源端口`,
       );
     }
+    const withDelivery = scheduled.filter((entry) => entry.trigger.delivery !== undefined);
+    if (withDelivery.length > 0 && this.options.deliverySink === undefined) {
+      const owners = withDelivery.map((entry) => entry.definition.identifier).join(", ");
+      throw new DomainError(
+        "temp-tool-invalid",
+        `临时工具 ${owners} 声明了触发结果投递（delivery），但未装配投递口`,
+      );
+    }
     this.isRunning = true;
     const setIntervalFn =
       this.options.setIntervalFn ??
@@ -2928,7 +3021,32 @@ export class TemporaryToolTriggerScheduler {
         trigger.toolName,
         JSON.stringify(rendered),
       );
-      if (!result.ok) failureMessage = result.outputText;
+      if (!result.ok) {
+        failureMessage = result.outputText;
+      } else if (trigger.delivery !== undefined) {
+        /**
+         * 成功结果的分类投递（P2）：投递失败按触发器失败同路进观测口
+         * （工具成功了但结果没到该到的地方，绝不能静默）。
+         */
+        if (this.options.deliverySink === undefined) {
+          failureMessage = "触发器声明了 delivery，但调度器未装配投递口";
+        } else {
+          try {
+            await this.options.deliverySink({
+              toolIdentifier: definition.identifier,
+              event: trigger.event as "on-schedule" | "on-event",
+              targetToolName: trigger.toolName,
+              delivery: trigger.delivery,
+              outputText: result.outputText,
+              occurredAtIso: (this.options.nowIso ?? (() => new Date().toISOString()))(),
+            });
+          } catch (deliveryError) {
+            failureMessage =
+              "投递失败：" +
+              (deliveryError instanceof Error ? deliveryError.message : String(deliveryError));
+          }
+        }
+      }
     } catch (error) {
       failureMessage = error instanceof Error ? error.message : String(error);
     }

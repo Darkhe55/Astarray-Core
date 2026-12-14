@@ -57,6 +57,10 @@ import {
   PAINT_STROKE_PARTS,
 } from "../tools/paint-composer.js";
 import {
+  MonitoringAlertStore,
+  MonitoringMessageStore,
+} from "../tools/monitoring-delivery-store.js";
+import {
   SkillActivationStore,
   TemporaryToolDegradationStore,
   TemporaryToolExecutionSet,
@@ -1227,6 +1231,17 @@ export interface ApplicationRuntimeOptions {
    * 调度器 start 抛错（fail-closed，不静默丢弃事件订阅）。
    */
   temporaryToolEventSourcePort?: TemporaryToolEventSourcePort;
+  /**
+   * 监控投递 agent 回灌桥（2026-12-14 P2）：delivery.mode="agent" 的触发器
+   * 成功结果经此桥提交一个 agent 回合（由门面侧注入，回走 submitTask 全链路）。
+   * 声明了 agent 投递但未装配本桥 ⇒ 每次触发记软件端告警（fail-closed，不静默）。
+   */
+  monitoringAgentDeliveryBridge?: (input: {
+    readonly projectIdentifier: string;
+    readonly agentInstanceId: string | null;
+    readonly prompt: string;
+    readonly idempotencyKey: string;
+  }) => Promise<void>;
 }
 
 /**
@@ -4814,40 +4829,94 @@ export async function createApplicationRuntime(
           : { ok: false, outputText: result.errorMessage, errorCode: result.errorCode };
       },
       eventSourcePort: options.temporaryToolEventSourcePort,
-      failureSink:
-        options.isDiagnosticCollectionEnabled === true
-          ? (entry) => {
-              void new DiagnosticEventStore({ baseDirectory: options.stateDirectory })
-                .append({
-                  observeEventVersion: 1,
-                  eventType: "diagnostic",
-                  recordedAtIso: entry.occurredAtIso,
-                  sourceAgentInstanceId: "temp-tool-scheduler",
-                  missionIdentifier: null,
-                  taskIdentifier: null,
-                  requestIdentifier:
-                    `temp-tool-trigger-failure:${entry.toolIdentifier}:${entry.event}:` +
-                    `${entry.targetToolName}:${entry.occurredAtIso}`,
-                  requestRevision: 1,
-                  origin: { kind: "system" },
-                  errorCode: "temp-tool-trigger-failure",
-                  stage: "tool",
-                  severity: "warning",
-                  component: "temporary-tools",
-                  messageText:
-                    `临时工具 ${entry.toolIdentifier} 的 ${entry.event} 触发器派发 ` +
-                    `${entry.targetToolName} 失败：${entry.errorMessage}` +
-                    (entry.triggerDisabled ? "（触发器已停用）" : ""),
-                  recoveryState: "unknown",
-                  classification: "deterministic-fact",
-                  chain: {
-                    rootErrorCode: "temp-tool-trigger-failure",
-                    wrapperErrorCodes: [],
-                  },
-                })
-                .catch(() => undefined);
-            }
-          : undefined,
+      /**
+       * 监控投递口（2026-12-14 P2，用户裁决的分类规则）：
+       * - mode="user"：成功结果原文落监控消息存储（项目相关 → 会话气泡，带来源小标）；
+       * - mode="agent"：经门面注入的回灌桥提交 agent 回合（经 agent 处理后再决定是否
+       *   汇报）；桥未装配 ⇒ 记软件端告警（fail-closed，结果绝不静默丢弃）。
+       */
+      deliverySink: async (entry) => {
+        if (entry.delivery.mode === "user") {
+          await new MonitoringMessageStore({ stateDirectory: options.stateDirectory }).append({
+            messageIdentifier:
+              `monitoring:${entry.toolIdentifier}:${entry.event}:` +
+              `${entry.targetToolName}:${entry.occurredAtIso}`,
+            projectIdentifier: entry.delivery.projectIdentifier,
+            sourceToolIdentifier: entry.toolIdentifier,
+            triggerEvent: entry.event,
+            label: entry.delivery.label ?? entry.toolIdentifier,
+            text: entry.outputText,
+            occurredAtIso: entry.occurredAtIso,
+          });
+          return;
+        }
+        if (options.monitoringAgentDeliveryBridge === undefined) {
+          throw new DomainError(
+            "temp-tool-delivery-unavailable",
+            `临时工具 ${entry.toolIdentifier} 声明了 agent 投递，但未装配 agent 回灌桥`,
+          );
+        }
+        await options.monitoringAgentDeliveryBridge({
+          projectIdentifier: entry.delivery.projectIdentifier,
+          agentInstanceId: entry.delivery.agentInstanceId ?? null,
+          prompt:
+            `【监控结果】来源：${entry.delivery.label ?? entry.toolIdentifier}` +
+            `（${entry.event} → ${entry.targetToolName}）。\n\n${entry.outputText}\n\n` +
+            "请判断是否需要向用户汇报；需要时用平常的回复口径说明，不需要则不必回复。",
+          idempotencyKey:
+            `monitoring-agent:${entry.toolIdentifier}:${entry.event}:` +
+            `${entry.targetToolName}:${entry.occurredAtIso}`,
+        });
+      },
+      /**
+       * 失败 = 软件端告警（P2 用户裁决）：**一律**落监控告警存储（待处理中心数据源），
+       * 不再挂在诊断采集开关上；诊断采集开启时照旧写诊断事件。
+       */
+      failureSink: (entry) => {
+        void new MonitoringAlertStore({ stateDirectory: options.stateDirectory })
+          .append({
+            alertIdentifier:
+              `temp-tool-trigger-failure:${entry.toolIdentifier}:${entry.event}:` +
+              `${entry.targetToolName}:${entry.occurredAtIso}`,
+            sourceToolIdentifier: entry.toolIdentifier,
+            triggerEvent: entry.event,
+            targetToolName: entry.targetToolName,
+            errorMessage: entry.errorMessage,
+            triggerDisabled: entry.triggerDisabled,
+            occurredAtIso: entry.occurredAtIso,
+          })
+          .catch(() => undefined);
+        if (options.isDiagnosticCollectionEnabled !== true) return;
+        void new DiagnosticEventStore({ baseDirectory: options.stateDirectory })
+          .append({
+            observeEventVersion: 1,
+            eventType: "diagnostic",
+            recordedAtIso: entry.occurredAtIso,
+            sourceAgentInstanceId: "temp-tool-scheduler",
+            missionIdentifier: null,
+            taskIdentifier: null,
+            requestIdentifier:
+              `temp-tool-trigger-failure:${entry.toolIdentifier}:${entry.event}:` +
+              `${entry.targetToolName}:${entry.occurredAtIso}`,
+            requestRevision: 1,
+            origin: { kind: "system" },
+            errorCode: "temp-tool-trigger-failure",
+            stage: "tool",
+            severity: "warning",
+            component: "temporary-tools",
+            messageText:
+              `临时工具 ${entry.toolIdentifier} 的 ${entry.event} 触发器派发 ` +
+              `${entry.targetToolName} 失败：${entry.errorMessage}` +
+              (entry.triggerDisabled ? "（触发器已停用）" : ""),
+            recoveryState: "unknown",
+            classification: "deterministic-fact",
+            chain: {
+              rootErrorCode: "temp-tool-trigger-failure",
+              wrapperErrorCodes: [],
+            },
+          })
+          .catch(() => undefined);
+      },
     });
     /**
      * 定义含 on-event 但未装配事件源端口 ⇒ start 抛错 ⇒ 启动 fail-closed

@@ -20,6 +20,10 @@ vi.setConfig({ testTimeout: 60_000 });
 
 import { createApplicationRuntime } from "../../../packages/core/src/application/application-runtime.js";
 import { DiagnosticEventStore } from "../../../packages/core/src/orchestration/diagnostic-event-store.js";
+import {
+  MonitoringAlertStore,
+  MonitoringMessageStore,
+} from "../../../packages/core/src/tools/monitoring-delivery-store.js";
 import type { TemporaryToolEventSourcePort } from "../../../packages/core/src/tools/temporary-tools.js";
 
 const directories: string[] = [];
@@ -253,6 +257,100 @@ describe("META-TOOL-01 §5：时序触发器调度器装配接线", () => {
       expect(
         finalFailures.some((event) => event.messageText.includes("sched_immediate_ok")),
       ).toBe(false);
+    } finally {
+      await runtime.shutdown().catch(() => undefined);
+    }
+  });
+
+  it("P2 分类出口：user 成功结果落监控消息存储；失败/agent 桥未装配落软件告警（不依赖诊断开关）", async () => {
+    const stateDirectory = await mkdtemp(path.join(tmpdir(), "astarray-sched-delivery-"));
+    directories.push(stateDirectory);
+    /** user 直投：声明 label 的成功结果应成监控消息。 */
+    await registerTemporaryTool(stateDirectory, {
+      ...baseDefinition,
+      identifier: "sched_deliver_user",
+      triggers: [
+        {
+          event: "on-schedule",
+          toolName: "searchTools",
+          argumentsTemplate: { query: "readFile" },
+          onError: "fail",
+          intervalMilliseconds: 3_600_000,
+          immediate: true,
+          delivery: { mode: "user", projectIdentifier: "p-weather", label: "每日天气" },
+        },
+      ],
+    });
+    /** agent 回灌：未装配桥 ⇒ 软件端告警（fail-closed，结果不静默丢弃）。 */
+    await registerTemporaryTool(stateDirectory, {
+      ...baseDefinition,
+      identifier: "sched_deliver_agent_no_bridge",
+      triggers: [
+        {
+          event: "on-schedule",
+          toolName: "searchTools",
+          argumentsTemplate: { query: "readFile" },
+          onError: "ignore",
+          intervalMilliseconds: 3_600_000,
+          immediate: true,
+          delivery: { mode: "agent", projectIdentifier: "p-weather" },
+        },
+      ],
+    });
+    /** 失败告警：不开诊断采集也必须落告警存储（此前只挂诊断开关 ⇒ 用户完全看不见）。 */
+    await registerTemporaryTool(stateDirectory, {
+      ...baseDefinition,
+      identifier: "sched_alert_without_diag",
+      triggers: [
+        {
+          event: "on-schedule",
+          toolName: "ghostToolNeverRegistered",
+          argumentsTemplate: {},
+          onError: "ignore",
+          intervalMilliseconds: 3_600_000,
+          immediate: true,
+        },
+      ],
+    });
+    /** 注意：不开 isDiagnosticCollectionEnabled —— 告警不得依赖诊断开关。 */
+    const runtime = await createApplicationRuntime({
+      mode: "assist",
+      stateDirectory,
+      concurrency: 1,
+      failureThreshold: 1,
+      maxLoopIterations: 6,
+      runtimeKind: "mock",
+      useFeedbackProcess: false,
+      authenticatedUserId: "user-1",
+      streamOutput: () => {},
+    });
+    try {
+      const messageStore = new MonitoringMessageStore({ stateDirectory });
+      const alertStore = new MonitoringAlertStore({ stateDirectory });
+      const deadline = Date.now() + 20_000;
+      let messages = await messageStore.listForProject("p-weather");
+      let alerts = await alertStore.listPending();
+      while (Date.now() < deadline && (messages.length === 0 || alerts.length < 2)) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        messages = await messageStore.listForProject("p-weather");
+        alerts = await alertStore.listPending();
+      }
+      /** user 直投：原文 + 来源标注 + 项目绑定都如实落库。 */
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.label).toBe("每日天气");
+      expect(messages[0]?.sourceToolIdentifier).toBe("sched_deliver_user");
+      expect(messages[0]?.text).not.toBe("");
+      /** 软件端告警两条：agent 桥未装配 + ghost 目标失败（诊断采集未开也在）。 */
+      expect(
+        alerts.some(
+          (alert) =>
+            alert.sourceToolIdentifier === "sched_deliver_agent_no_bridge" &&
+            alert.errorMessage.includes("未装配 agent 回灌桥"),
+        ),
+      ).toBe(true);
+      expect(
+        alerts.some((alert) => alert.sourceToolIdentifier === "sched_alert_without_diag"),
+      ).toBe(true);
     } finally {
       await runtime.shutdown().catch(() => undefined);
     }

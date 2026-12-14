@@ -32,6 +32,13 @@ export type DomainErrorCode =
   | "temp-tool-step-failed"
   | "temp-tool-degraded"
   | "temp-tool-trigger-failed"
+  /**
+   * 监控投递（2026-12-14 P2）：声明了 agent 投递但未装配回灌桥/桥未绑定门面；
+   * 监控消息/告警存储损坏或输入非法（fail-closed，不静默当空表）。
+   */
+  | "temp-tool-delivery-unavailable"
+  | "monitoring-store-corrupted"
+  | "monitoring-alert-resolve-rejected"
   /** TOOL-INDEX-01 二期（2026-12-13）：索引式工具面的常驻集声明非法（含未知名）。 */
   | "indexed-surface-invalid"
   /** D5（2026-11-23）：执行输出未通过敏感扫描，按 block 策略不释放正文。 */
