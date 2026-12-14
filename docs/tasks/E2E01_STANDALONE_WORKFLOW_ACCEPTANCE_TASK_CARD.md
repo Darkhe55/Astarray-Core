@@ -2,6 +2,14 @@
 
 状态：`in_progress`（2026-12-09 对账；原状态词不规范）**
 
+## 验收记录（2026-12-14）
+
+- 现状对账：`verify:e2e01` 脚本存在且可跑（fixture 冻结）。
+- **L3 证据**：`node scripts/e2e01-acceptance.mjs fixture` → exit 0；输出
+  `baselineFailedAsFrozen: true`、`solutionPassedAsFrozen: true`、11 files、产物哈希稳定。
+- 结论：维持 `in_progress`——卡内仍要求**人工体验结论**与 **Linux/macOS 平台证据**，两者未做。
+- 下一步：人工走一次完整任务 + 平台矩阵证据。
+
 > 状态：**pending**（2026-11-23 对账）：本地可证 fixture 已通过（`verify:e2e01`）；**人工体验结论与 Linux/macOS 证据仍缺**。
 >
 > **2026-11-08 口径**：`pending` 指的是**验收未通过**（不是"未实施"）—— 本卡**本地可证项已通过**，且**已无本地可修的已知阻塞**（见下方「验收记录」末两条：2026-10-10 收口与 2026-11-08 独立复跑）；**仍缺的只有人工体验结论与 Linux/macOS 平台证据**，二者**只能由用户/平台提供** ⇒ 如实保留 `pending`，不以文字覆盖。
