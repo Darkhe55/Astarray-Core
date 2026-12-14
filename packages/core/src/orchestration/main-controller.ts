@@ -7,6 +7,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentIdentityProfile } from "./agent-identity-profile.js";
 import { resolveDelegatedToolScope } from "./delegated-tool-scope.js";
+import type { DelegatedThinkingIntensity } from "./delegated-tool-scope.js";
 import { toolNamesAllowedByDefault } from "./permission-tool-mapping.js";
 import {
   buildMainAgentToolDescriptors,
@@ -1043,6 +1044,8 @@ export class MainController {
   private readonly missionDelegatedToolNames = new Map<string, ReadonlyArray<string>>();
   /** 2026-12-15（P2）：各 mission 经 agent.delegate 派生的直属子 mission（manage 权限边界）。 */
   private readonly delegatedChildMissionIdentifiers = new Map<string, Set<string>>();
+  /** 2026-12-15（P4）：各 mission 的思考强度（上级自分配；缺省不记录 ⇒ standard）。 */
+  private readonly missionThinkingIntensities = new Map<string, DelegatedThinkingIntensity>();
 
   /** GUI-03-02：按 mission 解析所属项目（只读；未知返回 null）。 */
   getMissionProjectIdentifier(missionId: string): string | null {
@@ -1447,6 +1450,8 @@ export class MainController {
        * 兜底授权交给编排器收窄 Worker 工具面。缺省不收窄（旧行为）。
        */
       readonly requestedDelegatedToolNames?: ReadonlyArray<string>;
+      /** 2026-12-15（P4）：上级自分配的思考强度（缺省 standard，不影响预算）。 */
+      readonly thinkingIntensity?: DelegatedThinkingIntensity;
       readonly sessionIdentifier?: string;
       /**
        * ALIGN-01-01：显式指定的**稳定会话**标识。
@@ -1798,6 +1803,9 @@ export class MainController {
     }
     if (options?.requestedDelegatedToolNames !== undefined) {
       this.missionDelegatedToolNames.set(missionId, options.requestedDelegatedToolNames);
+    }
+    if (options?.thinkingIntensity !== undefined) {
+      this.missionThinkingIntensities.set(missionId, options.thinkingIntensity);
     }
     const preparedLease = await this.options.missionRuntimePreparer?.({
       missionId,
@@ -5910,6 +5918,9 @@ export class MainController {
       ...(this.missionDelegatedToolNames.has(missionId)
         ? { delegatedToolNames: this.missionDelegatedToolNames.get(missionId) }
         : {}),
+      ...(this.missionThinkingIntensities.has(missionId)
+        ? { thinkingIntensity: this.missionThinkingIntensities.get(missionId) }
+        : {}),
       readonlyToolNames: this.getMainAgentToolProjection(),
       delegationPort: {
         delegate: async (delegateInput) => {
@@ -5954,6 +5965,9 @@ export class MainController {
               ...(task.targetAgentInstanceIdentifier === undefined
                 ? {}
                 : { targetAgentInstanceIdentifier: task.targetAgentInstanceIdentifier }),
+              ...(task.thinkingIntensity === undefined
+                ? {}
+                : { thinkingIntensity: task.thinkingIntensity }),
               ...(profile === null
                 ? {}
                 : {
@@ -6360,6 +6374,9 @@ export class MainController {
         : {}),
       ...(this.missionDelegatedToolNames.has(missionId)
         ? { delegatedToolNames: this.missionDelegatedToolNames.get(missionId) }
+        : {}),
+      ...(this.missionThinkingIntensities.has(missionId)
+        ? { thinkingIntensity: this.missionThinkingIntensities.get(missionId) }
         : {}),
       ...(this.options.lessonDeliveryPorts === undefined
         ? {}

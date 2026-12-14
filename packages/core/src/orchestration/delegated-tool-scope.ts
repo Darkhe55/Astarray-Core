@@ -46,6 +46,38 @@ export function parseDelegationManageRequest(
     return null;
   }
 }
+
+/**
+ * 2026-12-15（P4）：委派任务的**思考强度**（由上级模型按子任务难度自分配）。
+ *
+ * 与 GUI composer 的展示枚举（quick/standard/deep）对齐；缺省不指定 ⇒
+ * standard（现状行为）。只接受枚举值，非法值按未指定处理（不静默发明档位）。
+ */
+export const DELEGATED_THINKING_INTENSITIES = ["quick", "standard", "deep"] as const;
+export type DelegatedThinkingIntensity = (typeof DELEGATED_THINKING_INTENSITIES)[number];
+
+export function parseDelegatedThinkingIntensity(
+  value: unknown,
+): DelegatedThinkingIntensity | undefined {
+  return typeof value === "string" &&
+    (DELEGATED_THINKING_INTENSITIES as ReadonlyArray<string>).includes(value)
+    ? (value as DelegatedThinkingIntensity)
+    : undefined;
+}
+
+/** 思考强度 → 循环迭代预算倍率（quick 减半省算力、deep 加倍攻坚、standard 不变）。 */
+export function thinkingIntensityLoopMultiplier(
+  intensity: DelegatedThinkingIntensity,
+): number {
+  switch (intensity) {
+    case "quick":
+      return 0.5;
+    case "deep":
+      return 2;
+    default:
+      return 1;
+  }
+}
 /**
  * B3（2026-12-03）：执行/调试任务的显式工具组合。
  *

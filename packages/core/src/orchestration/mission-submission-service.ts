@@ -61,6 +61,8 @@ export interface MissionSubmissionInputData {
    * 仅在指定了目标 Agent 时生效；缺省保持旧行为（不收窄）。
    */
   allowedToolNames?: ReadonlyArray<string>;
+  /** 2026-12-15（P4）：上级自分配的思考强度（quick/standard/deep；缺省 standard）。 */
+  thinkingIntensity?: "quick" | "standard" | "deep";
   goalIdentifier?: string;
 }
 
@@ -94,6 +96,7 @@ export interface MissionSubmissionServicePorts {
     targetAgentHierarchyLevel?: number;
     targetAgentParentIdentifier?: string | null;
     allowedToolNames?: ReadonlyArray<string>;
+    thinkingIntensity?: "quick" | "standard" | "deep";
     goalIdentifier?: string;
   }): Promise<string>;
   registerTaskRecord(taskIdentifier: string, record: MissionTaskRecordData): void;
@@ -281,6 +284,9 @@ export class MissionSubmissionService {
       ...(input.allowedToolNames === undefined
         ? {}
         : { allowedToolNames: input.allowedToolNames }),
+      ...(input.thinkingIntensity === undefined
+        ? {}
+        : { thinkingIntensity: input.thinkingIntensity }),
       ...(input.goalIdentifier === undefined ? {} : { goalIdentifier: input.goalIdentifier }),
     });
     ports.assertOpen();

@@ -56,6 +56,7 @@ beforeEach(async () => {
             {
               description: "读取 README",
               allowedToolNames: ["readFile"],
+              thinkingIntensity: "deep",
             },
           ],
         },
@@ -400,6 +401,25 @@ describe("多级会话端到端", () => {
       expect(l4ToolNames).not.toContain("agent.delegate");
       expect(l4ToolNames).not.toContain("agent.spawn");
       expect(l4ToolNames).not.toContain("agent.manage");
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
+
+  /** 2026-12-15（P4）：次级规划输出的思考强度被解析并随任务返回。 */
+  it("次级规划可自分配思考强度", async () => {
+    const facade = await createFacade();
+    try {
+      facade.createSession({ sessionId: "session-plan-intensity", mode: "assist" });
+      responseIndex = 4;
+      const tasks = await facade.planSecondaryTasks({
+        sessionId: "session-plan-intensity",
+        agentInstanceId: "agent-secondary",
+        description: "整理文档",
+      });
+      expect(tasks.length).toBe(1);
+      expect(tasks[0]!.thinkingIntensity).toBe("deep");
+      expect(tasks[0]!.allowedToolNames).toEqual(["readFile"]);
     } finally {
       await facade.shutdown().catch(() => undefined);
     }

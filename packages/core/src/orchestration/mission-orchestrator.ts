@@ -7,8 +7,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentIdentityProfile } from "./agent-identity-profile.js";
 import {
+  DELEGATED_THINKING_INTENSITIES,
   filterToolDescriptorsByAllowedNames,
+  parseDelegatedThinkingIntensity,
   parseDelegationManageRequest,
+  thinkingIntensityLoopMultiplier,
+  type DelegatedThinkingIntensity,
 } from "./delegated-tool-scope.js";
 import type { CoordinationContextDeliveryPort } from "./coordination-context-delivery.js";
 // G4（第 282 轮）：公开用法生产者 + 完整用法构造 + 注入器类型。
@@ -363,6 +367,11 @@ export interface MissionOrchestratorOptions {
    * 目标 Agent 未命名"的规划链提交，避免授权被丢弃后静默放开全部工具。
    */
   delegatedToolNames?: ReadonlyArray<string>;
+  /**
+   * 2026-12-15（P4）：本 mission 的思考强度（上级自分配；缺省 standard）。
+   * 作用于 Worker 循环迭代预算（quick×0.5 / deep×2，下限 1 次）。
+   */
+  thinkingIntensity?: DelegatedThinkingIntensity;
   /** 2026-12-02（S4）：委托端口；次级/主 Agent 通过 agent.delegate 派发子任务。 */
   delegationPort?: {
     delegate(input: {
@@ -370,6 +379,8 @@ export interface MissionOrchestratorOptions {
         readonly description: string;
         readonly targetAgentInstanceIdentifier?: string;
         readonly allowedToolNames?: ReadonlyArray<string>;
+        /** 2026-12-15（P4）：上级按子任务难度自分配的思考强度（缺省 standard）。 */
+        readonly thinkingIntensity?: DelegatedThinkingIntensity;
       }>;
     }): Promise<{ readonly missionIdentifiers: ReadonlyArray<string> }>;
     manage?(input: {
@@ -1474,7 +1485,16 @@ export class MissionOrchestrator {
       toolPort: workerToolPort,
       failureCounter: this.getFailureCounter(agentInstanceId, task.id),
       feedbackTransport: await this.options.feedbackTransportFactory(),
-      maxLoopIterations: this.options.maxLoopIterations,
+      maxLoopIterations:
+        this.options.thinkingIntensity === undefined
+          ? this.options.maxLoopIterations
+          : Math.max(
+              1,
+              Math.round(
+                this.options.maxLoopIterations *
+                  thinkingIntensityLoopMultiplier(this.options.thinkingIntensity),
+              ),
+            ),
       buildPermissionExplanation:
         this.options.workerFactories.buildPermissionExplanation,
       workArchiveStore,
@@ -1781,6 +1801,10 @@ export class MissionOrchestrator {
                       description: { type: "string" },
                       targetAgentInstanceIdentifier: { type: "string" },
                       allowedToolNames: { type: "array", items: { type: "string" } },
+                      thinkingIntensity: {
+                        type: "string",
+                        enum: [...DELEGATED_THINKING_INTENSITIES],
+                      },
                     },
                     required: ["description"],
                   },
@@ -1874,6 +1898,7 @@ export class MissionOrchestrator {
                     description?: unknown;
                     targetAgentInstanceIdentifier?: unknown;
                     allowedToolNames?: unknown;
+                    thinkingIntensity?: unknown;
                   }>;
                 };
                 const tasks = (Array.isArray(parsed.tasks) ? parsed.tasks : [])
@@ -1882,23 +1907,30 @@ export class MissionOrchestrator {
                       description: string;
                       targetAgentInstanceIdentifier?: string;
                       allowedToolNames?: ReadonlyArray<string>;
+                      thinkingIntensity?: unknown;
                     } =>
                       typeof task.description === "string" && task.description.trim() !== "",
                   )
-                  .map((task) => ({
-                    description: task.description,
-                    ...(typeof task.targetAgentInstanceIdentifier === "string" &&
-                    task.targetAgentInstanceIdentifier.trim() !== ""
-                      ? { targetAgentInstanceIdentifier: task.targetAgentInstanceIdentifier.trim() }
-                      : {}),
-                    ...(Array.isArray(task.allowedToolNames)
-                      ? {
-                          allowedToolNames: task.allowedToolNames.filter(
-                            (name): name is string => typeof name === "string",
-                          ),
-                        }
-                      : {}),
-                  }));
+                  .map((task) => {
+                    const thinkingIntensity = parseDelegatedThinkingIntensity(
+                      task.thinkingIntensity,
+                    );
+                    return {
+                      description: task.description,
+                      ...(typeof task.targetAgentInstanceIdentifier === "string" &&
+                      task.targetAgentInstanceIdentifier.trim() !== ""
+                        ? { targetAgentInstanceIdentifier: task.targetAgentInstanceIdentifier.trim() }
+                        : {}),
+                      ...(Array.isArray(task.allowedToolNames)
+                        ? {
+                            allowedToolNames: task.allowedToolNames.filter(
+                              (name): name is string => typeof name === "string",
+                            ),
+                          }
+                        : {}),
+                      ...(thinkingIntensity === undefined ? {} : { thinkingIntensity }),
+                    };
+                  });
                 if (tasks.length === 0) {
                   return {
                     kind: "error" as const,

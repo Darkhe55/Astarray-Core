@@ -3,9 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   EXECUTION_TASK_TOOL_NAMES,
   filterToolDescriptorsByAllowedNames,
+  parseDelegatedThinkingIntensity,
   parseDelegationManageRequest,
   resolveDelegatedToolScope,
   resolveExecutionTaskToolNames,
+  thinkingIntensityLoopMultiplier,
 } from "../../../packages/core/src/orchestration/delegated-tool-scope.js";
 
 describe("委托工具范围", () => {
@@ -63,5 +65,17 @@ describe("委托工具范围", () => {
     ]);
     expect(resolveExecutionTaskToolNames({ hierarchyLevel: 2, grantedToolNames: granted })).toEqual([]);
     expect(EXECUTION_TASK_TOOL_NAMES).toContain("processExecution");
+  });
+
+  it("⑥ 思考强度只接受枚举值，倍率 quick 减半 / deep 加倍", () => {
+    expect(parseDelegatedThinkingIntensity("quick")).toBe("quick");
+    expect(parseDelegatedThinkingIntensity("standard")).toBe("standard");
+    expect(parseDelegatedThinkingIntensity("deep")).toBe("deep");
+    expect(parseDelegatedThinkingIntensity("extreme")).toBeUndefined();
+    expect(parseDelegatedThinkingIntensity(42)).toBeUndefined();
+    expect(parseDelegatedThinkingIntensity(undefined)).toBeUndefined();
+    expect(thinkingIntensityLoopMultiplier("quick")).toBe(0.5);
+    expect(thinkingIntensityLoopMultiplier("standard")).toBe(1);
+    expect(thinkingIntensityLoopMultiplier("deep")).toBe(2);
   });
 });

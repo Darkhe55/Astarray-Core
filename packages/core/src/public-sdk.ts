@@ -12,6 +12,10 @@ import { AgentProfileRegistry } from "./orchestration/agent-profile-registry.js"
 import { toolNamesAllowedByDefault } from "./orchestration/permission-tool-mapping.js";
 import { PermissionCapabilityCatalog } from "./tools/permission-capability-catalog.js";
 import { LongRunReportStore } from "./orchestration/long-run-report-store.js";
+import {
+  parseDelegatedThinkingIntensity,
+  type DelegatedThinkingIntensity,
+} from "./orchestration/delegated-tool-scope.js";
 import type { AgentRole } from "./core/types.js";
 import { CollaborationInboxStore } from "./orchestration/collaboration-inbox-store.js";
 import { ArtifactManifestStore } from "./orchestration/artifact-manifest-store.js";
@@ -4589,6 +4593,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               ...(input.allowedToolNames === undefined
                 ? {}
                 : { requestedDelegatedToolNames: input.allowedToolNames }),
+              ...(input.thinkingIntensity === undefined
+                ? {}
+                : { thinkingIntensity: input.thinkingIntensity }),
               ...(input.projectIdentifier === undefined
                 ? {}
                 : { projectIdentifier: input.projectIdentifier }),
@@ -6592,6 +6599,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       readonly description: string;
       readonly targetTertiaryAgentInstanceIdentifier?: string;
       readonly allowedToolNames?: ReadonlyArray<string>;
+      readonly thinkingIntensity?: DelegatedThinkingIntensity;
     }>
   > {
     this.assertOpen();
@@ -6600,8 +6608,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       agentInstanceId: input.agentInstanceId,
       systemPrompt:
         "你是次级 Agent。把上级任务细化成可执行子任务，不要自己执行。" +
-        "只输出一行 JSON：{\"tasks\":[{\"description\":\"子任务说明\",\"targetTertiaryAgentInstanceIdentifier\":\"三级标识或空\",\"allowedToolNames\":[\"工具名\"]}]}。" +
-        "工具名必须来自你已知的工具目录；不要编造。",
+        "只输出一行 JSON：{\"tasks\":[{\"description\":\"子任务说明\",\"targetTertiaryAgentInstanceIdentifier\":\"三级标识或空\",\"allowedToolNames\":[\"工具名\"],\"thinkingIntensity\":\"quick|standard|deep\"}]}。" +
+        "工具名必须来自你已知的工具目录；不要编造。" +
+        "thinkingIntensity 按子任务难度自分配：简单检索用 quick、常规用 standard、复杂攻坚用 deep；拿不准就写 standard。",
       userPrompt: input.description,
     });
     const answer = planning.answerText;
@@ -6617,29 +6626,34 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             description: string;
             targetTertiaryAgentInstanceIdentifier?: string;
             allowedToolNames?: ReadonlyArray<string>;
+            thinkingIntensity?: unknown;
           } =>
             typeof task === "object" &&
             task !== null &&
             typeof (task as { description?: unknown }).description === "string" &&
             ((task as { description: string }).description.trim() !== ""),
         )
-        .map((task) => ({
-          description: task.description,
-          ...(typeof task.targetTertiaryAgentInstanceIdentifier === "string" &&
-          task.targetTertiaryAgentInstanceIdentifier.trim() !== ""
-            ? {
-                targetTertiaryAgentInstanceIdentifier:
-                  task.targetTertiaryAgentInstanceIdentifier.trim(),
-              }
-            : {}),
-          ...(Array.isArray(task.allowedToolNames)
-            ? {
-                allowedToolNames: task.allowedToolNames.filter(
-                  (name): name is string => typeof name === "string",
-                ),
-              }
-            : {}),
-        }));
+        .map((task) => {
+          const thinkingIntensity = parseDelegatedThinkingIntensity(task.thinkingIntensity);
+          return {
+            description: task.description,
+            ...(typeof task.targetTertiaryAgentInstanceIdentifier === "string" &&
+            task.targetTertiaryAgentInstanceIdentifier.trim() !== ""
+              ? {
+                  targetTertiaryAgentInstanceIdentifier:
+                    task.targetTertiaryAgentInstanceIdentifier.trim(),
+                }
+              : {}),
+            ...(Array.isArray(task.allowedToolNames)
+              ? {
+                  allowedToolNames: task.allowedToolNames.filter(
+                    (name): name is string => typeof name === "string",
+                  ),
+                }
+              : {}),
+            ...(thinkingIntensity === undefined ? {} : { thinkingIntensity }),
+          };
+        });
     } catch {
       return [];
     }
@@ -6941,6 +6955,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               allowedToolNames:
                 plannedTask.allowedToolNames ??
                 toolNamesAllowedByDefault(new PermissionCapabilityCatalog(), "assist"),
+              ...(plannedTask.thinkingIntensity === undefined
+                ? {}
+                : { thinkingIntensity: plannedTask.thinkingIntensity }),
               ...(input.projectIdentifier === undefined
                 ? {}
                 : { projectIdentifier: input.projectIdentifier }),
@@ -7048,6 +7065,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      * 缺省保持旧行为（不收窄），仅委托/规划链路应显式传入。
      */
     allowedToolNames?: ReadonlyArray<string>;
+    /** 2026-12-15（P4）：上级自分配的思考强度（缺省 standard）。 */
+    thinkingIntensity?: DelegatedThinkingIntensity;
     /**
      * R81（2026-10-31）：本次 mission **归属的目标**（创建时绑定）。
      *
