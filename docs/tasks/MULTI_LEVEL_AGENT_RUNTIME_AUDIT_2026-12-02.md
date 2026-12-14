@@ -50,3 +50,16 @@
 - `delegated-tool-scope.test.ts`：4/4（授权去重、默认只读、工具过滤、manage 入参）
 - `hierarchy-tool-surface.test.ts`：2/2
 - `agent-manage-tool.test.ts`：1/1（真实工具调用）\n- `agent-creation-model.test.ts`：4/4（层级模型解析）\n- `permission-tool-mapping.test.ts`：3/3（权限目录映射）
+
+## 2026-12-15 附录（P1–P4 落地后逐项更新）
+
+| 原缺口 | 现状 | 证据 |
+| --- | --- | --- |
+| 三级工具集来自次级授权（S5） | ✅ 已满足。次级规划的 `allowedToolNames` 经 submitTask 全链直达；未授权 fail-closed 到只读白名单；并修掉编排器"过滤结果仅在有委托工具时才覆盖"的静默全量缺口 | `f92a985b`；`multi-level-conversation` 授权直达/fail-closed 两例 |
+| 三级可创建四级加速 | ✅ 已满足。三级保留授予工具面并获 delegate/spawn/manage；仅限指向 L4；manage 限直属子 mission；四级不再下发 | `f92a985b`；P2 行为用例 |
+| 长任务周期汇报（5h 上限汇报并调整下级） | ✅ 已满足。默认 5h（`longRunReportThresholdMs`，GUI 设置 `longRunReportHours` 可调/可关）；主 Agent 只读回合生成「进展/安排/问题」，可按 JSON 约定取消下级 | `5618eab4`；`long-run-report` 3/3 |
+| 思考程度由模型自分配 | ✅ 已满足。delegate/spawn 与次级规划均可携带 `thinkingIntensity`（quick/standard/deep），映射 Worker 循环预算 ×0.5/×1/×2 | `6707db44`；`delegated-tool-scope` ⑥、次级规划解析用例 |
+| 分层提示词（S6） | ✅ 已满足（12-02 后补齐 L1/L2/L3 职责行；P2 补 L3 可委派四级与 L4 定位） | `worker-agent.ts` roleLines |
+| 检查点汇报 | ⚠️ 部分：中断断点卡 + 三级汇报入档（不唤醒主 Agent）；运行中定期汇报由 P3 覆盖主 Agent 侧 | — |
+| 观测面板从未激活 | ⚠️ 面板链路正常；PERF/DIAG 采集按 2026-11-08 裁决默认关。P5 已加 GUI 设置存储与装配接线（默认仍关，可一键开）；设置页开关入口待 `ui/settings.ts` 所在会话合入后补 | UI `3e2e8b8` |
+| 主 Agent 回合前直接起三级 Worker 的旧路径 | ⚠️ 仍在：`submitConversationTurn` 未指定次级时任务组走默认调度（旧行为保留作兜底）；`submitTask` 直接提交（用户点名投递）不收窄工具面——用户即根权限，属有意保留 | `public-sdk.ts` |
