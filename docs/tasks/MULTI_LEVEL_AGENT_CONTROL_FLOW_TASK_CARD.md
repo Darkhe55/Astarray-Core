@@ -2,6 +2,12 @@
 
 状态：`pending`（2026-12-09 对账；原卡无状态行；按未开始/未验收跟踪）**
 
+## 现状核对（2026-12-14，先审查再立项）
+
+- 已存在：`hierarchyLevel`（profile/candidate，application-runtime）、主/次/三级 Agent 派发链路、`TIERED_AGENT_AUTHORIZATION` 相关组件。
+- 未确认：卡内要求的目标控制流（唯一直属上级、逐级请示等）与现有实现差异，需逐项核对。
+- 结论：`pending` 保留但**不得重复实现**；立项前先核对现有层级/派发实现。
+
 ## 背景
 
 用户确认的目标控制流：

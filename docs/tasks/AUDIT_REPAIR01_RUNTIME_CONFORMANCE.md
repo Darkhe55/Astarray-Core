@@ -2,6 +2,16 @@
 
 状态：`implemented-unverified`（2026-11-23 对账）：01–04 已落地并有反例，05 隔离包已执行；**D2 取消语义已落地**（派发过滤 + 真实派发入口反例）；剩余见文末「整卡剩余」。
 
+## 补充（2026-12-14，用户裁决与探针）
+
+- **用户裁决（读抑制语义）**：读抑制的**目的只是防止多次向模型上下文注入**——默认只注入一次，文件内容变化才注入第二次；
+  读取侧不管读多少次都可以，拒绝与否不影响使用；同一文件多次读取只要存在一次成功即可；减少读取次数是为了计算资源。
+  ⇒ 对照组断言"第二次读到正文"确属过时，应允许 `resource-already-read`（已按此修改过，后因收紧组仍红而整体回滚）。
+- **探针证据（本次）**：任务开始前 `currentPermissionProfileReference` = `{kind:"builtin",profileId:"assist"}`（正确）；
+  但 worker 第一次 `readFile` 仍返回 `tool-permission-denied`。说明**问题不在权限组引用本身**，
+  而在 worker 工具端口的裁决路径（引擎/旧 decider/装配差异），需继续定位。
+- 结论：收紧组仍红（2 failed），未填绿；下一步先定位"assist 下 readFile 为何 deny"，再同步修改对照组断言。
+
 ## 验收记录（2026-12-13）
 
 - 现状对账：执行前重读有效权限的实现仍在（`resolveCurrentPermissionProfileReference`）。

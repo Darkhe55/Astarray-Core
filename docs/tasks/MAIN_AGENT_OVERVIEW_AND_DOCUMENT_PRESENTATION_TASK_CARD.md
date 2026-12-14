@@ -2,6 +2,13 @@
 
 状态：`pending`（2026-12-09 对账；原卡无状态行；按未开始/未验收跟踪）**
 
+## 现状核对（2026-12-14，先审查再立项）
+
+- 已存在：`orchestration/project-overview.ts`（`buildProjectOverview`）、`application-runtime` 的 `getProjectOverview`、
+  `main-agent-tools.ts` 中 `getProjectOverview` 端口 ⇒ **项目总览部分已实现**。
+- 未确认：文档呈现（文档内容抽取/版面/导出）是否已有对应实现，需继续核对。
+- 结论：`pending` 保留但**不得重复实现**；立项前先核对文档呈现部分。
+
 ## 背景
 
 用户设计要求：

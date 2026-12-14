@@ -2,6 +2,13 @@
 
 状态：`pending`（2026-12-09 对账；原卡无状态行；按未开始/未验收跟踪）**
 
+## 现状核对（2026-12-14，先审查再立项）
+
+- 已存在：`orchestration/main-agent-tools.ts`（主 Agent 工具端口）、`mainAgentReadonlyProjection`（只读投影，单一权威）、
+  `application-runtime` 的 `mainAgentTooling` 装配 ⇒ **主 Agent 工具链骨架已存在**。
+- 未确认：卡内列出的具体专用工具是否都已注册到模型工具面，需逐项核对。
+- 结论：`pending` 保留但**不得重复实现**；立项前先逐项核对工具注册面。
+
 ## 背景
 
 用户确认的问题：主 Agent 目前没有真正的工具链。设计中的主 Agent 专用工具没有注册到模型工具面，导致：
