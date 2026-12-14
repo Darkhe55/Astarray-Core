@@ -2,6 +2,13 @@
 
 状态：`in_progress`（2026-12-09 对账；卡内：SUM-01/02、GUIDE-01 re-verifying；EVENT-01 pending）**
 
+## 验收记录（2026-12-14）
+
+- 现状对账：SUM-01/02、GUIDE-01、EVENT-01 实现与测试入口均在。
+- L2 证据：`vitest run` 全部 `sum01-*`、`sum02-*`、`event01-*` → 62 files / 452 passed / 3 skipped（含 smart01/tiered/exp01/client01/toolkit01/lesson01）。
+- 结论：维持 `in_progress`（卡内：SUM-01/02 已落地、GUIDE-01 re-verifying、**EVENT-01 仍 pending**（产品接线/仲裁未完成））。
+- 下一步：EVENT-01 的紧急仲裁产品接线；GUIDE-01 重新验收。
+
 > 日期：2026-09-13；2026-10-10 对账：SUM-01/SUM-02/GUIDE-01 为 re-verifying（已有实现与后续入口报告，非未开始），EVENT-01 为 pending（未取得完成证据）。计划状态修改：必须，继承 IMPLEMENTATION_PLAN §8.4 用户授权。摘要是非破坏性辅助索引，不得替代或删除源历史；新上下文政策见 NODECTX-01。
 > 依据：[用户已选方案](../LONG_SESSION_AND_RUNTIME_STEERING_PROPOSAL.md)。Agent派生检查点运行态保留层级1+及原始用户指导引用。
 

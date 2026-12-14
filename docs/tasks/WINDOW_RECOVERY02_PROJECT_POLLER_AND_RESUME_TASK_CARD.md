@@ -2,6 +2,13 @@
 
 日期：2026-12-02
 状态：in_progress
+
+## 验收记录（2026-12-14）
+
+- 现状对账：按项目计数队列/启动恢复实现与 `instruction-window-recovery` 等测试入口均在（见 MISSION-WRITE-01 批次 11 files / 69 tests）。
+- L2 证据：该批测试通过（含 instruction-window-recovery / per-project / restart-recovery）。
+- 结论：维持 `in_progress`（真实多项目轮询与恢复待人工验收）。
+- 下一步：真实两项目并发排队与重启恢复。
 关联事故：指令窗口被 3 个 blocked 任务占满，后续消息只排队且 GUI 表现为“被吞”；重启后旧 `dispatched` 指令永远收不到回执。
 
 ## 0. 用户口径

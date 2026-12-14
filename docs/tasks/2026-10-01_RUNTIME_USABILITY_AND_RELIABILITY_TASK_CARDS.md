@@ -2,6 +2,13 @@
 
 状态：`in_progress`（2026-12-09 对账；卡内对账：RELIABILITY-01 in_progress；DOCVIEW/CONFIGCHAT/WORKWINDOW pending）**
 
+## 验收记录（2026-12-14）
+
+- 现状对账：DOCVIEW/CONFIGCHAT/WORKWINDOW/RELIABILITY 实现与测试入口均在。
+- L2 证据：`vitest run` 全部 `docview01-*`、`configchat01-*`、`workwindow01-*`、`workwindow03-*`、`reliability-*` → 24 files / 172 tests passed。
+- 结论：维持 `in_progress`（卡内 EVENT-01？不属本卡；本卡尾部子项：RELIABILITY-01 in_progress、DOCVIEW/CONFIGCHAT/WORKWINDOW 仍为 pending 的部分）。
+- 下一步：逐子项核对卡内"未完成"清单（RELIABILITY-01 的剩余分支、DOCVIEW 测量、CONFIGCHAT 控制面、WORKWINDOW 恢复）。
+
 2026-10-10 对账：RELIABILITY-01 为 in_progress，已有审计与部分修复，R4 幂等账目异常/并发/备份仍需返修，故障注入矩阵未齐；DOCVIEW/CONFIGCHAT/WORKWINDOW 本轮未取得完成证据，保持 pending。计划状态修改：必须，继承 IMPLEMENTATION_PLAN §8.4 用户授权。运行态派生节点保持层级 1 或以下。
 
 ## 1. 接入方式与范围
