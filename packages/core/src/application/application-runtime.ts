@@ -6187,15 +6187,26 @@ const controller = new MainController({
     tertiaryLifecycleController,
     tertiaryRuntimeComponents,
     t08cRoutingFacade,
+    /**
+     * 2026-12-14（用户裁决）：主 Agent 兜底运行时**如实失败、零文本**。
+     *
+     * 此前默认 ScriptedRuntime 固定输出「（主 Agent 应答）任务已受理。」——
+     * 该文本会落 run-history（model-note）并升格为会话 reply 气泡，
+     * 但用户消息实际未经任何模型处理，属于"没有来源的气泡"（严重误导）。
+     * mock 模式下主 Agent 回合现在产出空回答 + error 结束：
+     * 不落 model-note、不产生气泡；「未接入模型」由界面横幅等既有渠道如实呈现。
+     * （worker 默认「（mock 执行器）」保留：显式 mock 运行、文案已如实标注。）
+     */
     mainRuntimeFactory:
       options.mainRuntimeFactory ??
       (() =>
         new ScriptedRuntime([
           {
-            type: "text",
-            text: "（主 Agent 应答）任务已受理。",
+            type: "finish",
+            reason: "error",
+            detail:
+              "未配置主 Agent 模型运行时：无法产生应答（不落任何回复，避免伪造受理）。",
           },
-          { type: "finish", reason: "success", detail: "受理完成" },
         ])),
     workerRuntimeFactory:
       options.workerRuntimeFactory ??

@@ -89,7 +89,7 @@ describe("run-command 剩余分支", () => {
     expect(exitCode).toBe(0);
   }, 60_000);
 
-  it("Ponder：run 输出问答 JSON（ponder/done/answer），不虚报受理也不崩溃", async () => {
+  it("Ponder：run 输出问答 JSON（ponder/done/answer）；mock 无模型时 answer 为空、不虚报受理", async () => {
     const chunks: string[] = [];
     const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
       chunks.push(String(chunk));
@@ -115,7 +115,12 @@ describe("run-command 剩余分支", () => {
     expect(typeof payload.answer).toBe("string");
     // answer 必须是流式正文，而不是 handleUserMessage 的内部哨兵值
     expect(payload.answer).not.toBe("ponder");
-    expect(payload.answer?.length ?? 0).toBeGreaterThan(0);
+    /**
+     * 2026-12-14（用户裁决）：mock 模式没有真实模型，主 Agent 回合零文本如实失败——
+     * answer 必须为空字符串；此前兜底「（主 Agent 应答）任务已受理。」是
+     * 没有来源的气泡（消息未经验证处理却声称受理），已禁止。
+     */
+    expect(payload.answer).toBe("");
     expect(payload.missionId).toBeUndefined();
   }, 60_000);
 

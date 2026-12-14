@@ -104,6 +104,17 @@ const ALLOWED_MODULES: Record<string, { tokens: AllowedTokens; reason: string }>
     tokens: ["writeFile"],
     reason: "图像合成产物排他新建（flag wx，已存在即拒，不覆盖既有内容）",
   },
+  /**
+   * 元工具隔离单元 workspaceCopy（2026-12-14，研究文档 §5 触发器/隔离联动）：
+   * 副本建在软件自有状态目录（<state>/temp/isolated-copies/），rm 主要用于清理
+   * 该隔离区与失败时丢弃副本；mergeBack=on-success 成功时才回写声明路径
+   * （先复制到临时名再 rename 提交），失败一律 discardCopy 只弃副本、原件不动。
+   */
+  "core/src/tools/temporary-tools.ts": {
+    tokens: ["rm", "rename"],
+    reason:
+      "工作区副本隔离：rm 清理状态目录隔离区/失败弃副本；mergeBack 成功回写走临时名 rename（失败不动原件）",
+  },
   "core/src/infra/task-call-budget-ledger.ts": {
     tokens: ["writeFileSync", "renameSync"],
     reason:
