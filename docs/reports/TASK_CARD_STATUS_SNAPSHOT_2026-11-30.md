@@ -2,15 +2,15 @@
 
 - 生成方式：`node scripts/report-task-card-status.mjs`（只读扫描 `docs/tasks/*.md`）。
 - 口径：只解析标题附近的“状态：…”，**不改卡**；无法解析的记 `missing`（不猜）。
-- 卡数：54。
+- 卡数：51。
 
 ## 汇总
 
 | 状态桶 | 数量 |
 |---|---|
-| done | 1 |
+| done | 0 |
 | implemented-unverified | 26 |
-| in_progress | 18 |
+| in_progress | 16 |
 | pending | 5 |
 | blocked | 1 |
 | superseded | 0 |
@@ -32,7 +32,6 @@
 | AUTH_REPAIR_CORE_01.md | AUTH-CORE-01　工具调用授权返修任务卡 | implemented-unverified | implemented-unverified |
 | B6R-04b-TUI-PERMISSION-PROFILES.md | B6R-04b：TUI 权限组控制面（B6R-04 后继卡） | implemented-unverified（2026-11-06）——核心生命周期 + TUI 面板交互已交付 | implemented-unverified |
 | B6R10_FINAL_ACCEPTANCE.md | B6R-10 终验证据（2026-08-16，B6R-11 更新） | 未通过（保持） | other |
-| CENTRAL_TASK_LOOP_CLOSURE_AND_RETRY_TASK_CARD.md | 中心任务循环、三态闭合与可恢复重试任务卡 | done（C0–C8 完成 | done |
 | CLIENT01_FOLDER_GRANTS_SECRETARY_AND_ONBOARDING_TASK_CARDS.md | CLIENT-01：对话文件夹授权、实验秘书与工作习惯引导 | in_progress（2026-11-22 对账）：FOLDER-01-01 纯判定层已落地 | in_progress |
 | CLUSTER01_EXPERIMENTAL_DIAGNOSTIC_SIMILARITY.md | CLUSTER-01：实验性错误聚类与相似案例检索 | implemented-unverified | implemented-unverified |
 | COORD01_TASK_FEEDBACK_CONSUMPTION_REPAIR.md | COORD-01：任务与反馈统一消费协调及恢复闭环返修 | in_progress | in_progress |
@@ -44,7 +43,6 @@
 | EXEC01_CONTROLLED_EXECUTION_AND_CAPABILITY_CLOSURE.md | EXEC-01：受控进程执行与工作能力闭环补充卡 | implemented-unverified | implemented-unverified |
 | EXP01_WORKFLOW_DISCOVERY_AND_HISTORY_MAINTENANCE_TASK_CARDS.md | EXP-01：工作流折叠、方法探索与授权式历史梳理 | in_progress（2026-11-22 对账）：FOLD-01-01 纯判定层已落地 | in_progress |
 | GOAL02_BOUNDED_GOAL_STABILITY.md | GOAL-02：实验性目标模式与有界进展约束 | in_progress | in_progress |
-| GUI01_R_PRODUCT_WORKBENCH_TASK_CARD.md | GUI-01-R：GUI 任务卡更新与产品接线 | in_progress（GUI-01-R-01~03 done | in_progress |
 | GUI03_CAPABILITY_MATRIX.md | GUI-03 能力接线矩阵 | 初版（静态审计 + 本轮接线进度），不是完成率 | other |
 | HARNESS01_FAKE_PROVIDER_SCENARIOS.md | HARNESS-PROVIDER-01：Core 作为 harness 的假 Provider 黄金场景 | implemented-unverified | implemented-unverified |
 | HISTORY01_LOCAL_RUN_HISTORY_AND_RESUME_VIEW_TASK_CARD.md | HISTORY-01：本地运行历史与恢复后回溯界面 | implemented-unverified（2026-11-22 对账） | implemented-unverified |
@@ -66,7 +64,6 @@
 | SEC02_LOCAL_SCAN_COVERAGE.md | SEC-02：本地敏感扫描完整性与外发边界 | in_progress（2026-11-23 对账）：01–07 部分交付 | in_progress |
 | SENSITIVE_VIEW01_MASKED_MODEL_AND_FOCUS_REVEAL_TASK_CARD.md | SENSITIVE-VIEW-01：敏感信息模型侧打码 + 用户聚焦查看（2026-12-09） | implemented-unverified | implemented-unverified |
 | SESSION_SUMMARY_AND_STEERING_TASK_CARDS.md | 长会话摘要与运行中引导：四组任务卡 | in_progress | in_progress |
-| SMART01_INSTRUCTION_WINDOW_AND_MAIN_RESPONSIVENESS_TASK_CARD.md | SMART-01：智能指令窗口与主 Agent 响应期限 | in_progress | in_progress |
 | STARTUP_RECOVERY_TASK_CARD.md | STARTUP-RECOVERY：启动自动恢复任务卡 | implemented-unverified | implemented-unverified |
 | TASKBRIEF01_TASK_BRIEFING_MINIMUM_SET.md | TASKBRIEF-01：任务简报最小必需集 | implemented-unverified | implemented-unverified |
 | TIERED_AGENT_AUTHORIZATION_TASK_CARD.md | 分层授权与非技术用户确认任务卡 | in_progress | in_progress |
