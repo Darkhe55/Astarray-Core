@@ -1119,8 +1119,10 @@ export async function runToolLoop(
         errorCode: toolResult.kind === "error" ? toolResult.errorCode : undefined,
       });
       // 工具结果剔除：同工具同参数只保留最后一次输出（相同输出也只留一条）。
+      // 2026-12-14 修复：成功与失败分开去重——后续的失败调用不得覆盖此前的成功输出
+      //（用户语义：保留"最后一次成功输出"；失败结果单列，不被去重吞掉）。
       const toolResultKey =
-        toolCall.toolName + "|" + canonicalizeToolArguments(toolCall.argumentsJson);
+        toolResult.kind + "|" + toolCall.toolName + "|" + canonicalizeToolArguments(toolCall.argumentsJson);
       const previousToolResultIndex = toolResultMessageKeyIndex.get(toolResultKey);
       if (previousToolResultIndex !== undefined) {
         conversationMessages.splice(previousToolResultIndex, 1);

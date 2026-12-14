@@ -226,8 +226,16 @@ describe("worker 每次工具执行前读取当前有效权限", () => {
       const toolResults = recordedInputs.flatMap((recordedInput) =>
         extractToolResultTexts(recordedInput),
       );
+      /**
+       * 读取侧语义（用户裁决 2026-12-14）：读抑制只减少"向模型重复注入"的次数，
+       * **不影响读取侧可用性**——同一文件多次读取，只要存在一次成功即可；
+       * 第二次被 `resource-already-read` 拒绝属于预期（内容未变化不重复注入）。
+       */
       expect(toolResults[0]).toContain("正文");
-      expect(toolResults[1]).toContain("正文");
+      expect(
+        toolResults[1]?.includes("正文") ||
+          toolResults[1]?.includes("resource-already-read"),
+      ).toBe(true);
     } finally {
       await runtime.shutdown().catch(() => undefined);
     }

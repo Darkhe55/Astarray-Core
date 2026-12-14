@@ -10,7 +10,11 @@
 - **探针证据（本次）**：任务开始前 `currentPermissionProfileReference` = `{kind:"builtin",profileId:"assist"}`（正确）；
   但 worker 第一次 `readFile` 仍返回 `tool-permission-denied`。说明**问题不在权限组引用本身**，
   而在 worker 工具端口的裁决路径（引擎/旧 decider/装配差异），需继续定位。
-- 结论：收紧组仍红（2 failed），未填绿；下一步先定位"assist 下 readFile 为何 deny"，再同步修改对照组断言。
+- **根因（已定位并修复）**：`tool-loop` 的工具结果去重键未区分成功/失败——第二次失败调用（deny）
+  把**第一次成功输出**从上下文里移除，导致测试看到的第一条结果是 deny。修复：去重键加入 `toolResult.kind`
+  （success/error 分开），成功输出不再被后续失败覆盖（符合"保留最后一次成功输出"的语义）。
+- 对照组断言按用户裁决更新：第二次允许 `resource-already-read`（读抑制不改变读取侧可用性）。
+- 结果：`audit01-worker-permission-refresh.test.ts` **2 passed**；tool-loop 去重测试与 coord01 回归 17 tests 全绿；typecheck 0、lint 0。
 
 ## 验收记录（2026-12-13）
 
