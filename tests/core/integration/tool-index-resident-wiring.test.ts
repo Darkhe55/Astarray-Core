@@ -77,7 +77,7 @@ const PLANNER_EVENTS: AgentEvent[] = [
         },
       ],
     }),
-  } as AgentEvent,
+  } as unknown as AgentEvent,
   { kind: "runFinished", agentId: "planner", reason: "success", detail: "ok" } as AgentEvent,
 ];
 
@@ -122,11 +122,11 @@ function makeWorkerFactory(record: {
 async function waitMissionDone(
   controller: {
     queryMissionStatus: (missionId: string) => Promise<{
-      summary?: { status?: string };
+      summary?: { status?: string } | null;
     }>;
   },
   missionId: string,
-): Promise<{ summary?: { status?: string } } | null> {
+): Promise<{ summary?: { status?: string } | null } | null> {
   const deadline = Date.now() + 20_000;
   let status = null;
   while (Date.now() < deadline) {

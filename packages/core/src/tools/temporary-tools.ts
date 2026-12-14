@@ -22,8 +22,14 @@
  * - validators（验证）：对内层输出做后置校验，违反即 fail-closed（调用按失败处理）；
  * - triggers（触发器）：before-execute / after-success / after-failure 事件触发
  *   另一个工具调用（回走完整权限裁决；嵌套深度守卫兜底防循环）；
+ *   时序联动（2026-12-14）：on-schedule（固定间隔定时，可选启动即触发）与
+ *   on-event（宿主机装配的事件源联动）触发由 TemporaryToolTriggerScheduler
+ *   驱动 —— 无调用方上下文，失败进观测口，onError=fail 的触发器首次失败即停用；
  * - isolation（隔离）：参数白名单（执行前丢弃白名单外参数）与无副作用要求
- *   （内层结果未声明无副作用即 fail-closed）。
+ *   （内层结果未声明无副作用即 fail-closed）；更强形态（2026-12-14）：
+ *   networkForbidden（每次内层派发前经操作分类器判定，网络访问类目标即拒，
+ *   触发器同受约束）与 workspaceCopy（声明的路径参数先复制进隔离区、内层只动
+ *   副本，mergeBack=on-success 时成功后回写原件，失败一律丢弃副本）。
  *
  * 归约判等（META-TOOL-01）：组合式按规范指纹判等，等价类在工作面上只保留
  * 一个代表元；形态不同语义相同的组合式登记时即被拒并指向代表元。
@@ -31,7 +37,9 @@
  * 安全边界：定义校验 fail-closed；内层调用一律回走 PolicyWrapper.execute
  * （每个实现各自重新裁决权限）；临时工具注册时继承基础工具的权限映射。
  */
-import { readdir, readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { cp, mkdir, readdir, readFile, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 
 import { DomainError } from "../core/errors.js";
@@ -172,15 +180,32 @@ export interface TemporaryToolStableStoreBinding {
  * 触发器单元：围绕执行事件触发另一个工具调用（回走完整权限裁决）。
  * 同一事件多个触发器按声明顺序依次触发；after-failure 的触发器失败
  * 不掩盖原错误（onError=fail 时合并进原错误信息抛出）。
+ *
+ * 时序联动（2026-12-14）：on-schedule / on-event 不在 execute 管线内
+ * 触发，由 TemporaryToolTriggerScheduler 驱动 —— 它们没有调用方上下文：
+ * 参数模板只允许 ${event} / ${event.字段}（on-schedule 禁止任何模板引用），
+ * 失败只能进观测口；onError=fail 的触发器首次失败即停用（不静默重试坏触发器），
+ * onError=ignore 的失败记录后继续照常触发。
  */
 export interface TemporaryToolTrigger {
-  readonly event: "before-execute" | "after-success" | "after-failure";
+  readonly event:
+    | "before-execute"
+    | "after-success"
+    | "after-failure"
+    | "on-schedule"
+    | "on-event";
   readonly toolName: string;
   /** 模板同 workflow：${param.参数名} 与 ${output}（after-* 可引用输出/错误文本）。 */
   readonly argumentsTemplate: Record<string, unknown>;
   readonly onError: "fail" | "ignore";
   /** after-success/after-failure 可选：输出/错误文本匹配该正则才触发。 */
   readonly conditionPattern?: string;
+  /** on-schedule 必填：固定间隔毫秒（正整数）。 */
+  readonly intervalMilliseconds?: number;
+  /** on-schedule 可选：调度器启动后立即触发一次（不等首个间隔）。 */
+  readonly immediate?: boolean;
+  /** on-event 必填：宿主机装配的事件源标识。 */
+  readonly eventSource?: string;
 }
 
 /** 隔离单元：执行边界声明（fail-closed 强制执行）。 */
@@ -189,6 +214,23 @@ export interface TemporaryToolIsolation {
   readonly parameterAllowlist?: string[];
   /** 内层结果必须声明无副作用，否则本次调用 fail-closed。 */
   readonly requireSideEffectFree?: boolean;
+  /**
+   * 网络隔离：声明后每次内层派发（含触发器）先经网络分类端口判定，
+   * 目标被分类为网络访问即 fail-closed 拒绝。登记不判（内层目标可能后注册），
+   * 执行时逐次判定才是真正的边界。
+   */
+  readonly networkForbidden?: boolean;
+  /**
+   * 工作区副本隔离：声明的路径参数（非空字符串）在执行前复制进隔离区，
+   * 内层只读写副本、原件不动；mergeBack=never（缺省）执行后丢弃副本，
+   * mergeBack=on-success 仅在内层成功时回写原件；任何失败一律丢弃副本。
+   * 副本区内层工具能否寻址取决于该工具自身的路径纪律（如只接受相对
+   * 文件名的工具无法寻址绝对副本路径 ⇒ fail-closed 在内层）。
+   */
+  readonly workspaceCopy?: {
+    readonly pathParameters: string[];
+    readonly mergeBack?: "never" | "on-success";
+  };
 }
 
 
@@ -417,7 +459,48 @@ function parseStableStoreBinding(
   };
 }
 
-/** 触发器单元解析（fail-closed：条件正则只允许挂在 after-* 事件上）。 */
+/** 事件源标识模式（宿主机装配的事件流名；小写开头，允许分层分隔符）。 */
+const EVENT_SOURCE_IDENTIFIER_PATTERN = /^[a-z][a-z0-9_.:-]{0,63}$/;
+
+/**
+ * 时序触发器参数模板的令牌校验（登记时 fail-closed）：
+ * on-schedule 没有任何调用上下文 ⇒ 禁止一切 ${} 引用；
+ * on-event 只允许 ${event} 与 ${event.字段}（载荷顶层字段）；
+ * 执行期事件（before/after-*）禁止 ${event*}（永远不会被替换，静默字面量是隐患）。
+ */
+function assertTriggerTemplateTokens(
+  template: unknown,
+  event: TemporaryToolTrigger["event"],
+  where: string,
+): void {
+  const text = JSON.stringify(template) ?? "";
+  for (const match of text.matchAll(/\$\{([^}]*)\}/g)) {
+    const token = match[1] ?? "";
+    if (event === "on-schedule") {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `${where}.argumentsTemplate 不允许模板引用 \${${token}}（on-schedule 无调用上下文）`,
+      );
+    }
+    if (event === "on-event") {
+      if (token !== "event" && !/^event\.[a-zA-Z0-9_]+$/.test(token)) {
+        throw new DomainError(
+          "temp-tool-invalid",
+          `${where}.argumentsTemplate 只允许 \${event} / \${event.字段}，收到 \${${token}}`,
+        );
+      }
+      continue;
+    }
+    if (token === "event" || token.startsWith("event.")) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `${where}.argumentsTemplate 的 \${${token}} 只允许挂在 on-event 触发器上`,
+      );
+    }
+  }
+}
+
+/** 触发器单元解析（fail-closed：条件正则只允许挂在 after-* 事件上；时序字段按事件类型互斥）。 */
 function parseTriggers(raw: unknown, owner: string): TemporaryToolTrigger[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw) || raw.length === 0) {
@@ -429,11 +512,12 @@ function parseTriggers(raw: unknown, owner: string): TemporaryToolTrigger[] | un
       throw new DomainError("temp-tool-invalid", `${where} 必须是对象`);
     }
     const trigger = entry as Partial<TemporaryToolTrigger>;
-    if (trigger.event !== "before-execute" && trigger.event !== "after-success" &&
-        trigger.event !== "after-failure") {
+    const event = trigger.event;
+    if (event !== "before-execute" && event !== "after-success" &&
+        event !== "after-failure" && event !== "on-schedule" && event !== "on-event") {
       throw new DomainError(
         "temp-tool-invalid",
-        `${where}.event 必须是 before-execute/after-success/after-failure`,
+        `${where}.event 必须是 before-execute/after-success/after-failure/on-schedule/on-event`,
       );
     }
     assertString(trigger.toolName, `${where}.toolName`);
@@ -448,17 +532,59 @@ function parseTriggers(raw: unknown, owner: string): TemporaryToolTrigger[] | un
     if (trigger.conditionPattern !== undefined) {
       assertString(trigger.conditionPattern, `${where}.conditionPattern`);
       new RegExp(trigger.conditionPattern);
-      if (trigger.event === "before-execute") {
+      if (event === "before-execute" || event === "on-schedule" || event === "on-event") {
         throw new DomainError("temp-tool-invalid", `${where}.conditionPattern 只允许挂在 after-* 事件`);
       }
       conditionPattern = trigger.conditionPattern;
     }
+    const isScheduled = event === "on-schedule";
+    const isEventDriven = event === "on-event";
+    let intervalMilliseconds: number | undefined;
+    let immediate: boolean | undefined;
+    let eventSource: string | undefined;
+    if (isScheduled) {
+      if (typeof trigger.intervalMilliseconds !== "number" ||
+          !Number.isInteger(trigger.intervalMilliseconds) || trigger.intervalMilliseconds <= 0) {
+        throw new DomainError(
+          "temp-tool-invalid",
+          `${where}.intervalMilliseconds 在 on-schedule 时必填且必须是正整数`,
+        );
+      }
+      intervalMilliseconds = trigger.intervalMilliseconds;
+      if (trigger.immediate !== undefined) {
+        if (typeof trigger.immediate !== "boolean") {
+          throw new DomainError("temp-tool-invalid", `${where}.immediate 必须是布尔值`);
+        }
+        immediate = trigger.immediate;
+      }
+    } else if (trigger.intervalMilliseconds !== undefined || trigger.immediate !== undefined) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `${where}.intervalMilliseconds/immediate 只允许挂在 on-schedule 触发器上`,
+      );
+    }
+    if (isEventDriven) {
+      assertString(trigger.eventSource, `${where}.eventSource`);
+      if (!EVENT_SOURCE_IDENTIFIER_PATTERN.test(trigger.eventSource!)) {
+        throw new DomainError("temp-tool-invalid", `${where}.eventSource 标识非法`);
+      }
+      eventSource = trigger.eventSource;
+    } else if (trigger.eventSource !== undefined) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `${where}.eventSource 只允许挂在 on-event 触发器上`,
+      );
+    }
+    assertTriggerTemplateTokens(trigger.argumentsTemplate, event, where);
     return {
-      event: trigger.event,
+      event,
       toolName: trigger.toolName,
       argumentsTemplate: trigger.argumentsTemplate as Record<string, unknown>,
       onError: trigger.onError,
       ...(conditionPattern === undefined ? {} : { conditionPattern }),
+      ...(intervalMilliseconds === undefined ? {} : { intervalMilliseconds }),
+      ...(immediate === undefined ? {} : { immediate }),
+      ...(eventSource === undefined ? {} : { eventSource }),
     };
   });
 }
@@ -492,15 +618,62 @@ function parseIsolation(raw: unknown, owner: string): TemporaryToolIsolation | u
   if (requireSideEffectFree !== undefined && typeof requireSideEffectFree !== "boolean") {
     throw new DomainError("temp-tool-invalid", `${where}.requireSideEffectFree 必须是布尔值`);
   }
-  if (parameterAllowlist === undefined && requireSideEffectFree === undefined) {
+  const networkForbidden = candidate.networkForbidden;
+  if (networkForbidden !== undefined && typeof networkForbidden !== "boolean") {
+    throw new DomainError("temp-tool-invalid", `${where}.networkForbidden 必须是布尔值`);
+  }
+  let workspaceCopy: TemporaryToolIsolation["workspaceCopy"];
+  if (candidate.workspaceCopy !== undefined) {
+    const rawCopy = candidate.workspaceCopy;
+    if (rawCopy === null || typeof rawCopy !== "object" || Array.isArray(rawCopy)) {
+      throw new DomainError("temp-tool-invalid", `${where}.workspaceCopy 必须是对象`);
+    }
+    if (!Array.isArray(rawCopy.pathParameters) || rawCopy.pathParameters.length === 0) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `${where}.workspaceCopy.pathParameters 必须是非空字符串数组`,
+      );
+    }
+    const seenPaths = new Set<string>();
+    for (const parameter of rawCopy.pathParameters) {
+      if (typeof parameter !== "string" || !PARAMETER_NAME_PATTERN.test(parameter)) {
+        throw new DomainError(
+          "temp-tool-invalid",
+          `${where}.workspaceCopy.pathParameters 元素非法: ${String(parameter)}`,
+        );
+      }
+      if (seenPaths.has(parameter)) {
+        throw new DomainError(
+          "temp-tool-invalid",
+          `${where}.workspaceCopy.pathParameters 内重复: ${parameter}`,
+        );
+      }
+      seenPaths.add(parameter);
+    }
+    if (rawCopy.mergeBack !== undefined && rawCopy.mergeBack !== "never" &&
+        rawCopy.mergeBack !== "on-success") {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `${where}.workspaceCopy.mergeBack 必须是 never/on-success`,
+      );
+    }
+    workspaceCopy = {
+      pathParameters: rawCopy.pathParameters as string[],
+      ...(rawCopy.mergeBack === undefined ? {} : { mergeBack: rawCopy.mergeBack }),
+    };
+  }
+  if (parameterAllowlist === undefined && requireSideEffectFree === undefined &&
+      networkForbidden === undefined && workspaceCopy === undefined) {
     throw new DomainError(
       "temp-tool-invalid",
-      `${where} 至少声明一个子字段（parameterAllowlist/requireSideEffectFree）`,
+      `${where} 至少声明一个子字段（parameterAllowlist/requireSideEffectFree/networkForbidden/workspaceCopy）`,
     );
   }
   return {
     ...(parameterAllowlist === undefined ? {} : { parameterAllowlist }),
     ...(requireSideEffectFree === undefined ? {} : { requireSideEffectFree }),
+    ...(networkForbidden === undefined ? {} : { networkForbidden }),
+    ...(workspaceCopy === undefined ? {} : { workspaceCopy }),
   };
 }
 
@@ -1103,6 +1276,128 @@ export type TemporaryToolDegradationQuery = (
 ) => { readonly reason: string; readonly replacementToolName: string } | null;
 
 /**
+ * 网络分类端口（隔离单元 networkForbidden）：返回 true ⇒ 该工具被分类为
+ * 网络访问，声明了网络隔离的工具拒绝向其派发。装配层用操作分类器实现
+ * （classifyOperation → operationClass === "network-access"）。
+ */
+export type TemporaryToolNetworkClassifier = (toolName: string) => boolean;
+
+/**
+ * 工作区副本隔离端口：复制/回写/丢弃。实现必须把副本放在权限边界内的
+ * 隔离区（装配层用 <state>/temp/isolated-copies/）；mergeBack 只处理
+ * prepareCopy 建立映射的路径，回写完成后清理副本。
+ */
+export interface TemporaryToolWorkspaceCopyPort {
+  prepareCopy(input: {
+    readonly toolIdentifier: string;
+    readonly paths: readonly string[];
+  }): Promise<{
+    readonly copyIdentifier: string;
+    /** 声明的原路径（调用方原样值） → 隔离副本绝对路径。 */
+    readonly pathMapping: Record<string, string>;
+  }>;
+  mergeBack(input: { readonly copyIdentifier: string }): Promise<void>;
+  discardCopy(input: { readonly copyIdentifier: string }): Promise<void>;
+}
+
+/**
+ * 工作区副本隔离端口的文件系统实现（装配层默认）。
+ * 相对路径按 workspaceRootPath 解析；副本在 baseDirectory/isolated-copies/<id>/。
+ * 回写对文件走"先写临时再改名"（失败不毁原件），目录无原子 rename 语义，
+ * 先删再复制 —— 回写失败即抛（fail-closed，不伪装成功）。
+ */
+export class TemporaryToolWorkspaceCopyStore implements TemporaryToolWorkspaceCopyPort {
+  private readonly sessions = new Map<
+    string,
+    { readonly copyRoot: string; readonly pathMapping: Record<string, string> }
+  >();
+
+  constructor(
+    private readonly options: {
+      readonly baseDirectory: string;
+      readonly workspaceRootPath: string;
+    },
+  ) {}
+
+  private resolveOriginal(declared: string): string {
+    return path.isAbsolute(declared)
+      ? declared
+      : path.resolve(this.options.workspaceRootPath, declared);
+  }
+
+  async prepareCopy(input: {
+    readonly toolIdentifier: string;
+    readonly paths: readonly string[];
+  }): Promise<{ readonly copyIdentifier: string; readonly pathMapping: Record<string, string> }> {
+    const copyIdentifier = randomUUID();
+    const copyRoot = path.join(this.options.baseDirectory, "isolated-copies", copyIdentifier);
+    await mkdir(copyRoot, { recursive: true });
+    const pathMapping: Record<string, string> = {};
+    try {
+      let index = 0;
+      for (const declared of input.paths) {
+        const absoluteOriginal = this.resolveOriginal(declared);
+        if (!existsSync(absoluteOriginal)) {
+          throw new DomainError(
+            "temp-tool-rule-violation",
+            `${input.toolIdentifier}: 工作区副本隔离的路径不存在: ${declared}`,
+          );
+        }
+        const copyTarget = path.join(copyRoot, `${index}-${path.basename(absoluteOriginal)}`);
+        await cp(absoluteOriginal, copyTarget, { recursive: true });
+        pathMapping[declared] = copyTarget;
+        index += 1;
+      }
+    } catch (error) {
+      await rm(copyRoot, { recursive: true, force: true }).catch(() => undefined);
+      await this.removeEmptyParent(copyRoot);
+      throw error;
+    }
+    this.sessions.set(copyIdentifier, { copyRoot, pathMapping });
+    return { copyIdentifier, pathMapping };
+  }
+
+  async mergeBack(input: { readonly copyIdentifier: string }): Promise<void> {
+    const session = this.sessions.get(input.copyIdentifier);
+    if (session === undefined) {
+      throw new DomainError(
+        "temp-tool-rule-violation",
+        `工作区副本会话不存在或已收口: ${input.copyIdentifier}`,
+      );
+    }
+    for (const [declared, copyPath] of Object.entries(session.pathMapping)) {
+      const absoluteOriginal = this.resolveOriginal(declared);
+      /** 副本被内层删空 ⇒ 语义是"清空原件"，等价于删除后无内容可回写。 */
+      if (!existsSync(copyPath)) {
+        await rm(absoluteOriginal, { recursive: true, force: true });
+        continue;
+      }
+      const temporaryTarget = `${absoluteOriginal}.merge-${randomUUID().slice(0, 8)}`;
+      await cp(copyPath, temporaryTarget, { recursive: true });
+      await rm(absoluteOriginal, { recursive: true, force: true });
+      await rename(temporaryTarget, absoluteOriginal);
+    }
+    await rm(session.copyRoot, { recursive: true, force: true }).catch(() => undefined);
+    this.sessions.delete(input.copyIdentifier);
+    await this.removeEmptyParent(session.copyRoot);
+  }
+
+  async discardCopy(input: { readonly copyIdentifier: string }): Promise<void> {
+    const session = this.sessions.get(input.copyIdentifier);
+    if (session === undefined) return;
+    await rm(session.copyRoot, { recursive: true, force: true }).catch(() => undefined);
+    this.sessions.delete(input.copyIdentifier);
+    await this.removeEmptyParent(session.copyRoot);
+  }
+
+  /** 父目录（isolated-copies）空了顺手清掉；非空/失败均忽略（best-effort 整洁）。 */
+  private async removeEmptyParent(copyRoot: string): Promise<void> {
+    const parent = path.dirname(copyRoot);
+    await rmdir(parent).catch(() => undefined);
+  }
+}
+
+/**
  * 入参漂移观测（分期五期）：一次"实际入参偏离适用域声明"的记录。
  * 只观测不拒绝 —— 漂移是信号不是错误；频率升高 ⇒ 工具可能失配，
  * 是"该微调活缝还是该升级工具"的判据来源。
@@ -1135,6 +1430,8 @@ export class TemporaryToolExecutionSet {
     private readonly degradationQuery?: TemporaryToolDegradationQuery,
     private readonly domainDeviationSink?: TemporaryToolDomainDeviationSink,
     private readonly stableStorePort?: TemporaryToolStableStorePort,
+    private readonly networkClassifier?: TemporaryToolNetworkClassifier,
+    private readonly workspaceCopyPort?: TemporaryToolWorkspaceCopyPort,
   ) {}
 
   register(definition: TemporaryToolDefinition): void {
@@ -1147,6 +1444,19 @@ export class TemporaryToolExecutionSet {
       throw new DomainError(
         "temp-tool-invalid",
         `临时工具 ${definition.identifier} 声明了稳态存储，但未注入存储端口`,
+      );
+    }
+    /** 隔离更强形态同理：声明了但端口未装配 ⇒ 登记即拒（边界不静默降级）。 */
+    if (definition.isolation?.networkForbidden === true && this.networkClassifier === undefined) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `临时工具 ${definition.identifier} 声明了网络隔离，但未注入网络分类端口`,
+      );
+    }
+    if (definition.isolation?.workspaceCopy !== undefined && this.workspaceCopyPort === undefined) {
+      throw new DomainError(
+        "temp-tool-invalid",
+        `临时工具 ${definition.identifier} 声明了工作区副本隔离，但未注入副本端口`,
       );
     }
     if (this.definitionsByIdentifier.has(definition.identifier)) {
@@ -1443,6 +1753,14 @@ export class TemporaryToolExecutionSet {
     }
   }
 
+  /** 丢弃工作区副本会话（best-effort：丢弃失败不掩盖原错误/原结果）。 */
+  private async discardCopySession(copySessionIdentifier: string | null): Promise<void> {
+    if (copySessionIdentifier === null || this.workspaceCopyPort === undefined) return;
+    await this.workspaceCopyPort
+      .discardCopy({ copyIdentifier: copySessionIdentifier })
+      .catch(() => undefined);
+  }
+
   /** 稳态存储键渲染：模板只支持 ${param.参数名}；渲染结果必须匹配键字符集（fail-closed）。 */
   private renderStoreKey(keyTemplate: string, parameters: Record<string, unknown>): string {
     const rendered = keyTemplate.replace(
@@ -1620,6 +1938,23 @@ export class TemporaryToolExecutionSet {
         Object.entries(callerArguments).filter(([key]) => allowlist.has(key)),
       );
     }
+    /**
+     * 隔离单元：网络禁止 —— 包装本次执行的全部内层派发（含触发器与
+     * 复合形态步骤），目标被网络分类端口判为网络访问即 fail-closed。
+     * 逐次判定（不在登记时静态判）：内层目标可能后注册，执行时才是边界。
+     */
+    const effectiveDispatch: TemporaryToolInnerDispatch =
+      definition.isolation?.networkForbidden === true
+        ? async (toolName, innerArgumentsJson) => {
+            if (this.networkClassifier!(toolName)) {
+              throw new DomainError(
+                "temp-tool-rule-violation",
+                `${identifier}: 隔离声明禁止网络访问，内层目标 ${toolName} 被分类为网络访问`,
+              );
+            }
+            return dispatchInner(toolName, innerArgumentsJson);
+          }
+        : dispatchInner;
     this.reportDomainDeviations(definition, callerArguments);
     // 稳态存储单元：执行前读回注入参数
     if (definition.stableStore?.action === "load-into-argument") {
@@ -1636,19 +1971,58 @@ export class TemporaryToolExecutionSet {
         callerArguments[definition.stableStore.targetParameter!] = stored;
       }
     }
-    // 触发器：before-execute
-    await this.fireTriggers(definition, "before-execute", callerArguments, null, dispatchInner);
+    // 触发器：before-execute（看到的是调用方原参数，不含副本改写）
+    await this.fireTriggers(definition, "before-execute", callerArguments, null, effectiveDispatch);
+    /** 工作区副本会话（本次执行一次prepare、成功/失败恰好收口一次）。 */
+    let copySessionIdentifier: string | null = null;
     try {
-      const inner = await this.executeKind(definition, identifier, callerArguments, dispatchInner);
+      /**
+       * 隔离单元：工作区副本 —— 声明的路径参数复制进隔离区并改写为副本
+       * 绝对路径，内层只动副本。改写发生在 before-execute 触发器之后：
+       * 触发器是语义钩子，看到的是声明侧原参数。
+       */
+      if (definition.isolation?.workspaceCopy !== undefined) {
+        const workspaceCopy = definition.isolation.workspaceCopy;
+        const declaredPaths = workspaceCopy.pathParameters.map((parameter) => {
+          const value = callerArguments[parameter];
+          if (typeof value !== "string" || value === "") {
+            throw new DomainError(
+              "temp-tool-rule-violation",
+              `${identifier}: 工作区副本隔离要求参数 ${parameter} 是非空字符串路径`,
+            );
+          }
+          return value;
+        });
+        const prepared = await this.workspaceCopyPort!.prepareCopy({
+          toolIdentifier: identifier,
+          paths: declaredPaths,
+        });
+        copySessionIdentifier = prepared.copyIdentifier;
+        callerArguments = { ...callerArguments };
+        for (const parameter of workspaceCopy.pathParameters) {
+          const mapped = prepared.pathMapping[callerArguments[parameter] as string];
+          if (mapped === undefined) {
+            throw new DomainError(
+              "temp-tool-rule-violation",
+              `${identifier}: 工作区副本端口未返回参数 ${parameter} 的副本映射`,
+            );
+          }
+          callerArguments[parameter] = mapped;
+        }
+      }
+      const inner = await this.executeKind(definition, identifier, callerArguments, effectiveDispatch);
       /** 内层显式失败（ok:false）：触发 after-failure 后原样返回（不改变返回契约）。 */
       if (!inner.ok) {
+        /** 副本隔离：失败一律丢弃副本（原件不动），丢弃失败不掩盖原错误。 */
+        await this.discardCopySession(copySessionIdentifier);
+        copySessionIdentifier = null;
         try {
           await this.fireTriggers(
             definition,
             "after-failure",
             callerArguments,
             inner.outputText,
-            dispatchInner,
+            effectiveDispatch,
           );
         } catch (triggerError) {
           throw new DomainError(
@@ -1672,6 +2046,19 @@ export class TemporaryToolExecutionSet {
           `${identifier}: 隔离声明要求无副作用，但内层结果未声明无副作用`,
         );
       }
+      /**
+       * 隔离单元：工作区副本收口 —— mergeBack=on-success 回写原件
+       * （回写失败即抛，走 after-failure 路径，不伪装成功）；
+       * 缺省 never 直接丢弃副本。收口后清空会话标识，catch 不再重复丢弃。
+       */
+      if (copySessionIdentifier !== null) {
+        if ((definition.isolation?.workspaceCopy?.mergeBack ?? "never") === "on-success") {
+          await this.workspaceCopyPort!.mergeBack({ copyIdentifier: copySessionIdentifier });
+        } else {
+          await this.discardCopySession(copySessionIdentifier);
+        }
+        copySessionIdentifier = null;
+      }
       // 验证单元
       this.applyValidators(identifier, definition.validators ?? [], inner.outputText);
       // 输出变换单元
@@ -1690,16 +2077,18 @@ export class TemporaryToolExecutionSet {
         await this.stableStorePort!.save(storeKey, outputText);
       }
       // 触发器：after-success
-      await this.fireTriggers(definition, "after-success", callerArguments, outputText, dispatchInner);
+      await this.fireTriggers(definition, "after-success", callerArguments, outputText, effectiveDispatch);
       return { ...inner, outputText };
     } catch (error) {
+      /** 副本隔离：失败一律丢弃副本（原件不动），丢弃失败不掩盖原错误。 */
+      await this.discardCopySession(copySessionIdentifier);
       /**
        * 触发器：after-failure。触发器自身失败不得掩盖原错误；
        * onError=fail 的触发器失败合并进原错误信息一并上抛（fail-closed 不吞事实）。
        */
       const failureText = error instanceof Error ? error.message : String(error);
       try {
-        await this.fireTriggers(definition, "after-failure", callerArguments, failureText, dispatchInner);
+        await this.fireTriggers(definition, "after-failure", callerArguments, failureText, effectiveDispatch);
       } catch (triggerError) {
         throw new DomainError(
           error instanceof DomainError ? error.errorCode : "temp-tool-step-failed",
@@ -2356,5 +2745,203 @@ export class TemporaryToolDegradationStore {
     if (remaining.length === entries.length) return false;
     await this.writeEntries(remaining);
     return true;
+  }
+}
+
+
+/* ──────────────────── 时序触发器调度器（on-schedule / on-event） ──────────────────── */
+
+/** 事件源端口：宿主机装配的事件流。subscribe 返回退订函数。 */
+export interface TemporaryToolEventSourcePort {
+  subscribe(sourceIdentifier: string, listener: (payload: unknown) => void): () => void;
+}
+
+/** 时序触发失败的观测记录（失败不得阻塞业务，只能进观测口）。 */
+export interface TemporaryToolTriggerFailureEntry {
+  readonly toolIdentifier: string;
+  readonly event: "on-schedule" | "on-event";
+  readonly targetToolName: string;
+  readonly errorMessage: string;
+  /** onError=fail 的触发器首次失败后停用（不静默重试坏触发器）。 */
+  readonly triggerDisabled: boolean;
+  readonly occurredAtIso: string;
+}
+
+export type TemporaryToolTriggerFailureSink = (
+  entry: TemporaryToolTriggerFailureEntry,
+) => void;
+
+export interface TemporaryToolTriggerSchedulerOptions {
+  /** 已登记的可执行临时工具定义（扫描其中的 on-schedule/on-event 触发器）。 */
+  readonly definitions: readonly TemporaryToolDefinition[];
+  /** 内层派发：必须回走 PolicyWrapper.execute（时序触发不构成权限绕行）。 */
+  readonly dispatchInner: TemporaryToolInnerDispatch;
+  /** 定时器端口（可注入假时钟做确定性测试；缺省全局 setInterval/clearInterval）。 */
+  readonly setIntervalFn?: (handler: () => void, intervalMilliseconds: number) => unknown;
+  readonly clearIntervalFn?: (handle: unknown) => void;
+  /** 事件源端口；定义含 on-event 触发器但未装配 ⇒ start 时 fail-closed。 */
+  readonly eventSourcePort?: TemporaryToolEventSourcePort;
+  /** 失败观测口（可选；未注入 ⇒ 失败只停用/忽略，不上报）。 */
+  readonly failureSink?: TemporaryToolTriggerFailureSink;
+  readonly nowIso?: () => string;
+}
+
+/**
+ * 时序触发器渲染：${event} = 载荷整体 JSON；${event.字段} = 载荷顶层字段
+ * （缺失即抛 —— 渲染失败与执行失败同路进观测口）。on-schedule 的模板
+ * 不含任何引用（登记时已 fail-closed），这里原样返回。
+ */
+function renderEventTriggerArguments(template: unknown, payload: unknown): unknown {
+  if (typeof template === "string") {
+    return template.replace(
+      /\$\{event(?:\.([a-zA-Z0-9_]+))?\}/g,
+      (_match, field: string | undefined) => {
+        if (field === undefined) return JSON.stringify(payload ?? null);
+        if (payload === null || typeof payload !== "object" || !(field in payload)) {
+          throw new DomainError(
+            "temp-tool-rule-violation",
+            `事件载荷缺少字段: ${field}`,
+          );
+        }
+        const value = (payload as Record<string, unknown>)[field];
+        return typeof value === "string" ? value : JSON.stringify(value ?? null);
+      },
+    );
+  }
+  if (Array.isArray(template)) {
+    return template.map((entry) => renderEventTriggerArguments(entry, payload));
+  }
+  if (template !== null && typeof template === "object") {
+    return Object.fromEntries(
+      Object.entries(template as Record<string, unknown>).map(([key, value]) => [
+        key,
+        renderEventTriggerArguments(value, payload),
+      ]),
+    );
+  }
+  return template;
+}
+
+/**
+ * 时序触发器调度器：把 on-schedule（固定间隔）与 on-event（事件源联动）
+ * 触发器接到宿主机的时钟与事件流上。语义边界：
+ * - 无调用方上下文 ⇒ 失败无人可抛，一律进 failureSink 观测口；
+ * - onError=fail 的触发器首次失败即停用（fail-closed：不静默重试坏触发器）；
+ * - onError=ignore 的失败记录后继续照常触发；
+ * - start 幂等；stop 解除全部定时器与订阅（装配层 shutdown 时调用）。
+ */
+export class TemporaryToolTriggerScheduler {
+  private isRunning = false;
+  private readonly timerHandles: unknown[] = [];
+  private readonly unsubscribers: Array<() => void> = [];
+  /** 已停用触发器的键（onError=fail 首次失败后写入）。 */
+  private readonly disabledTriggerKeys = new Set<string>();
+
+  constructor(private readonly options: TemporaryToolTriggerSchedulerOptions) {}
+
+  /** 全部时序触发器（定义扫描的纯函数视图，启动/测试共用）。 */
+  static listScheduledTriggers(
+    definitions: readonly TemporaryToolDefinition[],
+  ): Array<{ readonly definition: TemporaryToolDefinition; readonly trigger: TemporaryToolTrigger; readonly index: number }> {
+    const found: Array<{
+      readonly definition: TemporaryToolDefinition;
+      readonly trigger: TemporaryToolTrigger;
+      readonly index: number;
+    }> = [];
+    for (const definition of definitions) {
+      (definition.triggers ?? []).forEach((trigger, index) => {
+        if (trigger.event === "on-schedule" || trigger.event === "on-event") {
+          found.push({ definition, trigger, index });
+        }
+      });
+    }
+    return found;
+  }
+
+  start(): void {
+    if (this.isRunning) return;
+    const scheduled = TemporaryToolTriggerScheduler.listScheduledTriggers(this.options.definitions);
+    const eventDriven = scheduled.filter((entry) => entry.trigger.event === "on-event");
+    if (eventDriven.length > 0 && this.options.eventSourcePort === undefined) {
+      const owners = eventDriven.map((entry) => entry.definition.identifier).join(", ");
+      throw new DomainError(
+        "temp-tool-invalid",
+        `临时工具 ${owners} 声明了 on-event 触发器，但未装配事件源端口`,
+      );
+    }
+    this.isRunning = true;
+    const setIntervalFn =
+      this.options.setIntervalFn ??
+      ((handler: () => void, intervalMilliseconds: number) =>
+        setInterval(handler, intervalMilliseconds));
+    for (const { definition, trigger, index } of scheduled) {
+      if (trigger.event === "on-schedule") {
+        const handler = () => {
+          void this.fire(definition, trigger, index, undefined);
+        };
+        this.timerHandles.push(setIntervalFn(handler, trigger.intervalMilliseconds!));
+        if (trigger.immediate === true) handler();
+      } else {
+        const unsubscribe = this.options.eventSourcePort!.subscribe(
+          trigger.eventSource!,
+          (payload) => {
+            void this.fire(definition, trigger, index, payload);
+          },
+        );
+        this.unsubscribers.push(unsubscribe);
+      }
+    }
+  }
+
+  stop(): void {
+    if (!this.isRunning) return;
+    const clearIntervalFn =
+      this.options.clearIntervalFn ??
+      ((handle: unknown) => clearInterval(handle as Parameters<typeof clearInterval>[0]));
+    for (const handle of this.timerHandles.splice(0)) clearIntervalFn(handle);
+    for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
+    this.isRunning = false;
+  }
+
+  private triggerKey(
+    definition: TemporaryToolDefinition,
+    trigger: TemporaryToolTrigger,
+    index: number,
+  ): string {
+    return `${definition.identifier}::${index}::${trigger.event}::${trigger.toolName}`;
+  }
+
+  private async fire(
+    definition: TemporaryToolDefinition,
+    trigger: TemporaryToolTrigger,
+    index: number,
+    payload: unknown,
+  ): Promise<void> {
+    /** stop 后不再触发（真实定时器已清除；手动持有的 handler 引用也不得放行）。 */
+    if (!this.isRunning) return;
+    const key = this.triggerKey(definition, trigger, index);
+    if (this.disabledTriggerKeys.has(key)) return;
+    let failureMessage: string | null = null;
+    try {
+      const rendered = renderEventTriggerArguments(trigger.argumentsTemplate, payload);
+      const result = await this.options.dispatchInner(
+        trigger.toolName,
+        JSON.stringify(rendered),
+      );
+      if (!result.ok) failureMessage = result.outputText;
+    } catch (error) {
+      failureMessage = error instanceof Error ? error.message : String(error);
+    }
+    if (failureMessage === null) return;
+    const disabled = trigger.onError === "fail";
+    if (disabled) this.disabledTriggerKeys.add(key);
+    this.options.failureSink?.({
+      toolIdentifier: definition.identifier,
+      event: trigger.event as "on-schedule" | "on-event",
+      targetToolName: trigger.toolName,
+      errorMessage: failureMessage,
+      triggerDisabled: disabled,
+      occurredAtIso: (this.options.nowIso ?? (() => new Date().toISOString()))(),
+    });
   }
 }

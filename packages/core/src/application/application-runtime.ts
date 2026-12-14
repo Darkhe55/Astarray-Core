@@ -62,12 +62,16 @@ import {
   TemporaryToolExecutionSet,
   TemporaryToolStableStore,
   TemporaryToolStore,
+  TemporaryToolTriggerScheduler,
+  TemporaryToolWorkspaceCopyStore,
   TuningRecordStore,
   assertSkillSetCompatible,
   buildTemporaryToolDescriptor,
   computeEffectiveVisibleToolNames,
   loadAllSkillConfigurations,
+  type TemporaryToolEventSourcePort,
 } from "../tools/temporary-tools.js";
+import { LocalSensitiveOperationClassifier } from "../tools/local-sensitive-operation-classifier.js";
 import { ToolLattice, saveToolLatticeEdges } from "../tools/tool-lattice.js";
 import {
   DESCRIBE_TOOLS_TOOL_DESCRIPTOR,
@@ -1217,6 +1221,12 @@ export interface ApplicationRuntimeOptions {
   projectIdentifier?: string;
   /** AUTH-SCOPE-03：上级批准端口（缺省由本地控制面批准项目内操作）。 */
   scopeSuperiorApprovalPort?: ScopeGateSuperiorApprovalPort;
+  /**
+   * META-TOOL-01 §5（触发器时序联动）：宿主机装配的事件流端口。
+   * 任何临时工具定义声明了 on-event 触发器但未提供本端口 ⇒ 启动时
+   * 调度器 start 抛错（fail-closed，不静默丢弃事件订阅）。
+   */
+  temporaryToolEventSourcePort?: TemporaryToolEventSourcePort;
 }
 
 /**
@@ -1380,6 +1390,32 @@ export async function createApplicationRuntime(
       : undefined,
     /** §2.4.4 稳态存储单元：软件自有状态目录（不进项目目录，保持项目整洁）。 */
     new TemporaryToolStableStore({ stateDirectory }),
+    /**
+     * META-TOOL-01 §5（隔离单元更强形态）：网络隔离分类口。
+     * 复用本地操作分类器（与安装门禁同一套静态规则）：解析别名后按
+     * operationClass === "network-access" 判定；未注册工具不判网络类。
+     */
+    (toolName) => {
+      const canonical = registry.resolveAlias(toolName) ?? toolName;
+      const descriptor = registry.getDescriptor(canonical);
+      if (descriptor === undefined) return false;
+      return (
+        new LocalSensitiveOperationClassifier().classifyOperation({
+          toolName: canonical,
+          mutationKind: descriptor.mutationKind,
+        }).operationClass === "network-access"
+      );
+    },
+    /**
+     * META-TOOL-01 §5（隔离单元更强形态）：工作区副本端口。
+     * 副本落在 <stateDirectory>/temp/isolated-copies/ —— 与下方
+     * temporaryDirectoryPath 同源（此处先构造，内联同一路径表达式）；
+     * 隔离区在软件自有状态目录，不污染项目目录。
+     */
+    new TemporaryToolWorkspaceCopyStore({
+      baseDirectory: path.join(stateDirectory, "temp"),
+      workspaceRootPath: options.workspaceRootPath ?? process.cwd(),
+    }),
   );
   const skillConfigurations = await loadAllSkillConfigurations(
     path.join(stateDirectory, "skills"),
@@ -4296,6 +4332,12 @@ export async function createApplicationRuntime(
     /** EXEC-01-04：受控进程执行的控制器与本次归属（由装配层注入，模型不可改）。 */
     processExecutionController?: ProcessExecutionController | null;
     processExecutionOwnership?: ProcessExecutionOwnership | null;
+    /**
+     * META-TOOL-01 §5：skill 启用集合覆盖（缺省按 agentInstanceId 读启用存储）。
+     * 仅供无 agent 身份的系统派发方（时序触发器调度器）声明"哪些 skill 对
+     * 本派发面启用"；常规调用方不得使用。
+     */
+    enabledSkillIdentifiersOverride?: readonly string[];
   }): PolicyWrapper => {
     const folderGrantStore = new FolderGrantStore({ baseDirectory: stateDirectory });
     const taskWorkspaceBoundary =
@@ -4403,7 +4445,10 @@ export async function createApplicationRuntime(
       candidateToolNames: [...input.allowedToolNames],
       temporaryToolDefinitions: temporaryToolExecutionSet.listExecutable(),
       skillConfigurations,
-      enabledSkillIdentifiers: [...skillActivationStore.getEnabledSnapshot(input.agentInstanceId)],
+      enabledSkillIdentifiers: [
+        ...(input.enabledSkillIdentifiersOverride ??
+          skillActivationStore.getEnabledSnapshot(input.agentInstanceId)),
+      ],
     });
     const effectiveAllowedToolNames = effectiveVisibility.visibleToolNames;
     const temporaryToolHandlers = new Map<
@@ -4717,6 +4762,99 @@ export async function createApplicationRuntime(
     policyWrapperInstance = policyWrapper;
     return policyWrapper;
   };
+
+  /**
+   * META-TOOL-01 §5（触发器时序联动）：on-schedule / on-event 调度器装配。
+   *
+   * 无调用方上下文 ⇒ 触发失败无人可抛，一律进诊断观测口（与 DIAG-01 同开关，
+   * 缺省关）；onError=fail 的触发器首次失败后停用（不静默重试坏触发器）。
+   * 内层派发回走 PolicyWrapper.execute —— 时序触发不构成权限绕行：
+   * 调度器以系统身份持有"全部时序触发目标"的允许集，声明了时序触发器的
+   * skill 视为对调度面启用；目标是其他未启用 skill 的工具 ⇒ 执行拒绝并
+   * 如实进观测口（fail-closed）。
+   */
+  const scheduledTriggerEntries = TemporaryToolTriggerScheduler.listScheduledTriggers(
+    temporaryToolExecutionSet.listExecutable(),
+  );
+  let temporaryToolTriggerScheduler: TemporaryToolTriggerScheduler | null = null;
+  if (scheduledTriggerEntries.length > 0) {
+    const schedulerPolicyWrapper = createPolicyWrapperForAgent({
+      agentInstanceId: "system:temp-tool-scheduler",
+      allowedToolNames: new Set(
+        scheduledTriggerEntries.map((entry) => entry.trigger.toolName),
+      ),
+      factVerificationClaimIdentifier: null,
+      taskExecutionId: null,
+      useConfigurablePermissionProfileEngine: true,
+      missionIdentifier: "temp-tool-scheduler",
+      taskIdentifier: "scheduled-trigger",
+      enabledSkillIdentifiersOverride: [
+        ...new Set(
+          scheduledTriggerEntries
+            .map((entry) => entry.definition.sourceSkillIdentifier)
+            .filter((identifier): identifier is string => typeof identifier === "string"),
+        ),
+      ],
+    });
+    temporaryToolTriggerScheduler = new TemporaryToolTriggerScheduler({
+      definitions: temporaryToolExecutionSet.listExecutable(),
+      dispatchInner: async (toolName, argumentsJson) => {
+        const result = await schedulerPolicyWrapper.execute(
+          toolName,
+          argumentsJson,
+          `scheduler/${randomUUID()}`,
+          new AbortController().signal,
+        );
+        return result.kind === "success"
+          ? {
+              ok: true,
+              outputText: result.outputText,
+              isSideEffectFree: result.isSideEffectFree,
+            }
+          : { ok: false, outputText: result.errorMessage, errorCode: result.errorCode };
+      },
+      eventSourcePort: options.temporaryToolEventSourcePort,
+      failureSink:
+        options.isDiagnosticCollectionEnabled === true
+          ? (entry) => {
+              void new DiagnosticEventStore({ baseDirectory: options.stateDirectory })
+                .append({
+                  observeEventVersion: 1,
+                  eventType: "diagnostic",
+                  recordedAtIso: entry.occurredAtIso,
+                  sourceAgentInstanceId: "temp-tool-scheduler",
+                  missionIdentifier: null,
+                  taskIdentifier: null,
+                  requestIdentifier:
+                    `temp-tool-trigger-failure:${entry.toolIdentifier}:${entry.event}:` +
+                    `${entry.targetToolName}:${entry.occurredAtIso}`,
+                  requestRevision: 1,
+                  origin: { kind: "system" },
+                  errorCode: "temp-tool-trigger-failure",
+                  stage: "tool",
+                  severity: "warning",
+                  component: "temporary-tools",
+                  messageText:
+                    `临时工具 ${entry.toolIdentifier} 的 ${entry.event} 触发器派发 ` +
+                    `${entry.targetToolName} 失败：${entry.errorMessage}` +
+                    (entry.triggerDisabled ? "（触发器已停用）" : ""),
+                  recoveryState: "unknown",
+                  classification: "deterministic-fact",
+                  chain: {
+                    rootErrorCode: "temp-tool-trigger-failure",
+                    wrapperErrorCodes: [],
+                  },
+                })
+                .catch(() => undefined);
+            }
+          : undefined,
+    });
+    /**
+     * 定义含 on-event 但未装配事件源端口 ⇒ start 抛错 ⇒ 启动 fail-closed
+     * （不静默丢弃事件订阅）。on-schedule 触发器自此真实走宿主时钟。
+     */
+    temporaryToolTriggerScheduler.start();
+  }
 
   /**
    * OBS-01／PERF-01-02（2026-11-08，第 83 轮）：**把性能采集接进生产装配**。
@@ -6427,6 +6565,8 @@ const controller = new MainController({
    * 进程退出会静默丢掉最后一次派生写（实测：目标暂停标记可能没落盘）。
    */
   const shutdown = async (): Promise<void> => {
+    /** META-TOOL-01 §5：先停时序触发器调度器（清定时器+退订事件源；幂等）。 */
+    temporaryToolTriggerScheduler?.stop();
     /** 接线缺口第 ④ 项：先停时段检测器（幂等；未启动时返回 not-running）。 */
     if (startupRecoveryBootTimer !== null) {
       clearTimeout(startupRecoveryBootTimer);

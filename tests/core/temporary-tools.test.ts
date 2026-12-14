@@ -42,6 +42,8 @@ import {
   TemporaryToolExecutionSet,
   TemporaryToolStableStore,
   TemporaryToolStore,
+  TemporaryToolTriggerScheduler,
+  TemporaryToolWorkspaceCopyStore,
   TuningRecordStore,
   assertSkillSetCompatible,
   buildTemporaryToolDescriptor,
@@ -53,6 +55,7 @@ import {
   type TemporaryToolDefinition,
   type TemporaryToolDomainDeviation,
   type TemporaryToolInnerResult,
+  type TemporaryToolTriggerFailureEntry,
 } from "../../packages/core/src/tools/temporary-tools.js";
 import { WorkspaceBoundary } from "../../packages/core/src/tools/workspace-boundary.js";
 
@@ -1684,5 +1687,598 @@ describe("TEMP-TOOL-01 ⑮ 五个可组合单元：执行语义", () => {
       isSideEffectFree: true,
     }));
     expect(result.isSideEffectFree).toBe(true);
+  });
+});
+
+
+describe("TEMP-TOOL-01 ⑯ 隔离更强形态与时序触发器：定义解析 fail-closed", () => {
+  const base = {
+    schemaVersion: 1,
+    identifier: "iso_parse",
+    displayName: "x",
+    summary: "x",
+    sourceSkillIdentifier: null,
+    kind: "derived",
+    baseToolName: "readFile",
+    fixedArguments: {},
+    argumentRules: [],
+  } as const;
+
+  it("networkForbidden 非布尔 ⇒ 拒；合法 ⇒ 通过且参与指纹", () => {
+    expect(() =>
+      parseTemporaryToolDefinition({ ...base, isolation: { networkForbidden: "yes" } }),
+    ).toThrowError(/networkForbidden 必须是布尔值/);
+    const without = parseTemporaryToolDefinition(base);
+    const withNet = parseTemporaryToolDefinition({
+      ...base,
+      isolation: { networkForbidden: true },
+    });
+    expect(withNet.isolation?.networkForbidden).toBe(true);
+    expect(canonicalTemporaryToolFingerprint(without)).not.toBe(
+      canonicalTemporaryToolFingerprint(withNet),
+    );
+  });
+
+  it("workspaceCopy：空数组/非法参数名/重复/坏 mergeBack ⇒ 全拒；合法参与指纹", () => {
+    expect(() =>
+      parseTemporaryToolDefinition({ ...base, isolation: { workspaceCopy: { pathParameters: [] } } }),
+    ).toThrowError(/pathParameters 必须是非空字符串数组/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        isolation: { workspaceCopy: { pathParameters: ["bad name"] } },
+      }),
+    ).toThrowError(/pathParameters 元素非法/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        isolation: { workspaceCopy: { pathParameters: ["a", "a"] } },
+      }),
+    ).toThrowError(/pathParameters 内重复/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        isolation: { workspaceCopy: { pathParameters: ["a"], mergeBack: "always" } },
+      }),
+    ).toThrowError(/mergeBack 必须是 never\/on-success/);
+    const withCopy = parseTemporaryToolDefinition({
+      ...base,
+      isolation: { workspaceCopy: { pathParameters: ["filePath"], mergeBack: "on-success" } },
+    });
+    expect(withCopy.isolation?.workspaceCopy?.mergeBack).toBe("on-success");
+    expect(canonicalTemporaryToolFingerprint(parseTemporaryToolDefinition(base))).not.toBe(
+      canonicalTemporaryToolFingerprint(withCopy),
+    );
+  });
+
+  it("on-schedule：interval 缺失/非正整数 ⇒ 拒；immediate 非布尔 ⇒ 拒；eventSource 错挂 ⇒ 拒", () => {
+    const schedule = {
+      event: "on-schedule",
+      toolName: "readFile",
+      argumentsTemplate: {},
+      onError: "ignore",
+    };
+    expect(() =>
+      parseTemporaryToolDefinition({ ...base, triggers: [schedule] }),
+    ).toThrowError(/intervalMilliseconds 在 on-schedule 时必填且必须是正整数/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        triggers: [{ ...schedule, intervalMilliseconds: 0 }],
+      }),
+    ).toThrowError(/intervalMilliseconds/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        triggers: [{ ...schedule, intervalMilliseconds: 1000, immediate: "yes" }],
+      }),
+    ).toThrowError(/immediate 必须是布尔值/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        triggers: [{ ...schedule, intervalMilliseconds: 1000, eventSource: "x" }],
+      }),
+    ).toThrowError(/eventSource 只允许挂在 on-event/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        triggers: [{ ...schedule, intervalMilliseconds: 1000, conditionPattern: "x" }],
+      }),
+    ).toThrowError(/conditionPattern 只允许挂在 after-\*/);
+  });
+
+  it("on-event：eventSource 缺失/非法 ⇒ 拒；interval 错挂 ⇒ 拒", () => {
+    const eventTrigger = {
+      event: "on-event",
+      toolName: "readFile",
+      argumentsTemplate: {},
+      onError: "ignore",
+    };
+    expect(() =>
+      parseTemporaryToolDefinition({ ...base, triggers: [eventTrigger] }),
+    ).toThrowError(/eventSource/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        triggers: [{ ...eventTrigger, eventSource: "Bad Source!" }],
+      }),
+    ).toThrowError(/eventSource 标识非法/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        triggers: [{ ...eventTrigger, eventSource: "mission", intervalMilliseconds: 5 }],
+      }),
+    ).toThrowError(/intervalMilliseconds\/immediate 只允许挂在 on-schedule/);
+  });
+
+  it("模板令牌：on-schedule 禁止一切引用；on-event 只允许 event；执行期禁止 event", () => {
+    const schedule = {
+      event: "on-schedule",
+      toolName: "readFile",
+      argumentsTemplate: { p: "${param.x}" },
+      onError: "ignore",
+      intervalMilliseconds: 1000,
+    };
+    expect(() =>
+      parseTemporaryToolDefinition({ ...base, triggers: [schedule] }),
+    ).toThrowError(/不允许模板引用/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        triggers: [
+          {
+            event: "on-event",
+            toolName: "readFile",
+            argumentsTemplate: { p: "${output}" },
+            onError: "ignore",
+            eventSource: "mission",
+          },
+        ],
+      }),
+    ).toThrowError(/只允许 \$\{event\}/);
+    expect(() =>
+      parseTemporaryToolDefinition({
+        ...base,
+        triggers: [
+          {
+            event: "before-execute",
+            toolName: "readFile",
+            argumentsTemplate: { p: "${event.x}" },
+            onError: "ignore",
+          },
+        ],
+      }),
+    ).toThrowError(/只允许挂在 on-event/);
+    const legal = parseTemporaryToolDefinition({
+      ...base,
+      triggers: [
+        {
+          event: "on-event",
+          toolName: "readFile",
+          argumentsTemplate: { whole: "${event}", field: "${event.missionId}" },
+          onError: "fail",
+          eventSource: "mission",
+        },
+      ],
+    });
+    expect(legal.triggers?.[0]?.eventSource).toBe("mission");
+  });
+});
+
+describe("TEMP-TOOL-01 ⑰ 隔离更强形态：执行语义", () => {
+  const base = {
+    schemaVersion: 1,
+    identifier: "iso_exec",
+    displayName: "隔离执行",
+    summary: "隔离执行",
+    sourceSkillIdentifier: null,
+    kind: "derived",
+    baseToolName: "readFile",
+    fixedArguments: {},
+    argumentRules: [],
+  } as const;
+
+  it("networkForbidden 未注入分类端口 ⇒ 登记即拒", () => {
+    const set = new TemporaryToolExecutionSet();
+    expect(() =>
+      set.register(
+        parseTemporaryToolDefinition({ ...base, isolation: { networkForbidden: true } }),
+      ),
+    ).toThrowError(/未注入网络分类端口/);
+  });
+
+  it("networkForbidden：网络类内层目标 ⇒ 执行拒绝且未派发；触发器同受约束", async () => {
+    const classifier = (toolName: string) => toolName === "fetchWeb";
+    const set = new TemporaryToolExecutionSet(undefined, undefined, undefined, classifier);
+    set.register(
+      parseTemporaryToolDefinition({
+        ...base,
+        baseToolName: "fetchWeb",
+        isolation: { networkForbidden: true },
+      }),
+    );
+    let dispatched = false;
+    await expect(
+      set.execute("iso_exec", "{}", async () => {
+        dispatched = true;
+        return { ok: true, outputText: "x" };
+      }),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+    expect(dispatched).toBe(false);
+
+    /** 触发器目标为网络类 ⇒ 同样被拒（不能借触发器绕过隔离）。 */
+    const triggerSet = new TemporaryToolExecutionSet(undefined, undefined, undefined, classifier);
+    triggerSet.register(
+      parseTemporaryToolDefinition({
+        ...base,
+        identifier: "iso_trigger",
+        isolation: { networkForbidden: true },
+        triggers: [
+          {
+            event: "before-execute",
+            toolName: "fetchWeb",
+            argumentsTemplate: {},
+            onError: "ignore",
+          },
+        ],
+      }),
+    );
+    await expect(
+      triggerSet.execute("iso_trigger", "{}", async () => ({ ok: true, outputText: "x" })),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+
+    /** 非网络目标正常执行。 */
+    const safeSet = new TemporaryToolExecutionSet(undefined, undefined, undefined, classifier);
+    safeSet.register(
+      parseTemporaryToolDefinition({ ...base, isolation: { networkForbidden: true } }),
+    );
+    const result = await safeSet.execute("iso_exec", "{}", async () => ({
+      ok: true,
+      outputText: "safe",
+    }));
+    expect(result.outputText).toBe("safe");
+  });
+
+  it("workspaceCopy 未注入副本端口 ⇒ 登记即拒", () => {
+    const set = new TemporaryToolExecutionSet();
+    expect(() =>
+      set.register(
+        parseTemporaryToolDefinition({
+          ...base,
+          isolation: { workspaceCopy: { pathParameters: ["filePath"] } },
+        }),
+      ),
+    ).toThrowError(/未注入副本端口/);
+  });
+
+  it("workspaceCopy 端到端：内层只动副本，on-success 回写原件，副本清理", async () => {
+    const workspace = await makeDirectory("astarray-iso-ws-");
+    const state = await makeDirectory("astarray-iso-state-");
+    await writeFile(path.join(workspace, "a.txt"), "orig");
+    const port = new TemporaryToolWorkspaceCopyStore({
+      baseDirectory: state,
+      workspaceRootPath: workspace,
+    });
+    const set = new TemporaryToolExecutionSet(undefined, undefined, undefined, undefined, port);
+    set.register(
+      parseTemporaryToolDefinition({
+        ...base,
+        isolation: {
+          workspaceCopy: { pathParameters: ["filePath"], mergeBack: "on-success" },
+        },
+      }),
+    );
+    const seenPaths: string[] = [];
+    const result = await set.execute(
+      "iso_exec",
+      JSON.stringify({ filePath: "a.txt" }),
+      async (_toolName, argumentsJson) => {
+        const copyPath = (JSON.parse(argumentsJson) as { filePath: string }).filePath;
+        seenPaths.push(copyPath);
+        await writeFile(copyPath, "modified");
+        return { ok: true, outputText: "done" };
+      },
+    );
+    expect(result.outputText).toBe("done");
+    /** 内层收到的是隔离区副本路径，不是原件路径。 */
+    expect(seenPaths[0]).toContain("isolated-copies");
+    expect(seenPaths[0]).not.toBe(path.join(workspace, "a.txt"));
+    /** on-success：原件被回写为副本内容；副本区已清理。 */
+    const { readFile: readFileContent, readdir: readDir } = await import("node:fs/promises");
+    expect(await readFileContent(path.join(workspace, "a.txt"), "utf8")).toBe("modified");
+    expect(await readDir(state)).not.toContain("isolated-copies");
+  });
+
+  it("workspaceCopy：mergeBack=never 原件不动；内层失败丢弃副本；路径不存在 fail-closed", async () => {
+    const workspace = await makeDirectory("astarray-iso-ws2-");
+    const state = await makeDirectory("astarray-iso-state2-");
+    await writeFile(path.join(workspace, "b.txt"), "orig");
+    const port = new TemporaryToolWorkspaceCopyStore({
+      baseDirectory: state,
+      workspaceRootPath: workspace,
+    });
+    const { readFile: readFileContent, readdir: readDir } = await import("node:fs/promises");
+
+    /** mergeBack=never：内层改了副本，原件保持原样。 */
+    const neverSet = new TemporaryToolExecutionSet(undefined, undefined, undefined, undefined, port);
+    neverSet.register(
+      parseTemporaryToolDefinition({
+        ...base,
+        isolation: { workspaceCopy: { pathParameters: ["filePath"] } },
+      }),
+    );
+    await neverSet.execute(
+      "iso_exec",
+      JSON.stringify({ filePath: "b.txt" }),
+      async (_toolName, argumentsJson) => {
+        await writeFile((JSON.parse(argumentsJson) as { filePath: string }).filePath, "changed");
+        return { ok: true, outputText: "ok" };
+      },
+    );
+    expect(await readFileContent(path.join(workspace, "b.txt"), "utf8")).toBe("orig");
+    expect(await readDir(state)).not.toContain("isolated-copies");
+
+    /** 内层失败：mergeBack=on-success 也不回写，原件不动。 */
+    const failSet = new TemporaryToolExecutionSet(undefined, undefined, undefined, undefined, port);
+    failSet.register(
+      parseTemporaryToolDefinition({
+        ...base,
+        identifier: "iso_fail",
+        isolation: {
+          workspaceCopy: { pathParameters: ["filePath"], mergeBack: "on-success" },
+        },
+      }),
+    );
+    const failed = await failSet.execute(
+      "iso_fail",
+      JSON.stringify({ filePath: "b.txt" }),
+      async (_toolName, argumentsJson) => {
+        await writeFile((JSON.parse(argumentsJson) as { filePath: string }).filePath, "changed");
+        return { ok: false, outputText: "boom", errorCode: "tool-execution-failed" };
+      },
+    );
+    expect(failed.ok).toBe(false);
+    expect(await readFileContent(path.join(workspace, "b.txt"), "utf8")).toBe("orig");
+    expect(await readDir(state)).not.toContain("isolated-copies");
+
+    /** 路径不存在：fail-closed，且不留副本。 */
+    await expect(
+      failSet.execute("iso_fail", JSON.stringify({ filePath: "missing.txt" }), async () => ({
+        ok: true,
+        outputText: "x",
+      })),
+    ).rejects.toMatchObject({ errorCode: "temp-tool-rule-violation" });
+    expect(await readDir(state)).not.toContain("isolated-copies");
+  });
+});
+
+describe("TEMP-TOOL-01 ⑱ 时序触发器调度器（on-schedule / on-event）", () => {
+  const base = {
+    schemaVersion: 1,
+    identifier: "sched_tool",
+    displayName: "时序",
+    summary: "时序",
+    sourceSkillIdentifier: null,
+    kind: "derived",
+    baseToolName: "readFile",
+    fixedArguments: {},
+    argumentRules: [],
+  } as const;
+
+  function makeFakeClock() {
+    const handlers: Array<() => void> = [];
+    const cleared: unknown[] = [];
+    return {
+      handlers,
+      cleared,
+      setIntervalFn: (handler: () => void) => {
+        handlers.push(handler);
+        return handlers.length;
+      },
+      clearIntervalFn: (handle: unknown) => {
+        cleared.push(handle);
+      },
+    };
+  }
+
+  function makeFakeEventSource() {
+    const listeners = new Map<string, Array<(payload: unknown) => void>>();
+    return {
+      listeners,
+      port: {
+        subscribe(sourceIdentifier: string, listener: (payload: unknown) => void) {
+          const existing = listeners.get(sourceIdentifier) ?? [];
+          existing.push(listener);
+          listeners.set(sourceIdentifier, existing);
+          return () => {
+            listeners.set(
+              sourceIdentifier,
+              (listeners.get(sourceIdentifier) ?? []).filter((entry) => entry !== listener),
+            );
+          };
+        },
+      },
+      emit(sourceIdentifier: string, payload: unknown) {
+        for (const listener of listeners.get(sourceIdentifier) ?? []) listener(payload);
+      },
+    };
+  }
+
+  async function flushMicrotasks(): Promise<void> {
+    for (let index = 0; index < 10; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  it("on-schedule：immediate 立即触发 + 间隔触发；stop 后清理且不再触发", async () => {
+    const definition = parseTemporaryToolDefinition({
+      ...base,
+      triggers: [
+        {
+          event: "on-schedule",
+          toolName: "taskSequenceStatus",
+          argumentsTemplate: { mode: "tick" },
+          onError: "ignore",
+          intervalMilliseconds: 1000,
+          immediate: true,
+        },
+      ],
+    });
+    const { calls, dispatch } = makeDispatchRecorder();
+    const clock = makeFakeClock();
+    const scheduler = new TemporaryToolTriggerScheduler({
+      definitions: [definition],
+      dispatchInner: dispatch,
+      setIntervalFn: clock.setIntervalFn,
+      clearIntervalFn: clock.clearIntervalFn,
+    });
+    scheduler.start();
+    await flushMicrotasks();
+    /** immediate：启动即触发一次。 */
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.toolName).toBe("taskSequenceStatus");
+    expect(calls[0]?.arguments).toEqual({ mode: "tick" });
+    /** 间隔触发。 */
+    clock.handlers[0]?.();
+    await flushMicrotasks();
+    expect(calls).toHaveLength(2);
+    /** stop：清理定时器；手持旧 handler 引用再触发也不放行。 */
+    scheduler.stop();
+    expect(clock.cleared).toHaveLength(1);
+    clock.handlers[0]?.();
+    await flushMicrotasks();
+    expect(calls).toHaveLength(2);
+  });
+
+  it("on-event：载荷经 ${event}/${event.字段} 渲染进参数；stop 退订", async () => {
+    const definition = parseTemporaryToolDefinition({
+      ...base,
+      triggers: [
+        {
+          event: "on-event",
+          toolName: "taskSequenceStatus",
+          argumentsTemplate: { whole: "${event}", mission: "${event.missionId}" },
+          onError: "ignore",
+          eventSource: "mission:finished",
+        },
+      ],
+    });
+    const { calls, dispatch } = makeDispatchRecorder();
+    const source = makeFakeEventSource();
+    const scheduler = new TemporaryToolTriggerScheduler({
+      definitions: [definition],
+      dispatchInner: dispatch,
+      eventSourcePort: source.port,
+    });
+    scheduler.start();
+    source.emit("mission:finished", { missionId: "m-1", status: "done" });
+    await flushMicrotasks();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.arguments.mission).toBe("m-1");
+    expect(JSON.parse(String(calls[0]?.arguments.whole))).toEqual({
+      missionId: "m-1",
+      status: "done",
+    });
+    scheduler.stop();
+    expect(source.listeners.get("mission:finished")).toHaveLength(0);
+  });
+
+  it("on-event 未装配事件源端口 ⇒ start fail-closed 并点名工具", () => {
+    const definition = parseTemporaryToolDefinition({
+      ...base,
+      triggers: [
+        {
+          event: "on-event",
+          toolName: "readFile",
+          argumentsTemplate: {},
+          onError: "ignore",
+          eventSource: "mission:finished",
+        },
+      ],
+    });
+    const scheduler = new TemporaryToolTriggerScheduler({
+      definitions: [definition],
+      dispatchInner: async () => ({ ok: true, outputText: "x" }),
+    });
+    expect(() => scheduler.start()).toThrowError(/未装配事件源端口/);
+    expect(() => scheduler.start()).toThrowError(/sched_tool/);
+  });
+
+  it("失败语义：onError=fail 首次失败后停用；onError=ignore 记录后继续；载荷缺字段同路", async () => {
+    const failures: TemporaryToolTriggerFailureEntry[] = [];
+    const failingDispatch = async () => ({ ok: false, outputText: "boom" });
+    const failDefinition = parseTemporaryToolDefinition({
+      ...base,
+      identifier: "sched_fail",
+      triggers: [
+        {
+          event: "on-event",
+          toolName: "readFile",
+          argumentsTemplate: {},
+          onError: "fail",
+          eventSource: "src",
+        },
+      ],
+    });
+    const ignoreDefinition = parseTemporaryToolDefinition({
+      ...base,
+      identifier: "sched_ignore",
+      triggers: [
+        {
+          event: "on-event",
+          toolName: "readFile",
+          argumentsTemplate: { f: "${event.missing}" },
+          onError: "ignore",
+          eventSource: "src",
+        },
+      ],
+    });
+    const source = makeFakeEventSource();
+    const scheduler = new TemporaryToolTriggerScheduler({
+      definitions: [failDefinition, ignoreDefinition],
+      dispatchInner: failingDispatch,
+      eventSourcePort: source.port,
+      failureSink: (entry) => failures.push(entry),
+      nowIso: () => "2026-12-14T00:00:00.000Z",
+    });
+    scheduler.start();
+    source.emit("src", {});
+    await flushMicrotasks();
+    source.emit("src", {});
+    await flushMicrotasks();
+    const failEntries = failures.filter((entry) => entry.toolIdentifier === "sched_fail");
+    const ignoreEntries = failures.filter((entry) => entry.toolIdentifier === "sched_ignore");
+    /** onError=fail：只触发一次（首次失败后停用）。 */
+    expect(failEntries).toHaveLength(1);
+    expect(failEntries[0]?.triggerDisabled).toBe(true);
+    expect(failEntries[0]?.errorMessage).toBe("boom");
+    /** onError=ignore：渲染失败（载荷缺字段）与执行失败同路，两次都记录、不停用。 */
+    expect(ignoreEntries).toHaveLength(2);
+    expect(ignoreEntries[0]?.triggerDisabled).toBe(false);
+    expect(ignoreEntries[0]?.errorMessage).toContain("事件载荷缺少字段");
+  });
+
+  it("listScheduledTriggers 只扫描时序触发器", () => {
+    const definition = parseTemporaryToolDefinition({
+      ...base,
+      triggers: [
+        {
+          event: "before-execute",
+          toolName: "readFile",
+          argumentsTemplate: {},
+          onError: "ignore",
+        },
+        {
+          event: "on-schedule",
+          toolName: "readFile",
+          argumentsTemplate: {},
+          onError: "ignore",
+          intervalMilliseconds: 1000,
+        },
+      ],
+    });
+    const found = TemporaryToolTriggerScheduler.listScheduledTriggers([definition]);
+    expect(found).toHaveLength(1);
+    expect(found[0]?.trigger.event).toBe("on-schedule");
   });
 });
