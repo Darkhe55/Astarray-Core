@@ -112,11 +112,11 @@ replyToUser(text: string, kind?: "answer" | "progress" | "ack") => { delivered: 
 
 ---
 
-## 4. 落地路线建议（待拍板后实施）
+## 4. 落地路线（2026-12-15 已按推荐实施完毕）
 
-1. **R1-a（小步）**：`replyToUser` 控制面工具 + 系统提示词约定 + 升格规则放宽（多条 model-note 按序升格）。不动打断语义，先解决"应答憋到回合末"。
-2. **R1-b**：回合注册表 + 插话抢占 + 同会话回合串行化。
-3. **R1-c**：`kind=progress` 气泡覆盖/折叠呈现（GUI 侧）。
-4. **分工策略开关**：项目级配置 `planningLayer: "main" | "secondary"`（缺省 main），为方案甲预留降级通道。
+1. **R1-a（已落地）**：`replyToUser` 控制面工具（`main-agent-tools.ts`）+ 系统提示词"先答后做"约定 + 升格规则放宽（GUI `reconcileMissionReply` 多条 model-note 按事件标识逐条幂等升格）。
+2. **R1-b（已落地）**：主回合注册表（`mainAgentTurnsByConversation`）+ 同会话新消息抢占（abort 旧回合，`[打断]` 前缀收尾不出气泡）+ 同会话回合串行化；`AbortSignal.any` 合并外部取消与超时预算。
+3. **R1-c（已落地）**：`kind=progress` 新进度升格时折叠同 mission 旧进度（`collapsed` 标记，界面降级为小字行，历史不删）。
+4. **分工策略开关（已落地）**：项目级 `planningLayer`（`ProjectSettingsStore` + SDK `getProjectSettings`/`setProjectPlanningLayer` + 设置页「任务规划分工」），缺省 main；secondary = 规划下沉「规划者」次级的降级通道。
 
-每一步都可独立上线、独立回退；1 不依赖 2，2 不依赖 3。
+附带修复：主回合三种收尾（done/失败/打断）统一"先落 run-history、再置终态"，消除消费方"见终态但历史未落"的竞态窗口（测试实测）。

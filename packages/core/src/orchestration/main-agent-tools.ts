@@ -70,6 +70,14 @@ export interface MainAgentToolPorts {
       readonly receivedAtIso: string;
     }>
   >;
+  /**
+   * R1-a（2026-12-15，全双工回合内先答后做）：回合中段立即向用户发送一条回复。
+   * 调用后回合**不结束**，模型可继续调用其他工具；回合末的收尾文本照常输出。
+   */
+  readonly replyToUser?: (input: {
+    readonly text: string;
+    readonly kind?: "answer" | "progress" | "ack";
+  }) => Promise<{ readonly delivered: true }>;
 }
 
 const delegateToolDescriptor = (
@@ -246,6 +254,19 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
       {
         type: "object",
         properties: { limit: { type: "integer", minimum: 1, maximum: 20 } },
+      },
+    ),
+    delegateToolDescriptor(
+      "replyToUser",
+      "立即向用户发送一条回复消息；调用后当前回合不结束，可继续调用其他工具。" +
+        "kind：answer=正式回答（默认）、progress=进度更新（会被后续进度覆盖）、ack=轻量确认。",
+      {
+        type: "object",
+        properties: {
+          text: { type: "string" },
+          kind: { type: "string", enum: ["answer", "progress", "ack"] },
+        },
+        required: ["text"],
       },
     ),
     delegateToolDescriptor(
@@ -477,6 +498,18 @@ export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
             text,
           });
           return success(callId, JSON.stringify(sent));
+        }
+        if (toolName === "replyToUser") {
+          if (ports.replyToUser === undefined) {
+            return failure(callId, "reply-unavailable", "用户回复端口未装配。");
+          }
+          const text = typeof parsed["text"] === "string" ? parsed["text"].trim() : "";
+          if (text === "") {
+            return failure(callId, "reply-invalid", "回复正文不能为空。");
+          }
+          const kindRaw = parsed["kind"];
+          const kind = kindRaw === "progress" || kindRaw === "ack" ? kindRaw : "answer";
+          return success(callId, JSON.stringify(await ports.replyToUser({ text, kind })));
         }
         if (toolName === "readAgentInbox") {
           if (ports.readInbox === undefined) {

@@ -128,6 +128,10 @@ import {
 import { UsageLedgerStore } from "./orchestration/usage-ledger-store.js";
 import { RunHistoryStore } from "./orchestration/run-history-store.js";
 import {
+  ProjectSettingsStore,
+  type PlanningLayer,
+} from "./orchestration/project-settings-store.js";
+import {
   analyzeLegacyIdentityAssociations,
   collectLegacyIdentitySnapshot,
 } from "./orchestration/legacy-identity-migration.js";
@@ -3172,6 +3176,46 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return updated;
   }
 
+  /** 读取项目级设置（缺省 planningLayer=main；文件不存在即默认，不视为错误）。 */
+  async getProjectSettings(input: {
+    readonly projectIdentifier: string;
+  }): Promise<{ readonly planningLayer: PlanningLayer; readonly revision: number }> {
+    this.assertOpen();
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError(
+        "state-directory-missing",
+        "缺少状态目录，无法读取项目设置。",
+      );
+    }
+    const snapshot = await new ProjectSettingsStore({
+      stateDirectory: this.stateDirectory,
+      projectIdentifier: input.projectIdentifier,
+    }).read();
+    return { planningLayer: snapshot.planningLayer, revision: snapshot.revision };
+  }
+
+  /** 更新分工策略开关（乐观并发）：main=主 Agent 规划（默认）；secondary=规划下沉「规划者」次级。 */
+  async setProjectPlanningLayer(input: {
+    readonly projectIdentifier: string;
+    readonly planningLayer: PlanningLayer;
+    readonly expectedRevision: number;
+  }): Promise<{ readonly revision: number }> {
+    this.assertOpen();
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError(
+        "state-directory-missing",
+        "缺少状态目录，无法写入项目设置。",
+      );
+    }
+    return await new ProjectSettingsStore({
+      stateDirectory: this.stateDirectory,
+      projectIdentifier: input.projectIdentifier,
+    }).setPlanningLayer({
+      planningLayer: input.planningLayer,
+      expectedRevision: input.expectedRevision,
+    });
+  }
+
   /** 检查点 B：需要人工授权/归属的公共操作必须先取得可信身份，否则立即拒绝（不等待）。 */
   private requireAuthenticatedUserId(): string {
     const identifier = this.runtime.authenticatedUserId;
@@ -3196,6 +3240,15 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 顺序必须稳定：释放一个槽位只补**一条**，按入队顺序取，不允许插队。
    */
   private readonly queuedTaskIdentifiers: string[] = [];
+  /**
+   * R1-b（2026-12-15，全双工插话抢占）：进行中的主 Agent 异步回合注册表。
+   * 键 = 会话标识（缺省回落到项目/全局）；同键新回合到达 ⇒ 先 abort 旧回合再启动，
+   * 既实现"插话立即打断"，也顺带保证同会话回合串行（不再并发跑两个决策）。
+   */
+  private readonly mainAgentTurnsByConversation = new Map<
+    string,
+    { readonly abortController: AbortController; readonly missionIdentifier: string }
+  >();
   /** 串行化"补位"，保证同一时刻只放出**一条**。 */
   private isDispatchingQueuedTask = false;
   /** 幂等账目（内存镜像；键 = `sessionId|idempotencyKey`）。 */
@@ -6441,6 +6494,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly replyText: string;
     readonly projectIdentifier?: string;
     readonly conversationIdentifier?: string;
+    /** R1-a（2026-12-15）：回合中段经 replyToUser 发出的回复，按序落在最终回复之前。 */
+    readonly interimReplies?: ReadonlyArray<{
+      readonly text: string;
+      readonly kind: "answer" | "progress" | "ack";
+    }>;
     readonly toolEvents?: ReadonlyArray<{
       readonly toolName: string;
       readonly result: "success" | "error";
@@ -6491,6 +6549,20 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         },
       });
     }
+    let interimSequence = 0;
+    for (const interim of input.interimReplies ?? []) {
+      interimSequence += 1;
+      await historyStore.appendEvent({
+        missionIdentifier,
+        event: {
+          eventIdentifier:
+            "main-interim:" + missionIdentifier + ":" + nowIso + ":" + interimSequence,
+          kind: "model-note",
+          recordedAtIso: nowIso,
+          payloadJson: JSON.stringify({ text: interim.text, kind: interim.kind, interim: true }),
+        },
+      });
+    }
     await historyStore.appendEvent({
       missionIdentifier,
       event: {
@@ -6513,6 +6585,15 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly conversationIdentifier?: string;
     readonly agentInstanceId?: string;
     readonly conversationContext?: string;
+    /** R1-a（2026-12-15）：回合中段回复出口（replyToUser 工具的实际投递端）。 */
+    readonly onInterimReply?: (reply: {
+      readonly text: string;
+      readonly kind: "answer" | "progress" | "ack";
+    }) => Promise<void>;
+    /** R1-b（2026-12-15）：外部取消信号（用户插话抢占）。 */
+    readonly cancellationSignal?: AbortSignal;
+    /** 分工策略（缺省 main；secondary = 规划下沉「规划者」次级的降级形态）。 */
+    readonly planningLayer?: PlanningLayer;
   }): Promise<{
     readonly answerText: string;
     readonly toolEvents: ReadonlyArray<{
@@ -6536,6 +6617,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(input.conversationContext === undefined
         ? {}
         : { conversationContext: input.conversationContext }),
+      ...(input.onInterimReply === undefined
+        ? {}
+        : { deliverInterimReply: input.onInterimReply }),
+      ...(input.cancellationSignal === undefined
+        ? {}
+        : { cancellationSignal: input.cancellationSignal }),
+      ...(input.planningLayer === undefined ? {} : { planningLayer: input.planningLayer }),
     });
   }
   /**
@@ -6931,13 +7019,19 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     }
     const explicitCommand = await this.tryExplicitMainAgentCommand(input);
     if (explicitCommand !== null) return explicitCommand;
+    const turnKey = this.mainAgentTurnKey(input);
+    const planningLayer = await this.readPlanningLayer(input.projectIdentifier);
     /**
      * P1（2026-12-15，全双工即发即答）：异步受理——同步路径下调用方要等
      * runMainAgentDecision 整轮模型调用跑完（GUI 用户实测：发送后长时间停
      * 「正在处理这条消息…」）。这里先落 running 主回合 mission 信封立即返回；
      * 决策/委派在后台收尾，回复与失败经 run-history 升格为气泡（GUI 轮询对账）。
+     *
+     * R1-b：新消息到达 ⇒ 先抢占同会话进行中的旧回合（abort），再登记新回合；
+     * 同会话回合因此强制串行，插话语义 = "先答新的"。
      */
     if (input.waitForReply === false) {
+      this.abortMainAgentTurn(turnKey);
       const envelope = await this.beginMainAgentTurnMission({
         prompt: input.prompt,
         ...(input.projectIdentifier === undefined
@@ -6947,15 +7041,30 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           ? {}
           : { conversationIdentifier: input.conversationIdentifier }),
       });
-      void this.runMainAgentTurnInBackground(input, envelope.missionIdentifier).catch(
-        () => undefined,
-      );
+      const abortController = new AbortController();
+      this.mainAgentTurnsByConversation.set(turnKey, {
+        abortController,
+        missionIdentifier: envelope.missionIdentifier,
+      });
+      void this.runMainAgentTurnInBackground(
+        input,
+        envelope.missionIdentifier,
+        turnKey,
+        abortController,
+        planningLayer,
+      ).catch(() => undefined);
       return {
         kind: "accepted",
         missionIdentifier: envelope.missionIdentifier,
         taskIdentifier: "main-reply-" + envelope.missionIdentifier,
       };
     }
+    /** 同步路径（TUI 等）同样先抢占残留的后台回合；自身不登记（调用方本来就在等）。 */
+    this.abortMainAgentTurn(turnKey);
+    const interimReplies: Array<{
+      readonly text: string;
+      readonly kind: "answer" | "progress" | "ack";
+    }> = [];
     const conversationContext = await this.loadConversationContext(
       input.conversationIdentifier,
       input.projectIdentifier,
@@ -6973,6 +7082,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(input.targetAgentInstanceIdentifier === undefined
         ? {}
         : { agentInstanceId: input.targetAgentInstanceIdentifier }),
+      planningLayer,
+      onInterimReply: async (reply) => {
+        interimReplies.push(reply);
+      },
     });
     const raw = decision.answerText.trim();
     if (raw === "") {
@@ -6987,6 +7100,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         sessionId: input.sessionId,
         prompt: input.prompt,
         replyText: raw,
+        ...(interimReplies.length === 0 ? {} : { interimReplies }),
         ...(decision.toolEvents.length === 0 ? {} : { toolEvents: decision.toolEvents }),
         ...(input.projectIdentifier === undefined
           ? {}
@@ -7002,6 +7116,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       sessionId: input.sessionId,
       prompt: input.prompt,
       replyText: dispatched.summaryText,
+      ...(interimReplies.length === 0 ? {} : { interimReplies }),
       ...(decision.toolEvents.length === 0 ? {} : { toolEvents: decision.toolEvents }),
       ...(input.projectIdentifier === undefined
         ? {}
@@ -7222,11 +7337,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     } catch {
       return;
     }
-    await writeAtomicJson(summaryPath, {
-      ...summary,
-      status: "done",
-      statusUpdatedAtIso: nowIso,
-    });
+    /**
+     * 2026-12-15（R1-b 测试实测竞态）：**先落 run-history，再置终态**。
+     * 消费方（GUI 对账/测试轮询）以 summary 终态为"可读"信号；
+     * 先写摘要会出现"终态可见但历史未落"的窗口。
+     */
     const historyStore = new RunHistoryStore({ baseDirectory: this.stateDirectory });
     for (const toolEvent of input.toolEvents) {
       await historyStore.appendEvent({
@@ -7253,6 +7368,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         payloadJson: JSON.stringify({ text: input.replyText }),
       },
     });
+    await writeAtomicJson(summaryPath, {
+      ...summary,
+      status: "done",
+      statusUpdatedAtIso: nowIso,
+    });
   }
 
   /**
@@ -7276,11 +7396,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     } catch {
       return;
     }
-    await writeAtomicJson(summaryPath, {
-      ...summary,
-      status: "blocked",
-      statusUpdatedAtIso: nowIso,
-    });
+    /** 与 done 收尾同一纪律：先落历史，再置终态（消费方以终态为可读信号）。 */
     await new RunHistoryStore({ baseDirectory: this.stateDirectory }).appendEvent({
       missionIdentifier,
       event: {
@@ -7291,6 +7407,75 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           text: "主 Agent 应答失败：" + reason + "。这条消息未得到有效处理，请重发。",
         }),
       },
+    });
+    await writeAtomicJson(summaryPath, {
+      ...summary,
+      status: "blocked",
+      statusUpdatedAtIso: nowIso,
+    });
+  }
+
+  /** R1-b：主回合注册表键 —— 会话优先，缺省回落到项目/全局，保证同会话串行。 */
+  private mainAgentTurnKey(input: {
+    readonly conversationIdentifier?: string;
+    readonly projectIdentifier?: string;
+  }): string {
+    return input.conversationIdentifier ?? "project:" + (input.projectIdentifier ?? "default");
+  }
+
+  /** R1-b：抢占同键进行中的旧回合（abort 由后台体感知并做打断收尾）。 */
+  private abortMainAgentTurn(turnKey: string): void {
+    const registered = this.mainAgentTurnsByConversation.get(turnKey);
+    if (registered === undefined) return;
+    this.mainAgentTurnsByConversation.delete(turnKey);
+    registered.abortController.abort();
+  }
+
+  /** 分工策略读取：缺省/异常都回落 main（设置缺失不阻塞会话）。 */
+  private async readPlanningLayer(projectIdentifier: string | undefined): Promise<PlanningLayer> {
+    if (projectIdentifier === undefined || this.stateDirectory === null) return "main";
+    return await new ProjectSettingsStore({
+      stateDirectory: this.stateDirectory,
+      projectIdentifier,
+    })
+      .read()
+      .then((snapshot) => snapshot.planningLayer)
+      .catch(() => "main");
+  }
+
+  /**
+   * R1-b 打断收尾：mission 置 blocked + 「[打断]」前缀 model-note。
+   * 前缀条目按升格契约留在「执行过程」组，**不产生用户气泡**——
+   * 用户已经发了新消息，旧回合的"被打断"不该刷屏。
+   */
+  private async interruptMainAgentTurnMission(missionIdentifier: string): Promise<void> {
+    if (this.stateDirectory === null) return;
+    const { writeAtomicJson } = await import("./infra/atomic-json.js");
+    const missionDirectory = path.join(this.stateDirectory, "missions", missionIdentifier);
+    const summaryPath = path.join(missionDirectory, "summary.json");
+    const nowIso = new Date().toISOString();
+    let summary: Record<string, unknown>;
+    try {
+      summary = JSON.parse(await fs.readFile(summaryPath, "utf8")) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    /** 与 done/失败收尾同一纪律：先落历史，再置终态。 */
+    await new RunHistoryStore({ baseDirectory: this.stateDirectory }).appendEvent({
+      missionIdentifier,
+      event: {
+        eventIdentifier: "main-reply-interrupted:" + missionIdentifier + ":" + nowIso,
+        kind: "model-note",
+        recordedAtIso: nowIso,
+        payloadJson: JSON.stringify({
+          text: "[打断] 该回合被新消息打断，未产出回复。",
+        }),
+      },
+    });
+    await writeAtomicJson(summaryPath, {
+      ...summary,
+      status: "blocked",
+      statusUpdatedAtIso: nowIso,
     });
   }
 
@@ -7305,7 +7490,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       readonly targetAgentInstanceIdentifier?: string;
     },
     missionIdentifier: string,
+    turnKey: string,
+    abortController: AbortController,
+    planningLayer: PlanningLayer,
   ): Promise<void> {
+    let interimSequence = 0;
     try {
       const conversationContext = await this.loadConversationContext(
         input.conversationIdentifier,
@@ -7324,7 +7513,37 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(input.targetAgentInstanceIdentifier === undefined
           ? {}
           : { agentInstanceId: input.targetAgentInstanceIdentifier }),
+        planningLayer,
+        cancellationSignal: abortController.signal,
+        /**
+         * R1-a：replyToUser 的投递端 —— 中途回复**立即**落 run-history，
+         * GUI 轮询对账后即升格为气泡，不等回合末。
+         */
+        onInterimReply: async (reply) => {
+          if (this.stateDirectory === null) return;
+          interimSequence += 1;
+          const nowIso = new Date().toISOString();
+          await new RunHistoryStore({ baseDirectory: this.stateDirectory }).appendEvent({
+            missionIdentifier,
+            event: {
+              eventIdentifier:
+                "main-interim:" + missionIdentifier + ":" + nowIso + ":" + interimSequence,
+              kind: "model-note",
+              recordedAtIso: nowIso,
+              payloadJson: JSON.stringify({
+                text: reply.text,
+                kind: reply.kind,
+                interim: true,
+              }),
+            },
+          });
+        },
       });
+      /** 决策期间插话已到达：回复作废走打断收尾（用户已有新回合，不出气泡）。 */
+      if (abortController.signal.aborted) {
+        await this.interruptMainAgentTurnMission(missionIdentifier);
+        return;
+      }
       const raw = decision.answerText.trim();
       if (raw === "") {
         throw new PublicApplicationError(
@@ -7337,13 +7556,27 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         groups.length === 0
           ? raw
           : (await this.dispatchMainAgentGroups(input, groups)).summaryText;
+      if (abortController.signal.aborted) {
+        await this.interruptMainAgentTurnMission(missionIdentifier);
+        return;
+      }
       await this.completeMainAgentTurnMission({
         missionIdentifier,
         replyText,
         toolEvents: decision.toolEvents,
       });
     } catch (error) {
-      await this.failMainAgentTurnMission(missionIdentifier, error).catch(() => undefined);
+      if (abortController.signal.aborted) {
+        await this.interruptMainAgentTurnMission(missionIdentifier).catch(() => undefined);
+      } else {
+        await this.failMainAgentTurnMission(missionIdentifier, error).catch(() => undefined);
+      }
+    } finally {
+      /** 只注销"自己"的登记；被抢占后注册表里已是新回合，不得误删。 */
+      const registered = this.mainAgentTurnsByConversation.get(turnKey);
+      if (registered?.missionIdentifier === missionIdentifier) {
+        this.mainAgentTurnsByConversation.delete(turnKey);
+      }
     }
   }
   async submitTask(input: {

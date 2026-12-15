@@ -22,8 +22,65 @@ describe("主 Agent 控制面工具", () => {
       "getExecutionSummary",
       "presentExecutionSummary",
       "readConversationHistory",
+      "replyToUser",
       "requestCrossProjectCommunication",
     ]);
+  });
+
+  it("①-R1 replyToUser 经注入端口立即投递；kind 非法回落 answer", async () => {
+    const delivered: Array<{ text: string; kind?: "answer" | "progress" | "ack" }> = [];
+    const port = createMainAgentToolPort({
+      listAgents: async () => [],
+      createSecondaryAgent: async () => {
+        throw new Error("unused");
+      },
+      removeAgent: async () => undefined,
+      replyToUser: async (input) => {
+        delivered.push(input);
+        return { delivered: true as const };
+      },
+    });
+    const ack = await port.execute(
+      "replyToUser",
+      JSON.stringify({ text: "好的，我先去查", kind: "ack" }),
+      "call-reply-1",
+      new AbortController().signal,
+    );
+    expect(ack.kind).toBe("success");
+    const weird = await port.execute(
+      "replyToUser",
+      JSON.stringify({ text: "继续", kind: "bogus" }),
+      "call-reply-2",
+      new AbortController().signal,
+    );
+    expect(weird.kind).toBe("success");
+    expect(delivered).toEqual([
+      { text: "好的，我先去查", kind: "ack" },
+      { text: "继续", kind: "answer" },
+    ]);
+    const empty = await port.execute(
+      "replyToUser",
+      JSON.stringify({ text: "  " }),
+      "call-reply-3",
+      new AbortController().signal,
+    );
+    expect(empty.kind).toBe("error");
+    /** 端口未装配 ⇒ 如实报错，不假装已送达。 */
+    const unwired = createMainAgentToolPort({
+      listAgents: async () => [],
+      createSecondaryAgent: async () => {
+        throw new Error("unused");
+      },
+      removeAgent: async () => undefined,
+    });
+    const missing = await unwired.execute(
+      "replyToUser",
+      JSON.stringify({ text: "你好" }),
+      "call-reply-4",
+      new AbortController().signal,
+    );
+    expect(missing.kind).toBe("error");
+    if (missing.kind === "error") expect(missing.errorCode).toBe("reply-unavailable");
   });
 
   it("①-b 授权摘要工具只返回展示结构", async () => {
