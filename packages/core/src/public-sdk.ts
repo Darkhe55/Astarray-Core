@@ -180,6 +180,10 @@ import {
 } from "./orchestration/cross-project-authorization-store.js";
 // 2026-10-13：跨项目通道必须拒绝受保护存储（backup-vault / 删除审计）。
 import { ProtectedStoragePolicy } from "./tools/protected-storage-policy.js";
+import {
+  WebSearchSettingsStore,
+  type WebSearchSettingsDocument,
+} from "./tools/web-search-settings-store.js";
 // 2026-10-30（PROJECT-01-03）：SDK/GUI 路径此前 crossProjectResourceIo 恒为 null
 // ⇒ 跨项目借阅只能 fail-closed。现默认装配**受控**端口（边界 + 受保护存储双闸门），
 // 不照搬 CLI 的裸 fs 端口（那等于"拿到绝对路径就能读写"）。
@@ -2105,6 +2109,19 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           });
           setRawExchangeSink(createRawExchangeSink(rawExchangeStore));
         }
+        /**
+         * WEB-SEARCH-01：厂商原生搜索注入。设置 mode=vendor 时把注入参数交给运行时
+         * （Anthropic server tool / OpenAI 官方端点 web_search_options）；
+         * harness 的 webSearch 工具此时对模型隐藏，不摆两个等价入口。
+         */
+        const webSearchSettingsStore = new WebSearchSettingsStore({
+          baseDirectory: options.stateDirectory,
+        });
+        const webSearchSettings = await webSearchSettingsStore.read();
+        const vendorWebSearch =
+          webSearchSettings.mode === "vendor"
+            ? { maximumSearchUses: webSearchSettings.vendor.maximumSearchUses }
+            : undefined;
         const resolved = await registry.resolveRuntime({
           providerId: provider.providerId,
           modelIdentifier: provider.modelIdentifier,
@@ -2116,6 +2133,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           requestTimeoutMilliseconds: provider.requestTimeoutMilliseconds,
           maxOutputTokens: provider.maxOutputTokens,
           providerRequestUsageObserver: providerUsageObserver,
+          ...(vendorWebSearch === undefined ? {} : { vendorWebSearch }),
         });
         mainRuntimeFactory = () => resolved.createRuntime();
         workerRuntimeFactory = () => resolved.createRuntime();
@@ -2198,6 +2216,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
                 configuration.requestTimeoutMilliseconds,
               maxOutputTokens: candidate?.maxOutputTokens,
               providerRequestUsageObserver: providerUsageObserver,
+              ...(vendorWebSearch === undefined ? {} : { vendorWebSearch }),
             });
           },
         });
@@ -2525,6 +2544,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      */
     let monitoringDeliveryFacade: AstarrayApplicationFacade | null = null;
     const runtime = await createApplicationRuntime({
+      /** WEB-SEARCH-01：自定义搜索 key 由宿主解析端口给出（GUI 凭据库），核心不碰凭据库。 */
+      ...(options.webSearchApiKeyResolver === undefined
+        ? {}
+        : { webSearchApiKeyResolver: options.webSearchApiKeyResolver }),
       monitoringAgentDeliveryBridge: async (input) => {
         if (monitoringDeliveryFacade === null) {
           throw new DomainError("temp-tool-delivery-unavailable", "监控投递桥尚未绑定门面");
@@ -3105,6 +3128,48 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       input.agentInstanceIdentifier,
       input.enabledSkillIdentifiers,
     );
+  }
+
+  // ─── WEB-SEARCH-01：网络搜索设置（GUI 设置页只走这里；API Key 不经由本通道） ───
+
+  private webSearchSettingsStore(): WebSearchSettingsStore {
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError(
+        "state-directory-missing",
+        "缺少状态目录，无法读写网络搜索设置。",
+      );
+    }
+    return new WebSearchSettingsStore({ baseDirectory: this.stateDirectory });
+  }
+
+  /** 读取网络搜索设置（hasApiKey 只是布尔事实，秘密永不离开凭据库）。 */
+  async getWebSearchSettings(): Promise<WebSearchSettingsDocument> {
+    this.assertOpen();
+    return await this.webSearchSettingsStore().read();
+  }
+
+  /**
+   * 更新网络搜索设置（乐观并发）。
+   * 保存后立刻热切换 webSearch 的模型可见性（custom⇔可见），免重启；
+   * 厂商原生注入参数在下次模型运行时生效（运行时按次构造）。
+   */
+  async updateWebSearchSettings(input: {
+    expectedRevision: number;
+    mode?: "off" | "vendor" | "custom";
+    vendor?: { maximumSearchUses?: number };
+    custom?: {
+      providerTemplate?: "tavily" | "bing" | "serpapi" | "generic";
+      endpointUrl?: string;
+      httpMethod?: "GET" | "POST";
+      queryParameterName?: string;
+      hasApiKey?: boolean;
+    };
+    defaults?: { maximumResultCount?: number; timeoutSeconds?: number };
+  }): Promise<WebSearchSettingsDocument> {
+    this.assertOpen();
+    const updated = await this.webSearchSettingsStore().update(input);
+    this.runtime.setWebSearchToolModelVisibility(updated.mode === "custom");
+    return updated;
   }
 
   /** 检查点 B：需要人工授权/归属的公共操作必须先取得可信身份，否则立即拒绝（不等待）。 */

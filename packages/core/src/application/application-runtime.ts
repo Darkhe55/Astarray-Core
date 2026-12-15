@@ -57,6 +57,12 @@ import {
   PAINT_STROKE_PARTS,
 } from "../tools/paint-composer.js";
 import {
+  WEB_SEARCH_TOOL_DESCRIPTOR,
+  WEB_SEARCH_TOOL_NAME,
+  executeWebSearch,
+} from "../tools/web-search-tool.js";
+import { WebSearchSettingsStore } from "../tools/web-search-settings-store.js";
+import {
   MonitoringAlertStore,
   MonitoringMessageStore,
 } from "../tools/monitoring-delivery-store.js";
@@ -479,6 +485,11 @@ export interface ApplicationRuntime {
   coordinationPartitionKey: string;
   /** 已注册工具名（只读快照）：用于验证"开关关闭时工具不存在"，不改动注册表。 */
   listRegisteredToolNames: () => string[];
+  /**
+   * WEB-SEARCH-01：webSearch 模型可见性热切换（设置保存后免重启生效）。
+   * custom ⇒ true（可见）；vendor/off ⇒ false（隐藏）。执行层仍按设置 fail-closed。
+   */
+  setWebSearchToolModelVisibility: (isVisible: boolean) => void;
   missionManager: MissionManager;
   taskStore: TaskStore;
   supervisor: FeedbackProcessSupervisor | null;
@@ -885,6 +896,12 @@ export interface ApplicationRuntime {
 }
 
 export interface ApplicationRuntimeOptions {
+  /**
+   * WEB-SEARCH-01：自定义搜索接口的 API Key 解析端口（宿主注入，如 GUI 凭据库/DPAPI）。
+   * 核心不认识凭据库；未提供 ⇒ 视为未配置 key，webSearch 调用如实报「配置不完全」。
+   * 秘密只在本次请求内存中流转，不进日志/描述符/导出。
+   */
+  webSearchApiKeyResolver?: () => Promise<string | null>;
   /**
    * AXIOMATIC-DESIGN P5：**分组选项入口**（可选；旧平铺字段继续有效）。
    *
@@ -1333,6 +1350,20 @@ export async function createApplicationRuntime(
     registry.register(PAINT_COMPOSE_TOOL_DESCRIPTOR);
   }
   /**
+   * WEB-SEARCH-01（2026-12-15）：webSearch 常驻注册，**模型可见性**随设置模式切换：
+   * - custom（用户自定义接口）⇒ 对模型可见，可调用；
+   * - vendor（厂商原生）⇒ 搜索由运行时请求层注入 server 端能力，工具对模型隐藏
+   *   （同一功能不摆两个等价入口）；
+   * - off ⇒ 隐藏。
+   * 执行层每次调用重读设置 fail-closed，可见性滞后也不会越权。
+   * 设置保存后由门面 refreshWebSearchTooling() 热切换可见性，免重启。
+   */
+  const webSearchSettingsStore = new WebSearchSettingsStore({ baseDirectory: stateDirectory });
+  const initialWebSearchSettings = await webSearchSettingsStore.read();
+  registry.register(WEB_SEARCH_TOOL_DESCRIPTOR, {
+    isHiddenFromModel: initialWebSearchSettings.mode !== "custom",
+  });
+  /**
    * AUDIT-REPAIR-01：目标提议工具也走注册表（权限目录已映射 goal.propose），
    * 但对主 Agent 预览隐藏（主 Agent 不获得该写工具）。
    */
@@ -1664,6 +1695,26 @@ export async function createApplicationRuntime(
       ...(result.producedArtifacts === undefined
         ? {}
         : { producedArtifacts: result.producedArtifacts }),
+    };
+  };
+
+  /**
+   * WEB-SEARCH-01：webSearch 共享处理器。设置每次调用重读（保存即生效）；
+   * API Key 由宿主注入的解析端口给出，核心不接触凭据库。
+   */
+  const webSearchToolHandler = async (argumentsJson: string, callId: string) => {
+    const result = await executeWebSearch(argumentsJson, {
+      readSettings: () => webSearchSettingsStore.read(),
+      resolveApiKey: async () =>
+        options.webSearchApiKeyResolver === undefined
+          ? null
+          : await options.webSearchApiKeyResolver(),
+    });
+    return {
+      kind: "success" as const,
+      callId,
+      outputText: result.outputText,
+      isSideEffectFree: result.isSideEffectFree,
     };
   };
 
@@ -6365,6 +6416,8 @@ const controller = new MainController({
              * PAINT-01：图像合成工具走自定义处理器。实验关闭时工具未注册，不会走到这里。
              */
             [PAINT_COMPOSE_TOOL_NAME, paintComposeToolHandler],
+            /** WEB-SEARCH-01：执行层按设置 fail-closed（off/vendor 一律拒绝）。 */
+            [WEB_SEARCH_TOOL_NAME, webSearchToolHandler],
             /**
              * WIRING-04-05：**回访工具**。调用者身份取 harness 注入的 agentInstanceId；
              * 模型参数里的同名字段由 `executeRecallToolCall` 拒绝。
@@ -6525,8 +6578,15 @@ const controller = new MainController({
            * 实验关闭时工具未注册，保持"不可见也不可达"。
            */
           ...(isPaintComposeEnabled
-            ? { customToolHandlers: new Map([[PAINT_COMPOSE_TOOL_NAME, paintComposeToolHandler]]) }
-            : {}),
+            ? {
+                customToolHandlers: new Map([
+                  [PAINT_COMPOSE_TOOL_NAME, paintComposeToolHandler],
+                  [WEB_SEARCH_TOOL_NAME, webSearchToolHandler],
+                ]),
+              }
+            : {
+                customToolHandlers: new Map([[WEB_SEARCH_TOOL_NAME, webSearchToolHandler]]),
+              }),
         }),
       };
     },
@@ -7203,6 +7263,9 @@ const runStartupRecovery = async (): Promise<{
 
   return {
     listRegisteredToolNames: () => registry.getFullDescriptors().map((descriptor) => descriptor.name),
+    setWebSearchToolModelVisibility: (isVisible: boolean) => {
+      registry.setHiddenFromModel(WEB_SEARCH_TOOL_NAME, !isVisible);
+    },
     diagnosticClusterService,
     humanWorktreeObserver,
   sensitivePlaceholderVault,

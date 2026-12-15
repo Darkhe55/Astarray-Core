@@ -155,6 +155,8 @@ const DEFAULT_TOOL_CAPABILITY_MAPPINGS: Record<string, string[]> = {
    * 画布/笔触中间态写软件自有状态目录，不触项目写权限以外的面。
    */
   paintCompose: ["project.create"],
+  /** WEB-SEARCH-01：自定义接口联网搜索，只发只读请求。 */
+  webSearch: ["network.read"],
   /** TOOL-INDEX-01：工具索引两个查询工具（只读元数据）。 */
   searchTools: ["tool.index.read"],
   describeTools: ["tool.index.read"],

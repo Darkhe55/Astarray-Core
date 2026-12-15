@@ -50,6 +50,13 @@ export interface ProviderRuntimeConfig {
   /** 单次输出上限（来自模型能力）。 */
   maxOutputTokens?: number;
   /**
+   * WEB-SEARCH-01：厂商原生搜索注入（设置 mode=vendor 时由装配层给出）。
+   * 运行时按各自协议落到请求体（Anthropic server tool / OpenAI web_search_options）；
+   * 协议不支持时不注入、不报错（harness 侧 webSearch 工具此时对模型隐藏，
+   * 模型如实没有搜索能力，而不是伪造一个入口）。
+   */
+  vendorWebSearch?: { maximumSearchUses: number };
+  /**
    * 真实用量观测端口（2026-10-06 接线）。
    * 由装配层提供（它掌握状态目录），运行时只上报事实、不认识账目与磁盘。
    */
@@ -84,6 +91,8 @@ export interface ResolveProviderRuntimeRequest {
   protectedCredentialReferenceId?: string | null;
   requestTimeoutMilliseconds?: number;
   maxOutputTokens?: number;
+  /** WEB-SEARCH-01：厂商原生搜索（见 ProviderRuntimeConfig.vendorWebSearch）。 */
+  vendorWebSearch?: { maximumSearchUses: number };
   providerRequestUsageObserver?: ProviderRequestUsageObserverPort;
 }
 
@@ -203,6 +212,9 @@ export class ProviderRuntimeRegistry {
       ...(request.providerRequestUsageObserver === undefined
         ? {}
         : { providerRequestUsageObserver: request.providerRequestUsageObserver }),
+      ...(request.vendorWebSearch === undefined
+        ? {}
+        : { vendorWebSearch: request.vendorWebSearch }),
     };
     return {
       descriptor: {

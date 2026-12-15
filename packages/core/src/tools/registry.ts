@@ -91,6 +91,22 @@ export class ToolRegistry {
     }
   }
 
+  /**
+   * WEB-SEARCH-01：模型可见性热切换（设置保存后免重启生效）。
+   * 只动 modelHidden 集合；注册关系、权限映射、审计均不变。
+   * 工具未注册时抛错（fail-closed，不静默当已切换）。
+   */
+  setHiddenFromModel(toolName: string, isHidden: boolean): void {
+    if (!this.descriptorsByName.has(toolName)) {
+      throw new Error(`切换模型可见性的工具未注册: ${toolName}`);
+    }
+    if (isHidden) {
+      this.modelHiddenToolNames.add(toolName);
+    } else {
+      this.modelHiddenToolNames.delete(toolName);
+    }
+  }
+
   /** 全部已注册工具名（含预览隐藏工具；不含别名；供设置页/诊断只读查询）。 */
   listRegisteredNames(): string[] {
     return [...this.descriptorsByName.keys()].sort();

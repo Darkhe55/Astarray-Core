@@ -594,6 +594,11 @@ export interface PublicApplicationOptions {
    */
   isPerformanceCollectionEnabled?: boolean;
   /**
+   * WEB-SEARCH-01：自定义搜索接口的 API Key 解析端口（宿主注入，如 GUI 凭据库）。
+   * 核心不认识凭据库；未提供 ⇒ webSearch 调用如实报「配置不完全」。
+   */
+  webSearchApiKeyResolver?: () => Promise<string | null>;
+  /**
    * EVENT-01（2026-10-24）：生产事件源默认开启；传 `false` 关闭。
    */
   isEventControlEnabled?: boolean;

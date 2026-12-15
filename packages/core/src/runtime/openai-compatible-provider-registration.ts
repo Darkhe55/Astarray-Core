@@ -28,6 +28,9 @@ export function createOpenAiCompatibleProviderRegistration(): ProviderRuntimeReg
         ...(config.providerRequestUsageObserver === undefined
           ? {}
           : { providerRequestUsageObserver: config.providerRequestUsageObserver }),
+        ...(config.vendorWebSearch === undefined
+          ? {}
+          : { vendorWebSearch: config.vendorWebSearch }),
       }),
   };
 }

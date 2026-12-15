@@ -5,6 +5,15 @@
  */
 
 export type DomainErrorCode =
+  /**
+   * WEB-SEARCH-01（2026-12-15）：网络搜索工具。
+   * - `web-search-disabled`：设置 mode=off 或工具未注册时仍被调用；
+   * - `web-search-misconfigured`：custom 模式缺端点/缺 API Key 等配置不完全；
+   * - `web-search-request-failed`：上游接口非 2xx / 超时 / 网络错误（可重试）。
+   */
+  | "web-search-disabled"
+  | "web-search-misconfigured"
+  | "web-search-request-failed"
   /** PAINT-01（2026-12-13）：图像合成工具的输入/状态类错误（全部 fail-closed 前置拒绝）。 */
   | "paint-invalid-action"
   | "paint-invalid-scene"

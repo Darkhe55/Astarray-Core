@@ -30,6 +30,9 @@ export function createAnthropicMessagesProviderRegistration(): ProviderRuntimeRe
         ...(config.providerRequestUsageObserver === undefined
           ? {}
           : { providerRequestUsageObserver: config.providerRequestUsageObserver }),
+        ...(config.vendorWebSearch === undefined
+          ? {}
+          : { vendorWebSearch: config.vendorWebSearch }),
       }),
   };
 }

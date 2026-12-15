@@ -72,6 +72,13 @@ export interface AnthropicMessagesRuntimeOptions {
    */
   egressScanMode?: ProviderEgressScanMode;
   egressAuditSink?: (record: ProviderEgressScanRecord) => void;
+  /**
+   * WEB-SEARCH-01：厂商原生搜索（设置 mode=vendor）。
+   * 注入 Anthropic server 端工具 `web_search_20250305`：搜索由 Anthropic 在请求内执行，
+   * harness 不再向模型暴露等价工具。server_tool_use / web_search_tool_result 块
+   * 在流解析侧按"未知块类型忽略"天然容错。
+   */
+  vendorWebSearch?: { maximumSearchUses: number };
 }
 
 /** Anthropic 流事件的 usage 形态（`message_start.message.usage` / `message_delta.usage`）。 */
@@ -132,6 +139,7 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
       agentRunInput,
       this.options.model,
       this.options.maxTokens ?? ANTHROPIC_DEFAULT_MAX_TOKENS,
+      this.options.vendorWebSearch,
     );
     const serializedRequestBody = JSON.stringify(requestBody);
     /**
@@ -584,6 +592,7 @@ export function buildMessagesRequestBody(
   agentRunInput: AgentRunInput,
   model: string,
   maxTokens: number,
+  vendorWebSearch?: { maximumSearchUses: number },
 ): unknown {
   /**
    * AUDIT-REPAIR-01：ToolLoop 的本地 system 指导不能丢，也不能把工具正文升为 system。
@@ -609,11 +618,26 @@ export function buildMessagesRequestBody(
       { role: "user", content: agentRunInput.userPrompt },
       ...convertPriorMessagesToAnthropicMessages(agentRunInput.toolResultMessages ?? []),
     ],
-    tools: agentRunInput.availableToolDescriptors.map((descriptor: ToolDescriptor) => ({
-      name: descriptor.name,
-      description: descriptor.summary,
-      input_schema: descriptor.inputSchema ?? { type: "object", properties: {} },
-    })),
+    tools: [
+      ...agentRunInput.availableToolDescriptors.map((descriptor: ToolDescriptor) => ({
+        name: descriptor.name,
+        description: descriptor.summary,
+        input_schema: descriptor.inputSchema ?? { type: "object", properties: {} },
+      })),
+      /**
+       * WEB-SEARCH-01：厂商原生搜索（server 端工具，无 input_schema——由 Anthropic 执行）。
+       * max_uses 限定单次回答的搜索次数，对应设置里的「默认调用设置」。
+       */
+      ...(vendorWebSearch === undefined
+        ? []
+        : [
+            {
+              type: "web_search_20250305",
+              name: "web_search",
+              max_uses: vendorWebSearch.maximumSearchUses,
+            },
+          ]),
+    ],
     tool_choice: { type: "auto" },
   };
 }

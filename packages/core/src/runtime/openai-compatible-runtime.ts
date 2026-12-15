@@ -56,6 +56,13 @@ export interface OpenAiCompatibleRuntimeOptions {
    */
   egressScanMode?: ProviderEgressScanMode;
   egressAuditSink?: (record: ProviderEgressScanRecord) => void;
+  /**
+   * WEB-SEARCH-01：厂商原生搜索（设置 mode=vendor）。
+   * 仅官方 OpenAI 端点（api.openai.com）注入 `web_search_options`——
+   * 该参数是 OpenAI 专有扩展，兼容厂商收到未知字段可能 400，不盲目下发。
+   * 其他兼容端点请改用「自定义接口」模式。
+   */
+  vendorWebSearch?: { maximumSearchUses: number };
 }
 
 interface OpenAiToolCallDelta {
@@ -114,7 +121,15 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
     agentRunInput: AgentRunInput,
     cancellationSignal: AbortSignal,
   ): AsyncIterable<AgentEvent> {
-    const requestBody = buildChatRequestBody(agentRunInput, this.options.model, this.options.maxTokens);
+    const requestBody = buildChatRequestBody(
+      agentRunInput,
+      this.options.model,
+      this.options.maxTokens,
+      this.options.vendorWebSearch === undefined ||
+        !/^https:\/\/api\.openai\.com(?:\/|$)/.test(this.options.baseUrl)
+        ? undefined
+        : this.options.vendorWebSearch,
+    );
     const serializedRequestBody = JSON.stringify(requestBody);
     /**
      * 用量捕获（2026-10-06）：OpenAI 兼容协议**默认不返回**流式 usage，
@@ -450,10 +465,18 @@ function buildChatRequestBody(
   agentRunInput: AgentRunInput,
   model: string,
   maxTokens?: number,
+  vendorWebSearch?: { maximumSearchUses: number },
 ): unknown {
   return {
     model,
     ...(maxTokens === undefined || maxTokens <= 0 ? {} : { max_tokens: maxTokens }),
+    /**
+     * WEB-SEARCH-01：OpenAI 官方端点的厂商原生搜索（chat.completions 的
+     * web_search_options 扩展；调用方已确认是 api.openai.com 才传入）。
+     */
+    ...(vendorWebSearch === undefined
+      ? {}
+      : { web_search_options: { search_context_size: "medium" } }),
     stream: true,
     /**
      * 流式 usage 必须显式请求（2026-10-06）。
