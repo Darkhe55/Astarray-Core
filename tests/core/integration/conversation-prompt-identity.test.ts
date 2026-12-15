@@ -223,6 +223,13 @@ describe("对话模式提示词身份", () => {
         .join("\n");
       expect(systemText).toContain("只输出一行 JSON");
       expect(systemText).toContain("不要自己执行");
+      /**
+       * 2026-12-15（委派链路修复）：targetSecondary 曾允许留空 ⇒ 委派绕过层级
+       * 落到普通任务管道（用户实测：不投递已有次级也不创建新次级）。
+       * 现在必须是「先查/先建、禁止留空」的硬约束。
+       */
+      expect(systemText).toContain("委派前必须先调用 listProjectAgents");
+      expect(systemText).toContain("targetSecondary 禁止留空");
     } finally {
       await facade.shutdown().catch(() => undefined);
     }
