@@ -6795,6 +6795,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly targetAgentDisplayName?: string;
     readonly targetAgentHierarchyLevel?: number;
     readonly targetAgentParentIdentifier?: string | null;
+    /**
+     * P1（2026-12-15，全双工即发即答）：`false` ⇒ 主 Agent 模型回合异步受理——
+     * 先落 running 状态的主回合 mission 信封并立即返回 `accepted`，
+     * 决策/委派在后台完成后收尾（done + model-note；失败 ⇒ blocked + 失败说明）。
+     * 缺省 `true`：保持同步等待回复的既有行为（TUI 等调用方不受影响）。
+     */
+    readonly waitForReply?: boolean;
   }): Promise<
     | {
         readonly kind: "reply";
@@ -6811,6 +6818,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     | {
         readonly kind: "task";
         readonly missionIdentifier: string | null;
+        readonly taskIdentifier: string;
+      }
+    | {
+        readonly kind: "accepted";
+        readonly missionIdentifier: string;
         readonly taskIdentifier: string;
       }
   > {
@@ -6854,6 +6866,31 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     }
     const explicitCommand = await this.tryExplicitMainAgentCommand(input);
     if (explicitCommand !== null) return explicitCommand;
+    /**
+     * P1（2026-12-15，全双工即发即答）：异步受理——同步路径下调用方要等
+     * runMainAgentDecision 整轮模型调用跑完（GUI 用户实测：发送后长时间停
+     * 「正在处理这条消息…」）。这里先落 running 主回合 mission 信封立即返回；
+     * 决策/委派在后台收尾，回复与失败经 run-history 升格为气泡（GUI 轮询对账）。
+     */
+    if (input.waitForReply === false) {
+      const envelope = await this.beginMainAgentTurnMission({
+        prompt: input.prompt,
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { projectIdentifier: input.projectIdentifier }),
+        ...(input.conversationIdentifier === undefined
+          ? {}
+          : { conversationIdentifier: input.conversationIdentifier }),
+      });
+      void this.runMainAgentTurnInBackground(input, envelope.missionIdentifier).catch(
+        () => undefined,
+      );
+      return {
+        kind: "accepted",
+        missionIdentifier: envelope.missionIdentifier,
+        taskIdentifier: "main-reply-" + envelope.missionIdentifier,
+      };
+    }
     const conversationContext = await this.loadConversationContext(
       input.conversationIdentifier,
       input.projectIdentifier,
@@ -6879,34 +6916,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         "主 Agent 没有返回内容。请重试；若持续为空，请检查当前模型账户是否可用。",
       );
     }
-    let groups: ReadonlyArray<{
-      title?: unknown;
-      description?: unknown;
-      targetSecondary?: unknown;
-    }> = [];
-    try {
-      const start = raw.indexOf("{");
-      const end = raw.lastIndexOf("}");
-      if (start >= 0 && end > start) {
-        const parsed = JSON.parse(raw.slice(start, end + 1)) as {
-          decision?: unknown;
-          groups?: unknown;
-        };
-        if (
-          parsed.decision === "delegate" &&
-          Array.isArray(parsed.groups) &&
-          parsed.groups.length > 0
-        ) {
-          groups = parsed.groups as Array<{
-            title?: unknown;
-            description?: unknown;
-            targetSecondary?: unknown;
-          }>;
-        }
-      }
-    } catch {
-      groups = [];
-    }
+    const groups = this.parseMainAgentDelegationGroups(raw);
     if (groups.length === 0) {
       const reply = await this.submitMainAgentReply({
         sessionId: input.sessionId,
@@ -6922,6 +6932,81 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
       return { kind: "reply", ...reply, replyText: raw };
     }
+    const dispatched = await this.dispatchMainAgentGroups(input, groups);
+    const summary = await this.submitMainAgentReply({
+      sessionId: input.sessionId,
+      prompt: input.prompt,
+      replyText: dispatched.summaryText,
+      ...(decision.toolEvents.length === 0 ? {} : { toolEvents: decision.toolEvents }),
+      ...(input.projectIdentifier === undefined
+        ? {}
+        : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === undefined
+        ? {}
+        : { conversationIdentifier: input.conversationIdentifier }),
+      ...(input.targetAgentInstanceIdentifier === undefined
+        ? {}
+        : { agentInstanceId: input.targetAgentInstanceIdentifier }),
+    });
+    return {
+      kind: "delegated",
+      ...summary,
+      childMissionIdentifiers: dispatched.childMissionIdentifiers,
+    };
+  }
+
+  /** 主 Agent 回答里的 delegate JSON 解析（非法/非委派 ⇒ 空数组，按普通回复处理）。 */
+  private parseMainAgentDelegationGroups(raw: string): ReadonlyArray<{
+    title?: unknown;
+    description?: unknown;
+    targetSecondary?: unknown;
+  }> {
+    try {
+      const start = raw.indexOf("{");
+      const end = raw.lastIndexOf("}");
+      if (start >= 0 && end > start) {
+        const parsed = JSON.parse(raw.slice(start, end + 1)) as {
+          decision?: unknown;
+          groups?: unknown;
+        };
+        if (
+          parsed.decision === "delegate" &&
+          Array.isArray(parsed.groups) &&
+          parsed.groups.length > 0
+        ) {
+          return parsed.groups as Array<{
+            title?: unknown;
+            description?: unknown;
+            targetSecondary?: unknown;
+          }>;
+        }
+      }
+    } catch {
+      // 非法 JSON 按普通回复处理（返回空数组）。
+    }
+    return [];
+  }
+
+  /**
+   * 委派派发（同步/异步共用）：逐组建子任务（有次级 ⇒ 先规划再直达 Worker），
+   * 返回汇报文案与子 mission 清单；mission 落盘由调用方按自己的节奏收尾。
+   */
+  private async dispatchMainAgentGroups(
+    input: {
+      readonly sessionId: string;
+      readonly projectIdentifier?: string;
+      readonly conversationIdentifier?: string;
+      readonly workspaceRootPath?: string;
+    },
+    groups: ReadonlyArray<{
+      title?: unknown;
+      description?: unknown;
+      targetSecondary?: unknown;
+    }>,
+  ): Promise<{
+    readonly summaryText: string;
+    readonly childMissionIdentifiers: ReadonlyArray<string>;
+  }> {
     const childMissionIdentifiers: string[] = [];
     for (const group of groups) {
       const groupPrompt =
@@ -7011,26 +7096,190 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ? groupTitles.map((title) => "- " + title).join("\n") + "\n"
         : "") +
       "完成后我会汇报结果和需要你决定的问题。";
-    const summary = await this.submitMainAgentReply({
-      sessionId: input.sessionId,
+    return { summaryText, childMissionIdentifiers };
+  }
+
+  /**
+   * P1（2026-12-15）：异步受理的主回合 mission 信封——先落 running，
+   * 让 GUI 立即拿到 missionIdentifier 关联用户消息并开始对账轮询。
+   */
+  private async beginMainAgentTurnMission(input: {
+    readonly prompt: string;
+    readonly projectIdentifier?: string;
+    readonly conversationIdentifier?: string;
+  }): Promise<{ readonly missionIdentifier: string }> {
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
+    }
+    const { randomUUID } = await import("node:crypto");
+    const { writeAtomicJson } = await import("./infra/atomic-json.js");
+    const missionIdentifier = "mission-main-" + randomUUID().slice(0, 8);
+    const nowIso = new Date().toISOString();
+    const missionDirectory = path.join(this.stateDirectory, "missions", missionIdentifier);
+    await fs.mkdir(missionDirectory, { recursive: true });
+    await writeAtomicJson(path.join(missionDirectory, "summary.json"), {
+      schemaVersion: 1,
+      missionId: missionIdentifier,
+      mode: "assist",
       prompt: input.prompt,
-      replyText: summaryText,
-      ...(decision.toolEvents.length === 0 ? {} : { toolEvents: decision.toolEvents }),
+      createdAtIso: nowIso,
+      status: "running",
+      statusUpdatedAtIso: nowIso,
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),
       ...(input.conversationIdentifier === undefined
         ? {}
         : { conversationIdentifier: input.conversationIdentifier }),
-      ...(input.targetAgentInstanceIdentifier === undefined
-        ? {}
-        : { agentInstanceId: input.targetAgentInstanceIdentifier }),
+      taskPlanningOutcome: "legacy-single-node",
     });
-    return {
-      kind: "delegated",
+    return { missionIdentifier };
+  }
+
+  /** 异步主回合成功收尾：mission 置 done，工具事件与回复文本落 run-history（升格气泡的数据源）。 */
+  private async completeMainAgentTurnMission(input: {
+    readonly missionIdentifier: string;
+    readonly replyText: string;
+    readonly toolEvents: ReadonlyArray<{
+      readonly toolName: string;
+      readonly result: "success" | "error";
+      readonly outputSummary: string;
+    }>;
+  }): Promise<void> {
+    if (this.stateDirectory === null) return;
+    const { writeAtomicJson } = await import("./infra/atomic-json.js");
+    const missionDirectory = path.join(this.stateDirectory, "missions", input.missionIdentifier);
+    const summaryPath = path.join(missionDirectory, "summary.json");
+    const nowIso = new Date().toISOString();
+    let summary: Record<string, unknown>;
+    try {
+      summary = JSON.parse(await fs.readFile(summaryPath, "utf8")) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    await writeAtomicJson(summaryPath, {
       ...summary,
-      childMissionIdentifiers,
-    };
+      status: "done",
+      statusUpdatedAtIso: nowIso,
+    });
+    const historyStore = new RunHistoryStore({ baseDirectory: this.stateDirectory });
+    for (const toolEvent of input.toolEvents) {
+      await historyStore.appendEvent({
+        missionIdentifier: input.missionIdentifier,
+        event: {
+          eventIdentifier:
+            "main-tool:" + input.missionIdentifier + ":" + toolEvent.toolName + ":" + nowIso,
+          kind: toolEvent.result === "success" ? "tool-call" : "tool-failure",
+          recordedAtIso: nowIso,
+          payloadJson: JSON.stringify(
+            toolEvent.result === "success"
+              ? { toolName: toolEvent.toolName, outputText: toolEvent.outputSummary }
+              : { toolName: toolEvent.toolName, failureReason: toolEvent.outputSummary },
+          ),
+        },
+      });
+    }
+    await historyStore.appendEvent({
+      missionIdentifier: input.missionIdentifier,
+      event: {
+        eventIdentifier: "main-reply:" + input.missionIdentifier + ":" + nowIso,
+        kind: "model-note",
+        recordedAtIso: nowIso,
+        payloadJson: JSON.stringify({ text: input.replyText }),
+      },
+    });
+  }
+
+  /**
+   * 异步主回合失败收尾：mission 置 blocked + 失败说明落 model-note。
+   * 文案**不带 [种类] 前缀**——升格契约把前缀条目留在「执行过程」组，
+   * 失败必须作为正文气泡如实呈递给用户（2026-12-15 用户实测：两次发送静默 blocked）。
+   */
+  private async failMainAgentTurnMission(
+    missionIdentifier: string,
+    error: unknown,
+  ): Promise<void> {
+    if (this.stateDirectory === null) return;
+    const reason = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+    const { writeAtomicJson } = await import("./infra/atomic-json.js");
+    const missionDirectory = path.join(this.stateDirectory, "missions", missionIdentifier);
+    const summaryPath = path.join(missionDirectory, "summary.json");
+    const nowIso = new Date().toISOString();
+    let summary: Record<string, unknown>;
+    try {
+      summary = JSON.parse(await fs.readFile(summaryPath, "utf8")) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    await writeAtomicJson(summaryPath, {
+      ...summary,
+      status: "blocked",
+      statusUpdatedAtIso: nowIso,
+    });
+    await new RunHistoryStore({ baseDirectory: this.stateDirectory }).appendEvent({
+      missionIdentifier,
+      event: {
+        eventIdentifier: "main-reply-failed:" + missionIdentifier + ":" + nowIso,
+        kind: "model-note",
+        recordedAtIso: nowIso,
+        payloadJson: JSON.stringify({
+          text: "主 Agent 应答失败：" + reason + "。这条消息未得到有效处理，请重发。",
+        }),
+      },
+    });
+  }
+
+  /** 异步主回合后台体：决策 → 回复/委派 → 收尾；任何异常都如实落到 mission，绝不静默。 */
+  private async runMainAgentTurnInBackground(
+    input: {
+      readonly sessionId: string;
+      readonly prompt: string;
+      readonly projectIdentifier?: string;
+      readonly conversationIdentifier?: string;
+      readonly workspaceRootPath?: string;
+      readonly targetAgentInstanceIdentifier?: string;
+    },
+    missionIdentifier: string,
+  ): Promise<void> {
+    try {
+      const conversationContext = await this.loadConversationContext(
+        input.conversationIdentifier,
+        input.projectIdentifier,
+      );
+      const decision = await this.runMainAgentDecision({
+        sessionId: input.sessionId,
+        prompt: input.prompt,
+        ...(conversationContext === undefined ? {} : { conversationContext }),
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { projectIdentifier: input.projectIdentifier }),
+        ...(input.conversationIdentifier === undefined
+          ? {}
+          : { conversationIdentifier: input.conversationIdentifier }),
+        ...(input.targetAgentInstanceIdentifier === undefined
+          ? {}
+          : { agentInstanceId: input.targetAgentInstanceIdentifier }),
+      });
+      const raw = decision.answerText.trim();
+      if (raw === "") {
+        throw new PublicApplicationError(
+          "main-agent-empty-reply",
+          "主 Agent 没有返回内容。请重试；若持续为空，请检查当前模型账户是否可用。",
+        );
+      }
+      const groups = this.parseMainAgentDelegationGroups(raw);
+      const replyText =
+        groups.length === 0
+          ? raw
+          : (await this.dispatchMainAgentGroups(input, groups)).summaryText;
+      await this.completeMainAgentTurnMission({
+        missionIdentifier,
+        replyText,
+        toolEvents: decision.toolEvents,
+      });
+    } catch (error) {
+      await this.failMainAgentTurnMission(missionIdentifier, error).catch(() => undefined);
+    }
   }
   async submitTask(input: {
     sessionId: string;
