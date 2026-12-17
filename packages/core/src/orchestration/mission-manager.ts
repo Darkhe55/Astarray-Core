@@ -11,6 +11,22 @@ import { AsyncMutex } from "../infra/async-mutex.js";
 import { writeAtomicJson } from "../infra/atomic-json.js";
 import type { TaskStorePort } from "../core/types.js";
 
+/**
+ * COMM-ENVELOPE P0（2026-12-17）：mission 的**真实来源**（事实身份）。
+ *
+ * - `user`：来自真实用户输入通道；
+ * - `agent-delegation`：来自上级 Agent 的派发（prompt 是上级扩充后的指令）。
+ *
+ * 该字段只描述事实，**绝不**由提供商 role 反推（role 只是与模型对话的位置）。
+ */
+export interface MissionOrigin {
+  readonly kind: "user" | "agent-delegation";
+  /** kind=agent-delegation 时的**派发方** Agent 实例标识（必填）。 */
+  readonly agentInstanceId?: string;
+  /** 派发对应的任务标识（可选；有则让派发与任务序列对齐）。 */
+  readonly taskIdentifier?: string;
+}
+
 export interface MissionSummary {
   schemaVersion: 1;
   missionId: string;
@@ -18,6 +34,15 @@ export interface MissionSummary {
   prompt: string;
   createdAtIso: string;
   status: "running" | "done" | "cancelled" | "blocked";
+  /**
+   * COMM-ENVELOPE P0（2026-12-17）：该 mission 的**真实来源**。
+   *
+   * 此前委派链路经 `handleUserMessage` 创建 mission，与用户消息同路径，
+   * 呈现层只能把 prompt 气泡一律标 user —— 上级扩充后的派发指令
+   * 被显示成「用户本人发送」。origin 是**事实身份**，与提供方 role 无关；
+   * 旧摘要没有该字段 ⇒ 读取方按「未知来源」处理（维持旧渲染），**不得伪造**。
+   */
+  origin?: MissionOrigin;
   /**
    * GUI-02-03（2026-11-08）：该 mission 所属**项目标识**。
    *
@@ -113,6 +138,11 @@ export interface CreateMissionInput {
    * **不得**在缺省时退回主 Agent。
    */
   responsibleSecondaryAgentInstanceId?: string;
+  /**
+   * COMM-ENVELOPE P0（2026-12-17）：mission 真实来源（可选）。
+   * 缺省 ⇒ 摘要不写 ⇒ 读取方按「未知来源」处理（维持旧渲染），不得伪造。
+   */
+  origin?: MissionOrigin;
   /** ALIGN-02-02：任务分解来源（可选；缺省 ⇒ 摘要不写，读取方按未知处理）。 */
   /**
    * RESUME-02（2026-11-07）：**最近一次状态变更时间**（毫秒精度）。
@@ -206,6 +236,8 @@ export class MissionManager {
               input.responsibleSecondaryAgentInstanceId.trim(),
           }
         : {}),
+      /** COMM-ENVELOPE P0：来源如实落盘（缺省不写，读取方按"未知来源"处理）。 */
+      ...(input.origin === undefined ? {} : { origin: input.origin }),
     };
     await this.summaryWriteMutex.runExclusive(() =>
       writeAtomicJson(this.summaryFilePath(input.missionId), summary),

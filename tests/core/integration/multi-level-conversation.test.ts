@@ -154,8 +154,14 @@ describe("多级会话端到端", () => {
           path.join(stateDirectory, "missions", turn.childMissionIdentifiers[0]!, "summary.json"),
           "utf8",
         ),
-      ) as { conversationIdentifier?: string };
+      ) as { conversationIdentifier?: string; origin?: { kind: string; agentInstanceId?: string } };
       expect(childSummary.conversationIdentifier).toBe("conv-delegate");
+      /**
+       * COMM-ENVELOPE P0（2026-12-17）：核心委派的子任务必须如实标注
+       * agent-delegation 来源 —— 否则呈现层会把上级扩充后的指令渲染成
+       * 「用户本人发送」（真实用户实测错位）。
+       */
+      expect(childSummary.origin?.kind).toBe("agent-delegation");
       const summary = JSON.parse(
         await fs.readFile(
           path.join(stateDirectory, "missions", turn.missionIdentifier, "summary.json"),

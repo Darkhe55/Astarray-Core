@@ -78,7 +78,7 @@ import type { AgentWorkArchiveStore } from "./work-archive-store.js";
 import { AssistScheduler } from "./assist-scheduler.js";
 import type { LessonDeliveryPorts } from "./lesson-delivery-ports.js";
 import { DevolveScheduler } from "./devolve-scheduler.js";
-import type { MissionManager } from "./mission-manager.js";
+import type { MissionManager, MissionOrigin } from "./mission-manager.js";
 import type { MissionLeaseStore } from "../infra/mission-lease-store.js";
 import type {
   GitIntegrationOrchestrationOptions,
@@ -1489,6 +1489,14 @@ export class MainController {
        * 绑定必须发生在 launch 之前，否则门禁在启动时看不到目标。
        */
       readonly goalIdentifier?: string;
+      /**
+       * COMM-ENVELOPE P0（2026-12-17）：mission 真实来源（事实身份）。
+       *
+       * 委派端口（delegationPort.delegate）必须显式传 `agent-delegation`；
+       * 其余既有调用方都是真实用户消息通道，缺省按 `user` 落盘，
+       * 让「确认用户发起」与「旧记录未知来源」可区分（不伪造旧记录）。
+       */
+      readonly origin?: MissionOrigin;
     },
   ): Promise<string> {
     /**
@@ -1690,6 +1698,8 @@ export class MainController {
       prompt: message,
       taskNodes: nodesForDispatch,
       responsibleSecondaryAgentInstanceId,
+      /** COMM-ENVELOPE P0：来源如实落盘；委派端口显式传 agent-delegation，其余缺省 user。 */
+      origin: options?.origin ?? { kind: "user" },
       ...(projectIdentifier === undefined ? {} : { projectIdentifier }),
       ...(conversationIdentity === null
         ? {}
@@ -6041,6 +6051,17 @@ export class MainController {
               );
             }
             const childMissionIdentifier = await this.handleUserMessage(task.description, {
+              /**
+               * COMM-ENVELOPE P0（2026-12-17）：这是上级 Agent 的派发，不是用户消息 ——
+               * prompt 是上级扩充后的指令，来源必须如实落盘，否则呈现层会把它
+               * 渲染成「用户本人发送」（真实用户实测错位）。
+               */
+              origin: {
+                kind: "agent-delegation",
+                ...(delegatorProfile === null
+                  ? {}
+                  : { agentInstanceId: delegatorProfile.agentInstanceIdentifier }),
+              },
               ...(this.missionProjectIdentifiers.get(missionId) === undefined
                 ? {}
                 : { projectIdentifier: this.missionProjectIdentifiers.get(missionId) }),

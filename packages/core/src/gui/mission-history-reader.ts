@@ -31,6 +31,32 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
+import type { MissionOrigin } from "../orchestration/mission-manager.js";
+
+/**
+ * 从 summary.json 解析 mission 来源（COMM-ENVELOPE P0）。
+ * 旧记录没有该字段、或结构不认识 ⇒ null（**未知来源**，不伪造）。
+ */
+function parseMissionOrigin(value: unknown): MissionOrigin | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const kind = record["kind"];
+  if (kind !== "user" && kind !== "agent-delegation") return null;
+  const agentInstanceId =
+    typeof record["agentInstanceId"] === "string" && record["agentInstanceId"].trim() !== ""
+      ? record["agentInstanceId"].trim()
+      : undefined;
+  const taskIdentifier =
+    typeof record["taskIdentifier"] === "string" && record["taskIdentifier"].trim() !== ""
+      ? record["taskIdentifier"].trim()
+      : undefined;
+  return {
+    kind,
+    ...(agentInstanceId === undefined ? {} : { agentInstanceId }),
+    ...(taskIdentifier === undefined ? {} : { taskIdentifier }),
+  };
+}
+
 /** 默认页大小：保守值，避免一次把大量 mission 读进内存。 */
 export const DEFAULT_MISSION_HISTORY_PAGE_SIZE = 20;
 
@@ -70,6 +96,11 @@ export interface MissionHistoryEntry {
   projectIdentifier: string | null;
   /** ALIGN-01-01：稳定会话标识；历史遗留/空白 ⇒ null（不得用 missionId 顶替）。 */
   conversationIdentifier: string | null;
+  /**
+   * COMM-ENVELOPE P0（2026-12-17）：mission 真实来源（事实身份）。
+   * 旧摘要没有该字段 ⇒ null（未知来源；呈现层维持旧渲染，不得伪造）。
+   */
+  origin: MissionOrigin | null;
   createdAtIso: string | null;
   /** **历史状态**：磁盘上如实记录的当时状态（损坏时为 null）。 */
   recordedStatus: MissionRecordedStatus | null;
@@ -186,6 +217,7 @@ async function readMissionHistoryEntry(input: {
     mode: null as string | null,
     projectIdentifier: null as string | null,
     conversationIdentifier: null as string | null,
+    origin: null as MissionOrigin | null,
     createdAtIso: null as string | null,
     recordedStatus: null as MissionRecordedStatus | null,
     isActivelyRunning: false,
@@ -287,6 +319,7 @@ async function readMissionHistoryEntry(input: {
     mode,
     projectIdentifier,
     conversationIdentifier,
+    origin: parseMissionOrigin(parsed["origin"]),
     createdAtIso,
     recordedStatus,
     isActivelyRunning,

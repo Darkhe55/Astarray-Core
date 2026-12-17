@@ -343,6 +343,7 @@ import type {
   MissionSubmissionInputData,
   MissionTaskRecordData,
 } from "./orchestration/mission-submission-service.js";
+import type { MissionOrigin } from "./orchestration/mission-manager.js";
 import type { PublicContextSettings } from "./public-sdk-facets/context-facet.js";
 import type { PublicParameterAuthorizationSettings } from "./public-sdk-facets/permission-facet.js";
 
@@ -4732,6 +4733,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               ...(input.goalIdentifier === undefined
                 ? {}
                 : { goalIdentifier: input.goalIdentifier }),
+              /** COMM-ENVELOPE P0：来源透传给控制器（委派路径显式 agent-delegation）。 */
+              ...(input.origin === undefined ? {} : { origin: input.origin }),
               ...(agentIdentityProfile === undefined ? {} : { agentIdentityProfile }),
             });
           } catch (error) {
@@ -6524,6 +6527,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       createdAtIso: nowIso,
       status: "done",
       statusUpdatedAtIso: nowIso,
+      /** COMM-ENVELOPE P0：主回合 mission 的 prompt 就是用户原文，来源显式落盘。 */
+      origin: { kind: "user" },
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),
@@ -7188,6 +7193,15 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly childMissionIdentifiers: ReadonlyArray<string>;
   }> {
     const childMissionIdentifiers: string[] = [];
+    /**
+     * COMM-ENVELOPE P0（2026-12-17）：这里创建的子 mission 全部来自主 Agent 的
+     * 决策 JSON 派发 —— prompt 是上级扩充后的指令，绝不是用户本人输入，
+     * 来源必须如实落盘（否则呈现层渲染成「用户发送」）。
+     */
+    const delegationOrigin: MissionOrigin = {
+      kind: "agent-delegation",
+      agentInstanceId: this.runtime.mainAgentInstanceId,
+    };
     for (const group of groups) {
       const groupPrompt =
         (typeof group.description === "string" && group.description.trim() !== ""
@@ -7238,6 +7252,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
                     targetAgentInstanceIdentifier:
                       plannedTask.targetTertiaryAgentInstanceIdentifier,
                   }),
+              origin: delegationOrigin,
             });
             if (plannedChild.missionIdentifier) {
               childMissionIdentifiers.push(plannedChild.missionIdentifier);
@@ -7251,6 +7266,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         taskIdentifier:
           "gui-group-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
         prompt: groupPrompt,
+        origin: delegationOrigin,
         ...(input.projectIdentifier === undefined
           ? {}
           : { projectIdentifier: input.projectIdentifier }),
@@ -7305,6 +7321,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       createdAtIso: nowIso,
       status: "running",
       statusUpdatedAtIso: nowIso,
+      /** COMM-ENVELOPE P0：主回合 mission 的 prompt 就是用户原文，来源显式落盘。 */
+      origin: { kind: "user" },
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),
@@ -7620,6 +7638,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      * 门禁在 mission 启动时评估，因此必须在创建时绑定；目标不存在 ⇒ 提交失败。
      */
     goalIdentifier?: string;
+    /**
+     * COMM-ENVELOPE P0（2026-12-17）：mission 真实来源（事实身份）。
+     * 仅委派链路（主 Agent 决策 JSON 派发）显式传 `agent-delegation`；
+     * 真实用户通道缺省（控制器按 user 落盘）。
+     */
+    origin?: MissionOrigin;
   }): Promise<PublicTaskResult> {
     /** MISSION-WRITE-01 切片 3/4：编排已迁到 MissionSubmissionService（状态经端口注入）。 */
     let resolvedInput = input;

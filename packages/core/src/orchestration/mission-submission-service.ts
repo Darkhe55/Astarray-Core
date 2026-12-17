@@ -16,6 +16,7 @@ import {
   evaluateIdempotentSubmission,
   type MissionTaskIdempotencyEntry,
 } from "./mission-task-registry.js";
+import type { MissionOrigin } from "./mission-manager.js";
 
 export type MissionSubmissionTaskStatus =
   | "accepted"
@@ -64,6 +65,12 @@ export interface MissionSubmissionInputData {
   /** 2026-12-15（P4）：上级自分配的思考强度（quick/standard/deep；缺省 standard）。 */
   thinkingIntensity?: "quick" | "standard" | "deep";
   goalIdentifier?: string;
+  /**
+   * COMM-ENVELOPE P0（2026-12-17）：mission 真实来源（事实身份）。
+   * 主 Agent 决策 JSON 委派（dispatchMainAgentGroups）必须显式传
+   * `agent-delegation`；真实用户通道缺省（控制器按 user 落盘）。
+   */
+  origin?: MissionOrigin;
 }
 
 export type MissionInstructionAdmission =
@@ -98,6 +105,8 @@ export interface MissionSubmissionServicePorts {
     allowedToolNames?: ReadonlyArray<string>;
     thinkingIntensity?: "quick" | "standard" | "deep";
     goalIdentifier?: string;
+    /** COMM-ENVELOPE P0：来源透传（缺省由控制器按 user 落盘）。 */
+    origin?: MissionOrigin;
   }): Promise<string>;
   registerTaskRecord(taskIdentifier: string, record: MissionTaskRecordData): void;
   markTaskQueued(taskIdentifier: string): void;
@@ -288,6 +297,8 @@ export class MissionSubmissionService {
         ? {}
         : { thinkingIntensity: input.thinkingIntensity }),
       ...(input.goalIdentifier === undefined ? {} : { goalIdentifier: input.goalIdentifier }),
+      /** COMM-ENVELOPE P0：来源透传（委派路径显式 agent-delegation）。 */
+      ...(input.origin === undefined ? {} : { origin: input.origin }),
     });
     ports.assertOpen();
     if (instructionLink !== null) {

@@ -212,3 +212,51 @@ describe("ALIGN-01-01 会话标识（历史视图）", () => {
     expect(byId.get("mission-conversation-blank")?.conversationIdentifier).toBeNull();
   });
 });
+
+
+describe("COMM-ENVELOPE P0 mission 来源（历史视图）", () => {
+  it("summary 带 origin ⇒ 原样透传；缺失/结构非法 ⇒ null（未知来源，不伪造）", async () => {
+    await writeSummary(
+      "mission-origin-delegation",
+      JSON.stringify({
+        missionId: "mission-origin-delegation",
+        prompt: "制作单文件 solar-system.html（上级扩充后的完整指令）",
+        status: "done",
+        origin: { kind: "agent-delegation", agentInstanceId: "agent-parent-1" },
+      }),
+    );
+    await writeSummary(
+      "mission-origin-user",
+      JSON.stringify({
+        missionId: "mission-origin-user",
+        prompt: "做个太阳系页面",
+        status: "done",
+        origin: { kind: "user" },
+      }),
+    );
+    await writeSummary(
+      "mission-origin-legacy",
+      JSON.stringify({ missionId: "mission-origin-legacy", status: "done" }),
+    );
+    await writeSummary(
+      "mission-origin-bad",
+      JSON.stringify({
+        missionId: "mission-origin-bad",
+        status: "done",
+        origin: { kind: "alien" },
+      }),
+    );
+    const page = await queryMissionHistory({
+      stateDirectory,
+      isMissionActivelyRunning: () => false,
+    });
+    const byId = new Map(page.entries.map((entry) => [entry.missionIdentifier, entry]));
+    expect(byId.get("mission-origin-delegation")?.origin).toEqual({
+      kind: "agent-delegation",
+      agentInstanceId: "agent-parent-1",
+    });
+    expect(byId.get("mission-origin-user")?.origin).toEqual({ kind: "user" });
+    expect(byId.get("mission-origin-legacy")?.origin).toBeNull();
+    expect(byId.get("mission-origin-bad")?.origin).toBeNull();
+  });
+});
