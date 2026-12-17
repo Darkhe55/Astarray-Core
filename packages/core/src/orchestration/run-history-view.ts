@@ -118,6 +118,12 @@ export interface RunHistoryTimelineEntry {
   evidenceAnchor: string;
   /** 已脱敏的详情文本。 */
   detailText: string;
+  /**
+   * 2026-12-17：中段回复标记（replyToUser 的实际投递：answer/progress/ack）。
+   * 非 null ⇒ 这是**给用户看的回复**而不是过程说明：正文只含回复文本
+   * （不含 kind/interim 投递元数据），且不受「过程说明」显示开关隐藏。
+   */
+  readonly interimReplyKind: "answer" | "progress" | "ack" | null;
   /** payload 不是合法 JSON ⇒ 如实标记（不伪造结构化字段）。 */
   isPayloadUnreadable: boolean;
   /** 详情文本因超长被截断 ⇒ 如实标记。 */
@@ -259,6 +265,30 @@ function isEventKindVisible(
   return true;
 }
 
+/**
+ * 2026-12-17：中段回复事件识别（replyToUser 的实际投递记录）。
+ * 形如 {"text": "…", "kind": "answer|progress|ack", "interim": true} 的 model-note
+ * 是**给用户看的回复**，不是过程说明：
+ * - 正文只渲染 text（kind/interim 是投递元数据，不属于回复内容）；
+ * - 不受「过程说明」显示开关隐藏（否则用户会漏看 Agent 已经说过的话）。
+ */
+function parseInterimReplyPayload(
+  payloadJson: string,
+): { readonly text: string; readonly kind: "answer" | "progress" | "ack" } | null {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(payloadJson);
+  } catch {
+    return null;
+  }
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const record = payload as Record<string, unknown>;
+  if (record["interim"] !== true || typeof record["text"] !== "string") return null;
+  const kind = record["kind"];
+  if (kind !== "answer" && kind !== "progress" && kind !== "ack") return null;
+  return { text: record["text"], kind };
+}
+
 /** 把文档摊平成带稳定序号的条目（不做显示过滤）。 */
 function flattenDocumentEvents(document: RunHistoryDocument): Array<{
   event: RunHistoryEvent;
@@ -312,14 +342,16 @@ export function buildRunHistoryTimelinePage(input: {
 
   // 显示设置隐藏了多少（与 includedKinds 无关，用来看「关了但还在」）
   // 总开关关闭时**全部**都不可见，故按总开关计入隐藏数（否则"关掉一切"却报隐藏 1 条，自相矛盾）。
+  // 2026-12-17：中段回复（interim reply）是给用户看的回复，不受「过程说明」开关隐藏。
+  const isItemVisible = (item: (typeof flattened)[number]): boolean =>
+    isEventKindVisible(item.event.kind, settings) ||
+    parseInterimReplyPayload(item.event.payloadJson) !== null;
   const hiddenEventCount = settings.showRunHistory
-    ? flattened.filter((item) => !isEventKindVisible(item.event.kind, settings)).length
+    ? flattened.filter((item) => !isItemVisible(item)).length
     : storedEventCount;
 
   const eligible = settings.showRunHistory
-    ? flattened.filter(
-        (item) => isKindIncluded(item.event.kind) && isEventKindVisible(item.event.kind, settings),
-      )
+    ? flattened.filter((item) => isKindIncluded(item.event.kind) && isItemVisible(item))
     : [];
 
   const normalizedSearchQuery = normalizeSearchQuery(input.searchQuery);
@@ -360,7 +392,19 @@ export function buildRunHistoryTimelinePage(input: {
   const afterCursor = matched.filter((item) => item.sequenceNumber > cursor);
   const pageItems = afterCursor.slice(0, effectivePageSize);
   const entries = pageItems.map((item) => {
-    const detail = renderRunHistoryPayloadDetail(item.event.payloadJson);
+    const interimReply = parseInterimReplyPayload(item.event.payloadJson);
+    const detail =
+      interimReply === null
+        ? renderRunHistoryPayloadDetail(item.event.payloadJson)
+        : (() => {
+            /** 中段回复：正文只含回复文本（投递元数据不进详情，避免「kind: ack」这类噪声）。 */
+            const sanitized = sanitizeRunHistoryDisplayText(interimReply.text);
+            return {
+              detailText: sanitized.slice(0, MAXIMUM_RUN_HISTORY_DETAIL_CHARACTERS),
+              isPayloadUnreadable: false,
+              isDetailTruncated: sanitized.length > MAXIMUM_RUN_HISTORY_DETAIL_CHARACTERS,
+            };
+          })();
     return {
       sequenceNumber: item.sequenceNumber,
       segmentRevision: item.segmentRevision,
@@ -373,6 +417,7 @@ export function buildRunHistoryTimelinePage(input: {
         item.sequenceNumber,
       ),
       detailText: detail.detailText,
+      interimReplyKind: interimReply === null ? null : interimReply.kind,
       isPayloadUnreadable: detail.isPayloadUnreadable,
       isDetailTruncated: detail.isDetailTruncated,
     };

@@ -174,6 +174,29 @@ describe("HISTORY-01-03：运行历史只读视图（分页 / 过滤 / 安全渲
     expect(shownNotice.entries.map((entry) => entry.kind)).toContain("model-note");
   });
 
+  it("④b 中段回复（replyToUser 投递）：正文只含回复文本，不受过程说明开关隐藏", () => {
+    const document = twoSegmentDocument();
+    document.segments[0]?.events.push(
+      event("i1", "model-note", "2026-10-18T00:00:03.000Z", {
+        text: "收到。我先查资料再动手。",
+        kind: "ack",
+        interim: true,
+      }),
+      event("n2", "model-note", "2026-10-18T00:00:04.000Z", { note: "普通过程说明" }),
+    );
+    /** 默认（过程说明隐藏）：中段回复仍在且正文干净；普通过程说明仍被隐藏。 */
+    const hidden = buildRunHistoryTimelinePage({ document });
+    const interimEntry = hidden.entries.find((entry) => entry.eventIdentifier === "i1");
+    expect(interimEntry).toBeDefined();
+    expect(interimEntry?.interimReplyKind).toBe("ack");
+    expect(interimEntry?.detailText).toBe("收到。我先查资料再动手。");
+    expect(interimEntry?.detailText).not.toContain("kind");
+    expect(hidden.entries.map((entry) => entry.eventIdentifier)).not.toContain("n2");
+    /** 非中段回复的条目标记为 null（行为不变）。 */
+    const others = hidden.entries.filter((entry) => entry.eventIdentifier !== "i1");
+    expect(others.every((entry) => entry.interimReplyKind === null)).toBe(true);
+  });
+
   it("⑤ 关闭总显示开关：视图为空，但计数与通知如实（不伪装「没有历史」）", () => {
     const page = buildRunHistoryTimelinePage({
       document: twoSegmentDocument(),
