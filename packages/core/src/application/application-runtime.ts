@@ -1139,6 +1139,8 @@ export interface ApplicationRuntimeOptions {
     ownerAgentInstanceId: string;
     taskId: string;
     message: string;
+    /** 所属 mission（2026-12-17 补）：裁决批准后按它下发 unblock 唤醒任务。 */
+    missionId: string;
   }) => void;
   /**
    * 权限询问（Assist）：携带工具名与**精确参数**，供宿主登记

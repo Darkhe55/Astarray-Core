@@ -495,6 +495,11 @@ export interface MissionOrchestratorOptions {
     taskId: string;
     /** 与传给 `onUserEscalation` 的文本**逐字相同**（保持单一事实来源）。 */
     message: string;
+    /**
+     * 所属 mission（2026-12-17 补）：宿主登记请求实体后，裁决批准需按
+     * mission 下发 `unblock` 唤醒任务；此前载荷缺它，宿主只能登记、无法唤醒。
+     */
+    missionId: string;
   }) => void;
   /** T05A：Agent 工作存档（可选；缺失时 Worker 不写存档、不附加上下文）。 */
   workArchiveStore?: AgentWorkArchiveStore | null;
@@ -2350,6 +2355,7 @@ export class MissionOrchestrator {
             ownerAgentInstanceId,
             taskId,
             message: permissionAskMessage,
+            missionId: this.options.missionId,
           });
         }
         break;

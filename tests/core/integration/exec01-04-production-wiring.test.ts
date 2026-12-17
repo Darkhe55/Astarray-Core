@@ -167,4 +167,54 @@ describe("EXEC-01-04 生产接线", () => {
       await runtime.shutdown().catch(() => undefined);
     }
   }, 60_000);
+
+  /**
+   * 2026-12-17（真实桌面实测根因）：宿主裁决批准后需按 mission 下发
+   * `unblock` 唤醒任务，但 `onPermissionAskWithIdentity` 载荷此前缺
+   * `missionId` ⇒ 桌面宿主登记了请求也无法唤醒（任务永远 blocked）。
+   * 该字段必须随权限询问一起上报，且就是当前 mission。
+   */
+  it("assist：权限询问回调载荷带 missionId（宿主凭它下发 unblock 唤醒任务）", async () => {
+    const captured: Array<{ missionId?: string; taskId?: string }> = [];
+    const recordedInputs: AgentRunInput[] = [];
+    const runtime = await createApplicationRuntime({
+      mode: "assist",
+      stateDirectory,
+      concurrency: 1,
+      failureThreshold: 1,
+      maxLoopIterations: 4,
+      useFeedbackProcess: false,
+      authenticatedUserId: "user-1",
+      mainAgentInstanceId: "main-agent-1",
+      streamOutput: () => {},
+      onPermissionAskWithIdentity: (input) => {
+        captured.push(input);
+      },
+      workerRuntimeFactory: () =>
+        buildScriptedRuntime({
+          argumentsJson: JSON.stringify({
+            action: "start",
+            environmentIdentifier: "node-offline-22",
+            executableIdentifier: "run-test",
+            arguments: ["--test"],
+            workingDirectory: "src",
+          }),
+          recordedInputs,
+        }),
+    });
+    try {
+      const missionIdentifier = await runtime.controller.handleUserMessage(
+        "执行测试脚本",
+        { projectIdentifier: "project-a" },
+      );
+      const deadline = Date.now() + 30_000;
+      while (captured.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(captured.length, "权限询问回调未触发（任务未走到权限墙）").toBeGreaterThan(0);
+      expect(captured[0]?.missionId).toBe(missionIdentifier);
+    } finally {
+      await runtime.shutdown().catch(() => undefined);
+    }
+  }, 90_000);
 });

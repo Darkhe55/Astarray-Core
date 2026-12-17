@@ -544,6 +544,8 @@ export interface MainControllerOptions {
     ownerAgentInstanceId: string;
     taskId: string;
     message: string;
+    /** 所属 mission（2026-12-17 补）：裁决批准后按它下发 unblock 唤醒任务。 */
+    missionId: string;
   }) => void;
   /** 权限询问弹窗回调（Assist）。 */
   onPermissionAsk?: (ask: {
@@ -6381,6 +6383,7 @@ export class MainController {
               ownerAgentInstanceId: string;
               taskId: string;
               message: string;
+              missionId: string;
             }) => {
               this.options.onPermissionAskWithIdentity?.(input);
             },
@@ -6615,6 +6618,7 @@ export class MainController {
               ownerAgentInstanceId: string;
               taskId: string;
               message: string;
+              missionId: string;
             }) => {
               this.options.onPermissionAskWithIdentity?.(input);
             },
