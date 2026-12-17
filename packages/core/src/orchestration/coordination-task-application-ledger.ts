@@ -32,7 +32,13 @@ export type CoordinationTaskApplicationStatus =
   | "completed"
   | "failed"
   /** 旧数据迁移：journal 已 applied 但**没有**业务意图记录 ⇒ 需对账，禁止自动重放。 */
-  | "needs-reconciliation";
+  | "needs-reconciliation"
+  /**
+   * 人工已对账确认（GUI「确认已核对」）：终态，不再提醒、**绝不**进入自动补齐。
+   * 与 completed 的区别：completed 有权威应用证据，reconciled 只有人工确认——
+   * 两者都不可重放，但呈现时不得混为一谈。
+   */
+  | "reconciled";
 
 export interface CoordinationTaskApplicationEntry {
   readonly messageIdentifier: string;
@@ -97,10 +103,24 @@ export class CoordinationTaskApplicationLedger {
     return new Map(document.entries.map((entry) => [entry.messageIdentifier, entry]));
   }
 
-  /** 需要补齐的条目：`pending`（还没做）或 `failed`（做过但失败）。 */
+  /**
+   * 需要补齐的条目：仅 `pending`（还没做）或 `failed`（做过但失败）。
+   *
+   * `needs-reconciliation` 刻意**不在内**：该状态的语义就是「证据不足、禁止自动重放」，
+   * 此前混入本列表会被启动补齐盲目重放，恰好违背设立它的目的；
+   * `reconciled` 是人工确认终态，同样不得重放。
+   */
   async listRecoverable(): Promise<readonly CoordinationTaskApplicationEntry[]> {
     const document = await this.readDocument();
-    return document.entries.filter((entry) => entry.status !== "completed");
+    return document.entries.filter(
+      (entry) => entry.status === "pending" || entry.status === "failed",
+    );
+  }
+
+  /** 待人工对账的条目（GUI 待对账列表的数据源；只读，不触发任何重放）。 */
+  async listNeedsReconciliation(): Promise<readonly CoordinationTaskApplicationEntry[]> {
+    const document = await this.readDocument();
+    return document.entries.filter((entry) => entry.status === "needs-reconciliation");
   }
 
   /**
@@ -205,6 +225,39 @@ export class CoordinationTaskApplicationLedger {
       reason: input.reason,
       updatedAtIso: this.nowIso(),
     }));
+  }
+
+  /**
+   * 人工对账确认（GUI「确认已核对」的唯一写入口）：终态，不再提醒、不再补齐。
+   * 只有 `needs-reconciliation` 允许转入；其他状态调用为空操作（幂等，不伪造状态迁移）。
+   */
+  async markReconciled(input: {
+    readonly messageIdentifier: string;
+    readonly reason: string;
+  }): Promise<{ readonly updated: boolean }> {
+    return this.withLedgerLock(async () => {
+      const document = await this.readDocument();
+      const existing = document.entries.find(
+        (entry) => entry.messageIdentifier === input.messageIdentifier,
+      );
+      if (existing === undefined || existing.status !== "needs-reconciliation") {
+        return { updated: false };
+      }
+      await this.writeDocument(
+        document,
+        document.entries.map((entry) =>
+          entry.messageIdentifier === input.messageIdentifier
+            ? {
+                ...entry,
+                status: "reconciled" as const,
+                reason: input.reason,
+                updatedAtIso: this.nowIso(),
+              }
+            : entry,
+        ),
+      );
+      return { updated: true };
+    });
   }
 
   /** 迁移前备份：把当前台账文件复制为 `.pre-migration.bak`（失败不覆盖旧文件）。 */
