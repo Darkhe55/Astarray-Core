@@ -27,6 +27,7 @@ import {
 } from "./internal-command-runner.js";
 
 import type {
+  AgentRunPromptOrigin,
   AgentRuntime,
   AgentWorkArchiveAttachment,
   FeedbackTransportPort,
@@ -215,6 +216,12 @@ export interface GitIntegrationPartialOptions {
 
 export interface MissionOrchestratorOptions {
   missionId: string;
+  /**
+   * COMM-ENVELOPE P2（2026-12-17）：本 mission 任务正文的**事实来源**
+   * （来自 MissionSummary.origin 投影）。委派 mission ⇒ 每个 Worker 的
+   * 提供方 user 消息加来源头；缺省 ⇒ 按用户直发（原文，与旧行为一致）。
+   */
+  promptOrigin?: AgentRunPromptOrigin;
   initialChain: TaskChainDocument;
   taskStore: TaskStorePort;
   concurrency: number;
@@ -1433,6 +1440,10 @@ export class MissionOrchestrator {
       agentInstanceId,
       missionId,
       task,
+      /** COMM-ENVELOPE P2：mission 来源透传（委派 ⇒ 提供方消息加来源头）。 */
+      ...(this.options.promptOrigin === undefined
+        ? {}
+        : { promptOrigin: this.options.promptOrigin }),
       ...(centralTaskContext === null ? {} : { centralTaskContext }),
       /** D4（2026-11-23）：派发时的任务链 revision（随后由 worker 盖到反馈信封）。 */
       taskRevision: this.dagScheduler.getChainRevision(),

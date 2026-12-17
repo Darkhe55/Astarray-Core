@@ -6,6 +6,7 @@
  */
 import { DomainError } from "../core/errors.js";
 import { extractToolCallAnnotations } from "./tool-call-annotations.js";
+import { projectPromptWithOrigin } from "./prompt-origin-projection.js";
 import path from "node:path";
 import { appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -485,7 +486,11 @@ function buildChatRequestBody(
     stream_options: { include_usage: true },
     messages: [
       { role: "system", content: agentRunInput.systemPrompt },
-      { role: "user", content: agentRunInput.userPrompt },
+      /** COMM-ENVELOPE P2：来源头投影（agent/system 来源加头；user 原文）。 */
+      {
+        role: "user",
+        content: projectPromptWithOrigin(agentRunInput.userPrompt, agentRunInput.promptOrigin),
+      },
       ...(agentRunInput.toolResultMessages ?? []),
     ],
     tools: agentRunInput.availableToolDescriptors.map(

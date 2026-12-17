@@ -16,6 +16,7 @@
  */
 import { DomainError } from "../core/errors.js";
 import { extractToolCallAnnotations } from "./tool-call-annotations.js";
+import { projectPromptWithOrigin } from "./prompt-origin-projection.js";
 import {
   DEFAULT_PROVIDER_EGRESS_SCAN_MODE,
   applyProviderEgressScan,
@@ -615,7 +616,11 @@ export function buildMessagesRequestBody(
     stream: true,
     system: systemText,
     messages: [
-      { role: "user", content: agentRunInput.userPrompt },
+      /** COMM-ENVELOPE P2：来源头投影（agent/system 来源加头；user 原文）。 */
+      {
+        role: "user",
+        content: projectPromptWithOrigin(agentRunInput.userPrompt, agentRunInput.promptOrigin),
+      },
       ...convertPriorMessagesToAnthropicMessages(agentRunInput.toolResultMessages ?? []),
     ],
     tools: [

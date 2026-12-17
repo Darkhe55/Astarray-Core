@@ -60,6 +60,7 @@ import type { ToolLoopProgressGuardPort } from "../runtime/tool-loop.js";
 import type {
   AgentMode,
   AgentRunInput,
+  AgentRunPromptOrigin,
   AgentRuntime,
   FeedbackTransportPort,
   TaskChainDocument,
@@ -1881,9 +1882,9 @@ export class MainController {
       });
     }
     if (mode === "assist") {
-      this.launchAssistMission(missionId, taskNodes);
+      this.launchAssistMission(missionId, taskNodes, options?.origin);
     } else {
-      this.launchDevolveMission(missionId, taskNodes);
+      this.launchDevolveMission(missionId, taskNodes, options?.origin);
     }
     /**
      * ALIGN-02-07（2026-10-28）：新任务进入可执行集合 ⇒ **事件唤醒**调度，
@@ -2058,9 +2059,9 @@ export class MainController {
      */
     const resumeTaskNodes = missionStatus.taskChain.tasks;
     if (mode === "devolve") {
-      this.launchDevolveMission(missionId, resumeTaskNodes);
+      this.launchDevolveMission(missionId, resumeTaskNodes, missionStatus.summary?.origin);
     } else {
-      this.launchAssistMission(missionId, resumeTaskNodes);
+      this.launchAssistMission(missionId, resumeTaskNodes, missionStatus.summary?.origin);
     }
   }
 
@@ -5592,6 +5593,8 @@ export class MainController {
     readonly agentInstanceId: string;
     readonly systemPrompt: string;
     readonly userPrompt: string;
+    /** COMM-ENVELOPE P2（2026-12-17）：userPrompt 事实来源（缺省 ⇒ 用户直发原文）。 */
+    readonly promptOrigin?: AgentRunPromptOrigin;
     /** R1-b（2026-12-15）：外部取消信号（用户插话抢占），与超时预算合并。 */
     readonly cancellationSignal?: AbortSignal;
     readonly tools?: {
@@ -5613,6 +5616,8 @@ export class MainController {
       agentId: input.agentInstanceId,
       systemPrompt: input.systemPrompt,
       userPrompt: input.userPrompt,
+      /** COMM-ENVELOPE P2：来源透传（委派 ⇒ 提供方消息加来源头）。 */
+      ...(input.promptOrigin === undefined ? {} : { promptOrigin: input.promptOrigin }),
       availableToolDescriptors: [...(input.tools?.toolDescriptors ?? [])],
       /**
        * 2026-12-15（委派链路修复）：主回合现在可能要先 replyToUser 即时应答、
@@ -5942,9 +5947,22 @@ export class MainController {
     };
   }
 
+  /**
+   * COMM-ENVELOPE P2（2026-12-17）：MissionOrigin（事实信封）→ 提供方来源头投影。
+   * user / 缺省 ⇒ undefined（原文，与旧行为一致）；agent-delegation ⇒ agent 来源头。
+   */
+  private static toPromptOrigin(origin: MissionOrigin | undefined): AgentRunPromptOrigin | undefined {
+    if (origin === undefined || origin.kind === "user") return undefined;
+    return {
+      kind: "agent",
+      ...(origin.agentInstanceId === undefined ? {} : { label: origin.agentInstanceId }),
+    };
+  }
+
   private launchAssistMission(
     missionId: string,
     taskNodes: TaskChainDocument["tasks"],
+    origin?: MissionOrigin,
   ): void {
     /**
      * 清单第 ⑥ 项（2026-10-28）：目标门禁**只读观察**（缺省不参与；强制需显式开关）。
@@ -5965,6 +5983,10 @@ export class MainController {
     }
     const initialChain = this.buildInitialChain(missionId, taskNodes);
     const scheduler = new AssistScheduler({
+      /** COMM-ENVELOPE P2：mission 来源透传到每个 Worker 的提供方消息。 */
+      ...(MainController.toPromptOrigin(origin) === undefined
+        ? {}
+        : { promptOrigin: MainController.toPromptOrigin(origin) }),
       ...(this.options.coordinationIngestionNotifier === undefined
         ? {}
         : {
@@ -6420,6 +6442,7 @@ export class MainController {
   private launchDevolveMission(
     missionId: string,
     taskNodes: TaskChainDocument["tasks"],
+    origin?: MissionOrigin,
   ): void {
     /**
      * 清单第 ⑥ 项（2026-10-28）：目标门禁**只读观察**（缺省不参与；强制需显式开关）。
@@ -6440,6 +6463,10 @@ export class MainController {
     }
     const initialChain = this.buildInitialChain(missionId, taskNodes);
     const scheduler = new DevolveScheduler({
+      /** COMM-ENVELOPE P2：mission 来源透传到每个 Worker 的提供方消息。 */
+      ...(MainController.toPromptOrigin(origin) === undefined
+        ? {}
+        : { promptOrigin: MainController.toPromptOrigin(origin) }),
       missionId,
       initialChain,
       taskStore: this.options.taskStore,

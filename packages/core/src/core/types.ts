@@ -640,6 +640,13 @@ export interface AgentRunInput {
   agentId: string;
   systemPrompt: string;
   userPrompt: string;
+  /**
+   * COMM-ENVELOPE P2（2026-12-17）：userPrompt 的**事实来源**（L0 信封 → L2 投影）。
+   *
+   * 与提供方 role 无关：role 只是「与模型对话的位置」，本字段描述「这段话
+   * 事实来自谁」。缺省 ⇒ 按用户直发处理（原文、不加来源头，与旧行为一致）。
+   */
+  readonly promptOrigin?: AgentRunPromptOrigin;
   availableToolDescriptors: ToolDescriptor[];
   /** 2026-12-03：主 Agent 明确管理命令时强制工具选择；缺省 auto。 */
   toolChoice?: "auto" | "required" | { readonly type: "function"; readonly function: { readonly name: string } };
@@ -649,6 +656,21 @@ export interface AgentRunInput {
    * 格式由 Runtime 定义（OpenAI 兼容：role=function 消息）。
    */
   toolResultMessages?: unknown[];
+}
+
+/**
+ * COMM-ENVELOPE P2（2026-12-17）：userPrompt 的**事实来源**。
+ *
+ * 三层模型（docs 设计文档）：L0 事实信封（本类型）→ L2 提供方投影
+ * （runtime 装配点加来源头）。角色只许单向投影（信封 → role），禁止反推。
+ */
+export interface AgentRunPromptOrigin {
+  readonly kind: "user" | "agent" | "system";
+  /**
+   * agent：派发方显示名或实例标识；system：通知来源标签（如监控名）。
+   * 缺失 ⇒ 来源头如实写「未知」，不得编造名称。
+   */
+  readonly label?: string;
 }
 
 /**

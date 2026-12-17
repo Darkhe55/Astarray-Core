@@ -762,7 +762,7 @@ export {
   convertPriorMessagesToAnthropicMessages,
 } from "./runtime/anthropic-messages-runtime.js";
 
-import type { AgentMode, AgentRuntime, TaskDependencyNode } from "./core/types.js";
+import type { AgentMode, AgentRunPromptOrigin, AgentRuntime, TaskDependencyNode } from "./core/types.js";
 import type { PermissionProfileReference } from "./tools/permission-profile-store.js";
 import type { ScopedPermissionChangePreview } from "./orchestration/scoped-permission-change-service.js";
 import type {
@@ -6752,6 +6752,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly sessionId: string;
     readonly agentInstanceId: string;
     readonly description: string;
+    /**
+     * COMM-ENVELOPE P2（2026-12-17）：任务说明的**事实来源**。
+     * 主 Agent 决策 JSON 派发 ⇒ 提供方 user 消息加来源头「来自上级 Agent…」；
+     * 缺省 ⇒ 按用户直发（原文，与旧行为一致）。
+     */
+    readonly promptOrigin?: AgentRunPromptOrigin;
   }): Promise<
     ReadonlyArray<{
       readonly description: string;
@@ -6770,6 +6776,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         "工具名必须来自你已知的工具目录；不要编造。" +
         "thinkingIntensity 按子任务难度自分配：简单检索用 quick、常规用 standard、复杂攻坚用 deep；拿不准就写 standard。",
       userPrompt: input.description,
+      /** COMM-ENVELOPE P2：来源透传（派发 ⇒ 提供方消息加来源头）。 */
+      ...(input.promptOrigin === undefined ? {} : { promptOrigin: input.promptOrigin }),
     });
     const answer = planning.answerText;
     try {
@@ -7219,6 +7227,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           sessionId: input.sessionId,
           agentInstanceId: targetSecondary,
           description: groupPrompt,
+          /** COMM-ENVELOPE P2：本说明来自主 Agent 决策派发，来源如实标注。 */
+          promptOrigin: {
+            kind: "agent",
+            label: this.runtime.mainAgentInstanceId,
+          },
         }).catch(() => []);
         if (planned.length > 0) {
           for (const plannedTask of planned) {

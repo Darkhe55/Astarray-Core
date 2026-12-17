@@ -6,6 +6,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import type {
+  AgentRunPromptOrigin,
   AgentRuntime,
   AgentWorkArchiveAttachment,
   AgentWorkArchiveEntry,
@@ -113,6 +114,12 @@ export interface WorkerAgentOptions {
   agentInstanceId: string;
   missionId: string;
   task: TaskDependencyNode;
+  /**
+   * COMM-ENVELOPE P2（2026-12-17）：任务正文的**事实来源**（来自 mission origin）。
+   * 委派 mission ⇒ 提供方 user 消息加来源头「来自上级 Agent…任务派发」；
+   * 缺省 ⇒ 按用户直发（原文，与旧行为一致）。
+   */
+  promptOrigin?: AgentRunPromptOrigin;
   /** ADR-0209 C7：中心任务只读上下文块（可选）。 */
   centralTaskContext?: string;
   /** D4（2026-11-23）：派发时的任务链 revision（与执行尝试一起盖章）。缺省 ⇒ 不盖（消费端视为不可验证）。 */
@@ -736,6 +743,10 @@ export class WorkerAgent {
         agentId: this.options.agentInstanceId,
         systemPrompt,
         userPrompt: this.options.task.description,
+        /** COMM-ENVELOPE P2：来源透传（委派 ⇒ 提供方消息加来源头）。 */
+        ...(this.options.promptOrigin === undefined
+          ? {}
+          : { promptOrigin: this.options.promptOrigin }),
         availableToolDescriptors: this.options.availableToolDescriptors ?? [],
         maxLoopIterations: this.options.maxLoopIterations,
       },
