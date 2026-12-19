@@ -139,6 +139,8 @@ export type DomainErrorCode =
   | "mission-not-found"
   | "mission-locked"
   | "stale-revision"
+  /** UTLA-M1（2026-12-19）：持久 Worker 领取期间序列被移除（fail-closed，不静默当空）。 */
+  | "sequence-vanished"
   /** GUI-04-02：覆盖前旧版本备份失败（拒绝覆盖，不写半截）。 */
   | "scoped-settings-backup-failed"
   /** GUI-04-02：跨进程写锁等待超时（不静默并发写）。 */
