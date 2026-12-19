@@ -321,6 +321,7 @@ import { AccuracyFacet } from "./public-sdk-facets/accuracy-facet.js";
 import { VerificationFacet } from "./public-sdk-facets/verification-facet.js";
 import { MainAgentFacet } from "./public-sdk-facets/main-agent-facet.js";
 import { CollaborationFacet } from "./public-sdk-facets/collaboration-facet.js";
+import { LongRunReportFacet } from "./public-sdk-facets/long-run-report-facet.js";
 import { SettingsFacet } from "./public-sdk-facets/settings-facet.js";
 import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
@@ -4354,6 +4355,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private mainAgentFacetInstance: MainAgentFacet | null = null;
   /** 协作请求子门面（2026-12-19，拆分自本类）。 */
   private collaborationFacetInstance: CollaborationFacet | null = null;
+  /** 长任务汇报子门面（2026-12-19，拆分自本类）。 */
+  private longRunReportFacetInstance: LongRunReportFacet | null = null;
   private settingsFacetInstance: SettingsFacet | null = null;
   private crossProjectFacetInstance: CrossProjectFacet | null = null;
 
@@ -4860,6 +4863,17 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** P2 续：人工核验子门面的窄接口装配（首次构造后缓存）。 */
+  private createLongRunReportFacet(): LongRunReportFacet {
+    if (this.longRunReportFacetInstance === null) {
+      this.longRunReportFacetInstance = new LongRunReportFacet({
+        stateDirectory: this.stateDirectory,
+        longRunReportThresholdMs: this.longRunReportThresholdMs,
+        produceLongRunReport: async (input) => await this.produceLongRunReport(input),
+      });
+    }
+    return this.longRunReportFacetInstance;
+  }
+
   private createCollaborationFacet(): CollaborationFacet {
     if (this.collaborationFacetInstance === null) {
       this.collaborationFacetInstance = new CollaborationFacet({
@@ -8625,66 +8639,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   /** 手动触发一次长任务汇报扫描（定时器之外的宿主/测试入口）。 */
   async runLongRunReportSweep(): Promise<void> {
-    const stateDirectory = this.stateDirectory;
-    if (stateDirectory === null || this.longRunReportThresholdMs <= 0) return;
-    const missionsDirectory = path.join(stateDirectory, "missions");
-    const entries = await fs
-      .readdir(missionsDirectory, { withFileTypes: true })
-      .catch(() => null);
-    if (entries === null) return;
-    const store = new LongRunReportStore({ stateDirectory });
-    const reportedAtByMission = await store.readAll();
-    const nowMs = Date.now();
-    for (const entry of entries) {
-      /** mission-main-* 是主 Agent 回复类记录，不产生汇报对象。 */
-      if (
-        !entry.isDirectory() ||
-        !entry.name.startsWith("mission-") ||
-        entry.name.startsWith("mission-main-")
-      ) {
-        continue;
-      }
-      const summary = await fs
-        .readFile(path.join(missionsDirectory, entry.name, "summary.json"), "utf8")
-        .then(
-          (raw) =>
-            JSON.parse(raw) as {
-              status?: unknown;
-              createdAtIso?: unknown;
-              prompt?: unknown;
-              projectIdentifier?: unknown;
-              conversationIdentifier?: unknown;
-            },
-        )
-        .catch(() => null);
-      if (summary === null || summary.status !== "running") continue;
-      if (typeof summary.createdAtIso !== "string") continue;
-      const createdAtMs = Date.parse(summary.createdAtIso);
-      if (!Number.isFinite(createdAtMs)) continue;
-      const reportedAtIso = reportedAtByMission[entry.name];
-      const baselineMs =
-        reportedAtIso === undefined ? createdAtMs : Date.parse(reportedAtIso);
-      if (!Number.isFinite(baselineMs)) continue;
-      if (nowMs - baselineMs < this.longRunReportThresholdMs) continue;
-      /**
-       * 先落汇报时刻再生成：模型故障也不会在下一扫描周期风暴重试
-       * （下一轮仍按阈值后移，不会每 60s 打一次）。
-       */
-      await store
-        .markReported(entry.name, new Date(nowMs).toISOString())
-        .catch(() => undefined);
-      await this.produceLongRunReport({
-        missionIdentifier: entry.name,
-        promptText: typeof summary.prompt === "string" ? summary.prompt : "",
-        ...(typeof summary.projectIdentifier === "string"
-          ? { projectIdentifier: summary.projectIdentifier }
-          : {}),
-        ...(typeof summary.conversationIdentifier === "string"
-          ? { conversationIdentifier: summary.conversationIdentifier }
-          : {}),
-        elapsedMs: nowMs - createdAtMs,
-      }).catch(() => undefined);
-    }
+    return await this.createLongRunReportFacet().runLongRunReportSweep();
   }
 
   private async produceLongRunReport(input: {

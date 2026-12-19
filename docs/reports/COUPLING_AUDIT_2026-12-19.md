@@ -183,5 +183,9 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   `public-sdk-facets/collaboration-facet.ts`（host：stateDirectory / getCrossProjectAuthorizationStore /
   createPublicError）；`public-sdk.ts` 9,394 → 9,353 行；
   验证：typecheck 0、verify:decoupling-imports 通过、5 files / 21 tests 通过（含 public-sdk-surface-guard）。
+- 第 3 刀（2026-12-19）：抽出 `runLongRunReportSweep` 到新子门面
+  `public-sdk-facets/long-run-report-facet.ts`（host：stateDirectory / longRunReportThresholdMs /
+  produceLongRunReport 回调）；`public-sdk.ts` 9,353 → 9,308 行；
+  验证：typecheck 0、verify:decoupling-imports 通过、long-run-report.test.ts 3 tests 通过。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。
