@@ -230,6 +230,12 @@ describe("对话模式提示词身份", () => {
        */
       expect(systemText).toContain("委派前必须先调用 listProjectAgents");
       expect(systemText).toContain("targetSecondary 禁止留空");
+      /**
+       * 2026-12-19（用户实测：云之自称次级并自我委派）：提示词必须讲清
+       * L1 同级主 Agent 不是委派对象、禁止自我委派。
+       */
+      expect(systemText).toContain("只能指向 L2 次级 Agent");
+      expect(systemText).toContain("禁止自我委派");
     } finally {
       await facade.shutdown().catch(() => undefined);
     }

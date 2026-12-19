@@ -7190,6 +7190,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       readonly projectIdentifier?: string;
       readonly conversationIdentifier?: string;
       readonly workspaceRootPath?: string;
+      readonly targetAgentInstanceIdentifier?: string;
     },
     groups: ReadonlyArray<{
       title?: unknown;
@@ -7201,6 +7202,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly childMissionIdentifiers: ReadonlyArray<string>;
   }> {
     const childMissionIdentifiers: string[] = [];
+    /**
+     * 2026-12-19（用户实测：云之把任务委派给自己）：自我委派兜底拒收计数。
+     * listProjectAgents 已排除调用者自身，这里防模型编造/旧会话缓存的自身标识。
+     */
+    let invalidSelfDelegationCount = 0;
+    const delegatorIdentifier =
+      input.targetAgentInstanceIdentifier ?? this.runtime.mainAgentInstanceId;
     /**
      * COMM-ENVELOPE P0（2026-12-17）：这里创建的子 mission 全部来自主 Agent 的
      * 决策 JSON 派发 —— prompt 是上级扩充后的指令，绝不是用户本人输入，
@@ -7223,6 +7231,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           ? group.targetSecondary.trim()
           : null;
       if (targetSecondary !== null) {
+        if (targetSecondary === delegatorIdentifier) {
+          /** 自我委派：不投递、不静默改为直接执行，如实汇总告知用户。 */
+          invalidSelfDelegationCount += 1;
+          continue;
+        }
         const planned = await this.planSecondaryTasks({
           sessionId: input.sessionId,
           agentInstanceId: targetSecondary,
@@ -7303,6 +7316,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       "已安排 " + String(childMissionIdentifiers.length) + " 个任务组，正在并行处理。\n" +
       (groupTitles.length > 0
         ? groupTitles.map((title) => "- " + title).join("\n") + "\n"
+        : "") +
+      (invalidSelfDelegationCount > 0
+        ? "另有 " +
+          String(invalidSelfDelegationCount) +
+          " 个任务组的委派目标无效（不能把任务委派给自己），未予执行；请让我先创建次级 Agent 承接。\n"
         : "") +
       "完成后我会汇报结果和需要你决定的问题。";
     return { summaryText, childMissionIdentifiers };

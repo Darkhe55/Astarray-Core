@@ -20,13 +20,17 @@ import { ProviderRuntimeRegistry } from "../../../packages/core/src/runtime/prov
 let stateDirectory = "";
 let server: http.Server;
 let requestCount = 0;
+const requestBodies: string[] = [];
 
 beforeEach(async () => {
   stateDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "astarray-main-tool-call-"));
   requestCount = 0;
+  requestBodies.length = 0;
   server = http.createServer((request, response) => {
-    request.resume();
+    let body = "";
+    request.on("data", (chunk) => (body += String(chunk)));
     request.on("end", () => {
+      requestBodies.push(body);
       requestCount += 1;
       response.writeHead(200, { "content-type": "text/event-stream" });
       if (requestCount === 1) {
@@ -106,6 +110,81 @@ describe("主 Agent 工具调用", () => {
       });
       expect(requestCount).toBeGreaterThanOrEqual(2);
       expect(result.answerText).toContain("工具完成");
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
+
+  /**
+   * 2026-12-19（用户实测：云之把自己当次级并自我委派）：
+   * listProjectAgents 结果必须排除调用者自身——否则项目里只有 1 个 L1
+   * 主 Agent 时，唯一候选项就是它自己，模型会自称「次级」并自我委派。
+   */
+  it("listProjectAgents 结果排除调用者自身，保留其他 Agent", async () => {
+    const address = server.address() as { port: number };
+    const endpoint = "http://127.0.0.1:" + address.port + "/v1";
+    const { AgentProfileRegistry } = await import(
+      "../../../packages/core/src/orchestration/agent-profile-registry.js"
+    );
+    const profiles = new AgentProfileRegistry({ stateDirectory });
+    await profiles.register({
+      agentInstanceIdentifier: "agent-self-l1",
+      projectIdentifier: null,
+      displayName: "自己",
+      hierarchyLevel: 1,
+      parentAgentInstanceIdentifier: null,
+      modelIdentifier: "fake-model",
+    });
+    await profiles.register({
+      agentInstanceIdentifier: "agent-peer-l2",
+      projectIdentifier: null,
+      displayName: "次级甲",
+      hierarchyLevel: 2,
+      parentAgentInstanceIdentifier: "agent-self-l1",
+      modelIdentifier: "fake-model",
+    });
+    const registry = new ProviderRuntimeRegistry({
+      protectedCredentialStore: {
+        doesReferenceExist: async () => true,
+        readCredential: async () => ({ baseUrl: endpoint, apiKey: "fake-key" }),
+      },
+    });
+    registry.register(createOpenAiCompatibleProviderRegistration());
+    const facade = await AstarrayApplicationFacade.create({
+      stateDirectory,
+      mode: "assist",
+      runtime: "provider",
+      isConversationMode: true,
+      useFeedbackProcess: false,
+      providerRuntimeRegistry: registry,
+      provider: {
+        providerId: OPENAI_COMPATIBLE_PROVIDER_ID,
+        modelIdentifier: "fake-model",
+        allowedModelIdentifiers: ["fake-model"],
+        requiredCapabilities: ["streaming"],
+        baseUrl: endpoint,
+        protectedCredentialReferenceId: "cred-1",
+        requestTimeoutMilliseconds: 5_000,
+      },
+    });
+    try {
+      facade.createSession({ sessionId: "session-self-filter", mode: "assist" });
+      await facade.runMainAgentDecision({
+        sessionId: "session-self-filter",
+        prompt: "列出 Agent",
+        agentInstanceId: "agent-self-l1",
+      });
+      expect(requestCount).toBeGreaterThanOrEqual(2);
+      /** 第二次请求携带工具结果：必须含其他 Agent、不含调用者自身。 */
+      const followUp = JSON.parse(requestBodies[1] ?? "{}") as {
+        messages?: Array<{ role?: string; content?: string }>;
+      };
+      const toolContent = (followUp.messages ?? [])
+        .filter((message) => message.role === "tool")
+        .map((message) => message.content ?? "")
+        .join("\n");
+      expect(toolContent).toContain("agent-peer-l2");
+      expect(toolContent).not.toContain("agent-self-l1");
     } finally {
       await facade.shutdown().catch(() => undefined);
     }
