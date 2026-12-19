@@ -107,6 +107,10 @@ import type { SessionShutdownCoordinator } from "../tools/session-shutdown-and-e
 import type { CurrentPermissionConfigurationExporter } from "../tools/session-shutdown-and-export.js";
 import type { RegisteredAgentDirectory } from "./registered-agent-directory.js";
 import type { MainAgentReportArchiveIngestor } from "./main-agent-report-archive.js";
+import {
+  classifyTerminalReportTier,
+  type EscalationFeedbackEvent,
+} from "./feedback-tiering.js";
 import { MainAgentReportReader } from "./main-agent-report-archive.js";
 import { buildMainInstructionIdempotencyKey } from "./main-instruction-identity.js";
 import type { TertiaryTerminalReport } from "./main-agent-report-archive.js";
@@ -697,6 +701,15 @@ export interface MainControllerOptions {
   registeredAgentDirectory?: RegisteredAgentDirectory | null;
   /** B6R-09：主 Agent 报告索引（只写不唤醒；来源认证）。 */
   reportArchiveIngestor?: MainAgentReportArchiveIngestor | null;
+  /**
+   * UTLA §5 反馈分档（2026-12-19）：升级反馈唤醒端口。
+   * 常规终态汇报（completed/done）只写报告索引，不调用本端口；
+   * 升级终态（blocked/terminated）落档后调用一次——由宿主唤醒发布者循环。
+   * 未装配 ⇒ 只落档不唤醒（旧行为）。端口抛错不影响落档结果。
+   */
+  onEscalationFeedback?: (
+    event: EscalationFeedbackEvent,
+  ) => void | Promise<void>;
   /** B6R-09：对话任务插入控制面（主 Agent 提案；本地验证来源/优先级/锚点）。 */
   conversationTaskInsertionController?: ConversationTaskInsertionController | null;
   /**
@@ -4815,7 +4828,7 @@ export class MainController {
     });
   }
 
-  /** 三级终态报告只写主 Agent 报告索引（不唤醒主 Agent 模型/不注入对话）。 */
+  /** 三级终态报告只写主 Agent 报告索引；升级终态（UTLA §5）额外唤醒发布者循环。 */
   async ingestTertiaryTerminalReport(
     report: TertiaryTerminalReport,
   ): Promise<void> {
@@ -4824,6 +4837,21 @@ export class MainController {
       throw new Error("报告索引未装配");
     }
     await ingestor.ingestReport(report);
+    if (
+      classifyTerminalReportTier(report.reportKind) === "escalation" &&
+      this.options.onEscalationFeedback !== undefined
+    ) {
+      try {
+        await this.options.onEscalationFeedback({
+          missionIdentifier: report.missionId,
+          reportKind: report.reportKind as "blocked" | "terminated",
+          summary: report.summary,
+          sourceAgentInstanceId: report.reportingAgentInstanceId,
+        });
+      } catch {
+        // 唤醒端口失败不掩盖落档事实（UTLA §5：唤醒只是加速器）。
+      }
+    }
   }
 
   /** 读取报告索引（主 Agent 后续轮次只读选择用）。 */
@@ -4901,6 +4929,21 @@ export class MainController {
       createdAtIso: new Date().toISOString(),
       contentHash: "",
     });
+    if (
+      classifyTerminalReportTier(reportKind) === "escalation" &&
+      this.options.onEscalationFeedback !== undefined
+    ) {
+      try {
+        await this.options.onEscalationFeedback({
+          missionIdentifier: missionId,
+          reportKind: reportKind as "blocked" | "terminated",
+          summary,
+          sourceAgentInstanceId: reportingAgentInstanceId,
+        });
+      } catch {
+        // 唤醒端口失败不掩盖落档事实（UTLA §5：唤醒只是加速器）。
+      }
+    }
   }
 
   /**
