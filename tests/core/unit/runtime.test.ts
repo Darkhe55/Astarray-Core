@@ -205,9 +205,10 @@ describe("OpenAiCompatibleRuntime", () => {
       (capturedRequests[0]?.init.body as string) ?? "{}",
     ) as {
       messages: Array<{ role: string }>;
-      tools: unknown[];
+      /** 2026-12-19 空工具面契约：无工具时整个字段省略（契约测试见 empty-tools-request-body.test.ts）。 */
+      tools?: unknown[];
     };
-    expect(requestBody.tools).toHaveLength(0);
+    expect(requestBody.tools ?? []).toHaveLength(0);
     expect(requestBody.messages[0]).toMatchObject({ role: "system" });
   });
 
