@@ -145,3 +145,28 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
 - 每一步保持行为不变；Core 与 UI 要**同批**验证（UI 深度 import 替换需 Core 先提供公共导出）。
 - 高 fan-in 的 `core/errors.ts`、`core/types.ts`、`infra/atomic-json.ts` 属于契约核心，不要随意改签名；变更需同步 UI 与 TUI。
 - 存量反向依赖已在工作区/并行会话中（`temporary-tools.ts` 等），拆解时注意与并行工作协调，显式路径提交、不夹带他人在途改动。
+
+
+## 6. P0 落地（2026-12-19：门禁扩展 + 人工友好约束）
+
+### 已落地
+
+- `scripts/lib/module-boundary-rules.mjs`（新）：四条规则——
+  1. **reverse-dependency**：tools/feedback-process → orchestration、orchestration → application、
+     core/infra → 业务层；白名单=存量 23 条（只减不增）；
+  2. **import-cycle**：文件级 SCC；白名单=唯一存量 2 文件环（summary）；
+  3. **max-file-lines**：>1500 行；白名单=存量 8 个巨型文件；
+  4. **directory-readme**：新增子目录必须带 README.md（存量 17 个目录豁免）。
+- `scripts/check-decoupling-imports.mjs` 已集成上述规则（CI 的 `verify:decoupling-imports` 自动执行，
+  无需改 CI）；违规输出格式：`[rule] 位置 → 详情 + 修复建议`。
+- 验证：当前存量通过（`decoupling-imports-ok`）；负例（tools 新增 import orchestration）→ 1 处违规、退出码 1。
+- 后续：白名单只减不增；每拆完一个巨型文件从 `ALLOWED_LARGE_FILES` 移除该条；反向依赖清一条移除一条。
+
+### 人工友好约束（每阶段验收前提）
+
+1. 拆分只移动 + 重导出，不改行为/公共 API；每个可回滚提交；
+2. 新子目录 README ≤10 行：职责 / 入口 / 关键文件 / 禁止事项；
+3. 门禁报错必须含**修复建议**（已按此实现）；白名单需理由、只减不增；
+4. 文件按职责拆，不按行数切；单文件软 800 / 硬 1500；装配点集中且唯一；
+5. 公共入口到实现 ≤3 跳，禁止纯透传包装；
+6. 每阶段做一次"新人走查"：不熟悉该模块的人按 README/API 完成一次小改动。
