@@ -2,6 +2,9 @@
 
 > 对应实施批次：T00（架构定稿与契约）。
 > 设计来源：`agent-main-architecture.md`、`designtodo.txt`、`IMPLEMENTATION_PLAN.md` §2（冻结决策）。
+> **2026-12-19 起**：各层 Agent 的运行模型以
+> [`design/UNIFIED_TASK_LOOP_ARCHITECTURE_2026-12-19.md`](design/UNIFIED_TASK_LOOP_ARCHITECTURE_2026-12-19.md)
+> （统一任务列表循环架构，UTLA）为准；本文与之冲突处按 UTLA 修订执行。
 
 ## 1. 总体结构
 
@@ -21,7 +24,7 @@ Ponder（思索模式，本地只读、零副作用） → Assist（协同模式
 |---|---|---|
 | 主 Agent | 持续与用户交流和评估，形成任务插入提案；后台结果只入报告索引，后续对话按需读取 | 读取类工具预览与只读报告读取 |
 | 次级调度/集成 Agent（Assist） | 独占待办偏序集持续调度；决定复用/新建/关闭三级 Agent；负责 Git 分支与 worktree、审查、测试、合并及获授权的 GitHub/远端项目控制与传输 | harness 内置提示词：其有效权限内的工具与用法 |
-| 三级执行 Agent（Worker） | 一次激活只执行一条任务链；代码只提交自己的隔离分支；向任务发放源报告终态或中断原因，等待次级生命周期决策 | 当前任务链所需工具子集 |
+| 三级执行 Agent（Worker） | 持久个体：持有自己的权威任务列表，循环拉取中心任务执行（UTLA §3/§4）；代码只提交自己的隔离分支；向任务发放源报告终态或中断原因，排空后休眠等待次级生命周期决策 | 当前任务所需工具子集 |
 
 Devolve 模式下本地会话控制器仍创建具体次级 Agent，由次级 Agent 决定调度策略；只要任务使用多个 Git 写入 Worker，该次级 Agent 同时负责分流、审查和技术合并，复用同一 task store、反馈进程、Worker 与工具策略边界。主 Agent 始终只接收、读取和转交。
 
