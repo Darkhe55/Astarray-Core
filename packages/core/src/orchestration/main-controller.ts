@@ -55,7 +55,10 @@ import type { GitMergeReadinessEvidence } from "./git-merge-readiness.js";
 
 import { DomainError } from "../core/errors.js";
 import { runToolLoop } from "../runtime/tool-loop.js";
-import type { ToolLoopProgressGuardPort } from "../runtime/tool-loop.js";
+import type {
+  InterjectionPort,
+  ToolLoopProgressGuardPort,
+} from "../runtime/tool-loop.js";
 
 import type {
   AgentMode,
@@ -5640,6 +5643,13 @@ export class MainController {
     readonly promptOrigin?: AgentRunPromptOrigin;
     /** R1-b（2026-12-15）：外部取消信号（用户插话抢占），与超时预算合并。 */
     readonly cancellationSignal?: AbortSignal;
+    /**
+     * G4（2026-12-19，UTLA §6.1）：用户插话源（可选；缺省 ⇒ 行为逐字不变）。
+     * 装配后回合进行中的用户话语在「模型调用前安全点」补进上下文末尾，
+     * 本回合继续，而不是走 cancellationSignal 抢占。
+     * 注意：只在带工具的工具循环路径生效（无工具单轮调用无迭代安全点）。
+     */
+    readonly interjectionSource?: InterjectionPort;
     readonly tools?: {
       readonly toolDescriptors: ReadonlyArray<ToolDescriptor>;
       readonly toolPort: ToolPort;
@@ -5691,6 +5701,9 @@ export class MainController {
             toolPort: input.tools.toolPort,
             maxLoopIterations: 5,
             cancellationSignal: signal,
+            ...(input.interjectionSource === undefined
+              ? {}
+              : { interjectionPort: input.interjectionSource }),
           });
     for await (const event of events) {
       if (event.kind === "textDelta") {
@@ -5740,6 +5753,12 @@ export class MainController {
        * R1-b（2026-12-15）：外部取消信号（用户插话抢占）。
        */
       readonly cancellationSignal?: AbortSignal;
+      /**
+       * G4（2026-12-19，UTLA §6.1）：用户插话源（可选）。
+       * 装配后回合进行中的用户话语注入上下文末尾续跑本回合；
+       * 与 cancellationSignal 二选一（注入优先时宿主不应再发抢占信号）。
+       */
+      readonly interjectionSource?: InterjectionPort;
       /**
        * 分工策略（2026-12-15，研究文档 §3.3）：
        * "main"（缺省）= 主 Agent 交互 + 完整规划（方案乙）；
@@ -5940,6 +5959,9 @@ export class MainController {
       ...(identityInput.cancellationSignal === undefined
         ? {}
         : { cancellationSignal: identityInput.cancellationSignal }),
+      ...(identityInput.interjectionSource === undefined
+        ? {}
+        : { interjectionSource: identityInput.interjectionSource }),
       userPrompt:
         identityInput.conversationContext === undefined
           ? message

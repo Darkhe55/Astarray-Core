@@ -79,6 +79,13 @@ export interface ToolLoopOptions {
   /** 指导应用回执（用于写工作存档/审计；不改变控制流）。 */
   onGuidanceApplied?: (application: AppliedGuidance) => void;
   /**
+   * G4（2026-12-19，UTLA §6.1）：用户插话端口（可选；缺省 ⇒ 行为逐字不变）。
+   * 每个模型调用前的安全点排空一次，话语补在上下文末尾，回合继续（不抢占）。
+   */
+  interjectionPort?: InterjectionPort;
+  /** 插话应用回执（观测/审计用；不改变控制流）。 */
+  onInterjectionApplied?: (interjection: AppliedInterjection) => void;
+  /**
    * PERF-01-02 进程/任务测量端口（可选，2026-10-02）：
    * 每次真实工具执行后上报一个耗时样本；**观测失败不得阻塞业务**。
    */
@@ -265,10 +272,37 @@ export interface GuidanceInjectionMessage {
   content: string;
 }
 
+/**
+ * G4（2026-12-19，UTLA §6.1）：**用户插话注入消息**。
+ * 回合进行中到达的用户话语**不抢占**当前回合，而是补在上下文末尾（user 角色），
+ * 模型在下一轮迭代自然看见并继续同一回合；回合已结束则由宿主另起回合。
+ */
+export interface UserInterjectionMessage {
+  role: "user";
+  content: string;
+}
+
 export type ProviderConversationMessage =
   | AssistantToolCallMessage
   | ToolRoleResultMessage
-  | GuidanceInjectionMessage;
+  | GuidanceInjectionMessage
+  | UserInterjectionMessage;
+
+/**
+ * G4：插话端口。每个模型调用前的安全点排空一次，
+ * 返回的文本逐条追加到上下文末尾（回合继续，不中断）。
+ */
+export interface InterjectionPort {
+  drainPendingInterjections(input: {
+    iterationCount: number;
+  }): Promise<readonly string[]> | readonly string[];
+}
+
+/** G4：插话应用回执（观测/审计用；不改变控制流）。 */
+export interface AppliedInterjection {
+  readonly text: string;
+  readonly appliedAtIteration: number;
+}
 
 function buildGuidanceInjectionMessage(application: AppliedGuidance): GuidanceInjectionMessage {
   return {
@@ -484,6 +518,26 @@ export async function runToolLoop(
     for (const application of beforeModelGuidance) {
       conversationMessages.push(buildGuidanceInjectionMessage(application));
       options.onGuidanceApplied?.(application);
+    }
+
+    /**
+     * G4（2026-12-19，UTLA §6.1）：用户插话在安全点排空，
+     * 逐条补在上下文末尾（user 角色），本回合继续——不抢占、不中断。
+     * 空白话语不注入（provider 可能拒绝空 content；空话语本就不含信息）。
+     */
+    const pendingInterjections =
+      (await options.interjectionPort?.drainPendingInterjections({
+        iterationCount,
+      })) ?? [];
+    for (const text of pendingInterjections) {
+      if (text.trim() === "") {
+        continue;
+      }
+      conversationMessages.push({ role: "user", content: text });
+      options.onInterjectionApplied?.({
+        text,
+        appliedAtIteration: iterationCount,
+      });
     }
 
     /**
