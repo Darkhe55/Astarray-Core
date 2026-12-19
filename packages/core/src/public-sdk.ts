@@ -5066,6 +5066,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    *
    * 供 GUI「待授权列表」视图消费。**只读**：不触发模型调用、不注入上下文、
    * 不自动恢复任何任务。
+   *
+   * 2026-12-19（V2 实测缺陷）：状态目录是应用级共享的，跨项目的待授权卡会
+   * 全部混进当前项目视图。这里为每条记录补 `missionIdentifier`（由 owner 标识
+   * 解析）与 `projectIdentifier`（读该 mission 的权威 summary，**best-effort**；
+   * 解析失败为 `null`——不猜、不伪造归属），由界面按当前项目过滤。
    */
   async listPendingPermissionAskRequests(): Promise<
     Array<
@@ -5075,6 +5080,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         preview: Record<string, unknown>;
         /** 由工具名推导的动作（create/overwrite/delete/read/…）。 */
         action: string;
+        /** 发起 mission（由 owner 标识解析；非 worker 身份为 null）。 */
+        missionIdentifier: string | null;
+        /** 所属项目（读 mission summary；解析失败为 null——不伪造归属）。 */
+        projectIdentifier: string | null;
       }
     >
   > {
@@ -5085,8 +5094,33 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ownerAgentInstanceId: string;
         preview: Record<string, unknown>;
         action: string;
+        missionIdentifier: string | null;
+        projectIdentifier: string | null;
       }
     > = [];
+    /** 同一 mission 的项目解析只读一次（pending 列表通常多条同 mission）。 */
+    const projectIdentifierByMission = new Map<string, string | null>();
+    const resolveProjectIdentifier = async (
+      missionIdentifier: string | null,
+    ): Promise<string | null> => {
+      if (missionIdentifier === null) {
+        return null;
+      }
+      const cached = projectIdentifierByMission.get(missionIdentifier);
+      if (cached !== undefined) {
+        return cached;
+      }
+      let resolved: string | null = null;
+      try {
+        const status = await this.runtime.controller.queryMissionStatus(missionIdentifier);
+        resolved = status?.summary?.projectIdentifier ?? null;
+      } catch {
+        /** mission 已删/summary 不可读 ⇒ 未知项目（null），不伪造归属。 */
+        resolved = null;
+      }
+      projectIdentifierByMission.set(missionIdentifier, resolved);
+      return resolved;
+    };
     for (const ownerDirectoryName of await this.listAgentMemoryOwners()) {
       /**
        * **必须解码**：存档域目录名是 `sanitizePathSegment(agentInstanceId)` 的**转义形式**
@@ -5094,6 +5128,15 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
        * GUI 拿它去裁决会**找不到该 Agent 的存档域**（身份不能往返）。
        */
       const ownerAgentInstanceId = decodePathSegment(ownerDirectoryName);
+      /** owner 身份内嵌 mission：`worker:<missionIdentifier>:<taskIdentifier>:<instanceIndex>`。 */
+      const ownerSegments = ownerAgentInstanceId.split(":");
+      const missionIdentifier =
+        ownerSegments[0] === "worker" &&
+        typeof ownerSegments[1] === "string" &&
+        ownerSegments[1].startsWith("mission-")
+          ? ownerSegments[1]
+          : null;
+      const projectIdentifier = await resolveProjectIdentifier(missionIdentifier);
       for (const record of await store.listRequestsForOwner(ownerAgentInstanceId)) {
         if (record.status !== "pending") {
           continue;
@@ -5113,6 +5156,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           ownerAgentInstanceId,
           preview: safePreview as unknown as Record<string, unknown>,
           action: safePreview.action,
+          missionIdentifier,
+          projectIdentifier,
         });
       }
     }

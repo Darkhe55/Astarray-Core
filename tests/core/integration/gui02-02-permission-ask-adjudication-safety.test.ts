@@ -108,6 +108,46 @@ describe("GUI-02-02：待授权列表", () => {
     expect(again[0]!.requestRevision).toBe(anchor.requestRevision);
   });
 
+  it("①b 列表携带项目归属（mission 可解析 ⇒ 项目标识；不可解析 ⇒ null，不伪造）", async () => {
+    /**
+     * 2026-12-19（V2 实测缺陷）：状态目录应用级共享，跨项目待授权卡混进当前
+     * 项目视图。列表必须带 `missionIdentifier`/`projectIdentifier` 供界面过滤。
+     */
+    await fs.mkdir(path.join(baseDirectory, "missions", "mission-gui02"), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(baseDirectory, "missions", "mission-gui02", "summary.json"),
+      JSON.stringify({ projectIdentifier: "project-gui02" }),
+      "utf8",
+    );
+    await registerPending();
+    /** 第二条：owner 的 mission 不存在 ⇒ 归属未知（null），不伪造。 */
+    await facade.registerPermissionAskRequest({
+      ownerAgentInstanceId: "worker:mission-missing:T-001:1",
+      taskIdentifier: "T-001",
+      toolName: "createProjectFile",
+      argumentsJson: JSON.stringify({ filePath: "src/other.ts", content: "x\n" }),
+      explanation: "需要写入项目文件",
+      projectIdentifier: "astarray",
+      sessionIdentifier: "gui-session-local",
+      projectRootPath: baseDirectory,
+    });
+
+    const pending = await facade.listPendingPermissionAskRequests();
+    expect(pending.length).toBe(2);
+    const resolvable = pending.find(
+      (entry) => entry.ownerAgentInstanceId === OWNER,
+    );
+    expect(resolvable?.missionIdentifier).toBe("mission-gui02");
+    expect(resolvable?.projectIdentifier).toBe("project-gui02");
+    const unresolvable = pending.find(
+      (entry) => entry.ownerAgentInstanceId === "worker:mission-missing:T-001:1",
+    );
+    expect(unresolvable?.missionIdentifier).toBe("mission-missing");
+    expect(unresolvable?.projectIdentifier).toBeNull();
+  });
+
   it("② 列表**不含已裁决**的请求（历史与待办分离）", async () => {
     configurePermissive();
     const anchor = await registerPending();
