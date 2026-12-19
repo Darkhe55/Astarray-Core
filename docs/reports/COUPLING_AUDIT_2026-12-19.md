@@ -1,0 +1,147 @@
+# 模块耦合审计报告（2026-12-19）
+
+## 0. 方法与数据来源
+
+- 静态扫描 `packages/core/src/**/*.ts`（590 个文件、约 16 万行）的全部相对 import；
+- 现有门禁：`node scripts/check-decoupling-imports.mjs` → 通过（`decoupling-imports-ok`）；
+- 对照 `docs/architecture.md` §3 的分层与依赖方向；
+- 对私有 UI 仓 `Astarray-UI/packages/**` 统计对 `core/src` 的深度 import；
+- 度量口径：目录间 import 边数、文件 fan-in/fan-out、文件级强连通分量（SCC，即循环依赖）、巨型文件行数、跨包深度引用。
+
+## 1. 规模与结构总览
+
+| 模块 | 文件数 | 行数 | 占 core 比例 |
+|---|---:|---:|---:|
+| orchestration | 406 | 91,961 | ≈57% |
+| tools | 64 | 23,857 | ≈15% |
+| application（含 application-runtime） | 2 | 7,495 | ≈5% |
+| runtime | 19 | 4,811 | 3% |
+| execution | 15 | 3,921 | 2.5% |
+| feedback-process | 18 | 3,205 | 2% |
+| summarization | 11 | 2,926 | 2% |
+| public-sdk.ts + public-sdk-types.ts | 2 | 9,860 | 6% |
+| toolkit | 22 | 7,642 | 5% |
+| 其余（core/infra/measurement/bridge/gui/runtime-guidance/testing/public-sdk-facets） | ~31 | ~12,000 | 7.5% |
+
+最大单文件：`public-sdk.ts` **9,522 行 / 172 导出 / fan-out 238**；`application/application-runtime.ts` **7,450 行 / fan-out 212**；`orchestration/main-controller.ts` **7,006 行 / fan-out 90**；`tools/temporary-tools.ts` **3,066 行 / 46 导出**。
+
+## 2. 耦合度量
+
+### 2.1 目录间依赖（Top 边）
+
+```
+orchestration -> core            180
+(root=public-sdk) -> orchestration 164
+orchestration -> infra           162
+application -> orchestration     148
+tools -> core                     57
+orchestration -> tools            39
+application -> tools              38
+(root) -> tools                   22
+runtime -> core                   22
+public-sdk-facets -> orchestration 19
+feedback-process -> core          18
+(root) -> toolkit                 18
+tools -> orchestration            16   ← 反向
+tools -> infra                     9
+orchestration -> runtime           5
+orchestration -> feedback-process  5
+feedback-process -> orchestration  5   ← 反向
+```
+
+### 2.2 循环依赖
+
+- **文件级 SCC 只有 1 个**：`summarization/summary-index-store.ts ↔ summarization/summary-generation-service.ts`（2 文件）。整体上没有"互相缠绕的代码环"，这是明显优点。
+- **目录级存在双向**：
+  - `tools ↔ orchestration`（16 vs 39）：工具层反向依赖编排层的 store/controller；
+  - `orchestration ↔ feedback-process`（5 vs 5）：独立反馈进程反向依赖编排层；
+  - 其余主方向为单向（root→orchestration→core/infra；application→orchestration/tools）。
+
+### 2.3 Fan-in 集中点（高耦合契约）
+
+`core/errors.ts` 192 个 importer；`infra/atomic-json.ts` 102；`core/types.ts` 95；`infra/async-mutex.ts` 47；`infra/file-lock.ts` 36；`orchestration/work-archive-store.ts` 29；`tools/permission-capability-catalog.ts` 15；`orchestration/context-closure-schemas.ts` 15；`tools/permission-profile-store.ts` 12。
+这些是合理的"核心契约/基础设施"，但意味着改动成本高，必须稳定。
+
+### 2.4 反向依赖明细（违规边）
+
+**tools → orchestration（16 条）**，主要来自 `tools/builtins.ts` 与 `tools/policy-wrapper.ts`：
+`artifact-manifest-store`、`environment-proposal-store`、`task-sequence-controllers`、`collaboration-inbox-read`、`agent-edit-intent-guard`、`diagnostic-cluster-service/tools`、`cross-project-authorization-store`、`goal-contract-proposal`、`work-archive-store`。
+⇒ 基础设施层（工具）直接依赖业务编排层（任务、授权、协作、环境），是分层倒置。
+
+**feedback-process → orchestration（5 条）**：`entrypoint.ts` / `delivery-address-probe.ts` 引用
+`agent-parent-binding-store`、`collaboration-feedback-mapping`、`in-project-reply-routing-guard`、`comm-delivered-message-store`。
+⇒ 独立反馈进程依赖编排层模块，违背"领域层不依赖进程通信实现"的隔离意图。
+
+### 2.5 UI 仓深度耦合
+
+UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core/src` 内部**（绕过 public-sdk），涉及 13 个 core 模块，Top：
+`infra/atomic-json`（11）、`orchestration/run-history-view`（6）、`orchestration/run-history-store`（5）、`orchestration/collaboration-status`（5）、`orchestration/agent-workflow-roster`（3）、`tools/monitoring-delivery-store`（3）、`tools/sensitive-placeholder-masking`（1）、`orchestration/folder-grant-request/store`（2+2）、`orchestration/agent-parent-binding-store`（2）、`orchestration/usage-ledger-store`（2）等。
+⇒ UI 与 Core **内部实现**耦合（而非契约）；Core 内部重构会直接破坏 UI；UI 也重复了状态文件读写逻辑。
+
+### 2.6 TUI（Core 内）
+
+`packages/tui/src` 对 core 的 import：`orchestration` 50、`public-sdk` 10、`core` 7、`infra` 6、`runtime` 3、`tools` 2、`application` 1、`feedback-process` 1。
+⇒ CLI 大量直接依赖编排层内部，比走 public-sdk 的还多。
+
+### 2.7 跨包
+
+- Core 内部 `cross-package import` = **0**（Core 不在运行时 import 其他包）——好。
+- 唯一跨仓耦合是 UI 的深度 import（§2.5）。
+
+## 3. 结论
+
+**总体判断：分层方向大体成立、真正"代码环"极少（文件级仅 1 个 SCC），但存在 5 个可量化的耦合问题：**
+
+1. **巨型中枢（God modules）**：`public-sdk.ts` 9.5k 行/172 导出、`application-runtime.ts` 7.5k 行、`main-controller.ts` 7k 行；三者合计 fan-out 540，是"改一处牵全身"的主要来源。
+2. **反向依赖**：`tools → orchestration`（16）与 `feedback-process → orchestration`（5）把基础设施/进程隔离层绑到业务编排，是架构文档 §3 规则的实质性违规。
+3. **orchestration 平铺**：406 个文件挤在同一目录（91,961 行，占 57%），没有子模块边界；与 `tools`（64 文件）形成双向。
+4. **UI 深度耦合**：31/92 个 UI 源文件直接引用 core 内部（13 个模块），违反"UI 只能走公共契约"的方向。
+5. **门禁盲区**：现有 `check-decoupling-imports.mjs` 通过，但它只覆盖 facet/服务单向与 CLI 窄依赖，**没有**检测 tools→orchestration、feedback-process→orchestration、UI 深度 import；`orchestration` 内部也没有模块边界。此外 `tools/temporary-tools.ts` 当前不在破坏性文件 API 白名单（并行会话新增代码）导致架构守卫 1 条失败。
+
+## 4. 优化方案（按优先级、可验证）
+
+### P0（立即，门禁先冻结新增债务）
+
+1. 扩展 `scripts/check-decoupling-imports.mjs`（或新增 `check-module-boundaries.mjs`）：
+   - `tools/` 禁止 import `orchestration/`（白名单 = 现存 16 条，只减不增）；
+   - `feedback-process/` 禁止 import `orchestration/`（白名单 = 现存 5 条）；
+   - `core/`、`infra/` 禁止 import 任何业务层；
+   - `orchestration/` 禁止 import `application/`；
+   - 文件级循环依赖检测（自研 SCC 或 madge），新增 SCC 即失败。
+2. UI 仓加入 `verify:core-deep-imports` 门禁：禁止新增 `core/src` 深度 import（白名单 = 现存 31 个文件）。
+3. 把 `tools/temporary-tools.ts` 的 `rm/rename` 纳入破坏性 API 白名单评审（或改用 `backup-vault` 封装），恢复架构守卫通过。
+4. 本报告提交到 `docs/reports/`，每季度重跑审计脚本对比数字。
+
+**验收**：门禁变红说明新增违规被拦；存量白名单数量只能下降。
+
+### P1（1–2 周：拆巨型文件，先移动不改逻辑）
+
+5. **public-sdk.ts**：按 facet 把方法体下沉到 `public-sdk-facets/*`（已有 12 个 facet），`public-sdk.ts` 只保留组合与公开导出，目标 **<1,500 行**；`public-sdk-types.ts` 保持类型面。
+6. **application-runtime.ts**：拆为装配子文件（tools 装配 / permission 装配 / 编排装配 / feedback 装配 / preview），`createApplicationRuntime` 只做组合，目标 **<2,000 行**。
+7. **main-controller.ts**：按职责拆（任务链、派发、权限切换、会话/状态、报告），controller 组合，目标 **<2,000 行**。
+8. **temporary-tools.ts**（3,066 行/46 导出）：拆到 `tools/temporary-tools/` 子目录（registry/生命周期/执行/权限）；同时修 §P0.3 的白名单问题。
+
+**纪律**：纯移动 + 重导出（barrel）保持公共 API 不变；每拆一个文件跑一次 6 门禁；用 `git mv` 保留历史。
+
+### P2（2–4 周：依赖倒置，消除反向依赖）
+
+9. **tools → orchestration**：把 16 条依赖的对象抽取为端口接口（放 `core/ports/` 或 `tools/ports/`），由 `application` 装配时注入具体实现（`artifact manifest`、`environment proposal`、`task sequence`、`collaboration inbox`、`agent edit guard`、`diagnostic cluster`）；tools 只依赖接口。
+10. **feedback-process → orchestration**：把 `collaboration-feedback-mapping`、`in-project-reply-routing-guard`、`comm-delivered-message-store`、`agent-parent-binding-store` 下沉为 `core` 契约或 `feedback-process/ports`；反馈进程只依赖契约（架构文档 §3 原本要求）。
+11. **orchestration ↔ feedback-process**：统一经 `FeedbackTransportPort`，编排层不再直接读写 mailbox-journal。
+12. **summary 循环**：把共享类型抽到 `summarization/contracts.ts`，消除唯一的文件级 SCC。
+
+**验收**：§P0.1 门禁的白名单清空（或仅剩有理由项）；SCC 数 = 0；`decoupling-imports-ok` 继续通过。
+
+### P3（持续：结构治理）
+
+13. **拆 orchestration 子目录**：`orchestration/{task,context,goal,communication,agent,recovery,permission,registry}/`，文件先 `git mv`、再建 barrel；用子模块门禁保证单向。
+14. **UI 契约化**：为 §2.5 的 13 个模块补 public-sdk 导出（或新增 `@astarray/core/public/*` 子路径出口）；UI 改成只 import 公共入口。优先 `infra/atomic-json`（11 处）→ 提供公共小工具或让 UI 自带实现。
+15. **TUI 收窄**：TUI 对 orchestration 的 50 条 import 改为 public-sdk 的查询/命令面（与 CLI 窄依赖规则一致）。
+16. **健康阈值**：新增文件 ≤800 行（软）/≤1500（硬），fan-out 上限、跨层 import 禁止、循环依赖检测进入 CI；每季度复跑本审计脚本并发布趋势。
+
+## 5. 风险与执行注意
+
+- **顺序**：先门禁（P0，冻结新增）→ 拆巨型文件（P1，机械移动，风险低）→ 依赖倒置（P2，需接口设计）→ 拆 orchestration 与 UI 契约化（P3，跨仓协作）。
+- 每一步保持行为不变；Core 与 UI 要**同批**验证（UI 深度 import 替换需 Core 先提供公共导出）。
+- 高 fan-in 的 `core/errors.ts`、`core/types.ts`、`infra/atomic-json.ts` 属于契约核心，不要随意改签名；变更需同步 UI 与 TUI。
+- 存量反向依赖已在工作区/并行会话中（`temporary-tools.ts` 等），拆解时注意与并行工作协调，显式路径提交、不夹带他人在途改动。
