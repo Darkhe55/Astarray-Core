@@ -132,6 +132,50 @@ describe("HISTORY-01-02：运行历史（最小持久化）", () => {
     expect(outcome.kind).toBe("absent");
   });
 
+  it("⑤b 并发追加（fire-and-forget 背靠背）⇒ 两条都在、顺序保持，不得互相覆盖", async () => {
+    const store = new RunHistoryStore({ baseDirectory });
+    /**
+     * 复刻 worker 的真实写法：reasoning-note / model-note 背靠背 `void appendEvent(...)`。
+     * 串行链修复前：两次读-改-写并发读到同一旧版本 ⇒ 后写覆盖先写 ⇒ 丢一条。
+     */
+    const first = store.appendEvent({
+      missionIdentifier: "m",
+      event: event("reasoning-1", "reasoning-note", JSON.stringify({ text: "思考" })),
+    });
+    const second = store.appendEvent({
+      missionIdentifier: "m",
+      event: event("model-1", "model-note", JSON.stringify({ text: "答复" })),
+    });
+    const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
+    expect(firstOutcome.wasAppended).toBe(true);
+    expect(secondOutcome.wasAppended).toBe(true);
+
+    const outcome = await store.read("m");
+    if (outcome.kind !== "valid") throw new Error("应为 valid");
+    const events = outcome.document.segments.flatMap((segment) => segment.events);
+    expect(events.map((e) => e.eventIdentifier)).toEqual(["reasoning-1", "model-1"]);
+  });
+
+  it("⑤c 并发追加散布在多个 mission ⇒ 各自串行、互不串味", async () => {
+    const store = new RunHistoryStore({ baseDirectory });
+    await Promise.all([
+      store.appendEvent({ missionIdentifier: "m1", event: event("m1-a", "model-note") }),
+      store.appendEvent({ missionIdentifier: "m2", event: event("m2-a", "model-note") }),
+      store.appendEvent({ missionIdentifier: "m1", event: event("m1-b", "model-note") }),
+      store.appendEvent({ missionIdentifier: "m2", event: event("m2-b", "model-note") }),
+    ]);
+    for (const [mission, expected] of [
+      ["m1", ["m1-a", "m1-b"]],
+      ["m2", ["m2-a", "m2-b"]],
+    ] as const) {
+      const outcome = await store.read(mission);
+      if (outcome.kind !== "valid") throw new Error("应为 valid");
+      expect(
+        outcome.document.segments.flatMap((segment) => segment.events).map((e) => e.eventIdentifier),
+      ).toEqual(expected);
+    }
+  });
+
   it("⑥ 版本不认识 / mission 不符 ⇒ invalid（不按 v1 解释）", async () => {
     const directory = path.join(baseDirectory, "run-history");
     await fs.mkdir(directory, { recursive: true });

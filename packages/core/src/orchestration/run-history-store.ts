@@ -132,13 +132,47 @@ export class RunHistoryStore {
   }
 
   /**
+   * 写入串行链（每 mission 一条）。
+   *
+   * 2026-12-19（真实运行实测缺陷）：`appendEvent` 是读-改-写，而调用方多为
+   * fire-and-forget（`void store.appendEvent(...)`，如 worker 的 reasoning-note /
+   * model-note 背靠背写入）⇒ 两次写入并发各自读到**同一个旧版本**，
+   * 后写覆盖先写 ⇒ 历史丢事件（实测 model-note 整段丢失）。
+   * 这里把**同一 mission** 的追加串成链：下一次追加必定读到上一次落盘后的版本。
+   * 链上错误被吸收（tail 恒 resolve），拒绝/异常仍通过本次返回值如实传出。
+   */
+  private readonly appendChainByMission = new Map<string, Promise<void>>();
+
+  /**
    * 追加一条事件。
    *
    * - 同一 `eventIdentifier` 已存在 ⇒ **不重复写入**（幂等）；
    * - `resume-boundary` ⇒ **开启新段**（旧段与旧事件原样保留）；
    * - 其余事件追加到**最后一段**；没有段时自动开第 1 段。
+   * - 同一 mission 的并发追加**按调用顺序串行执行**（见 `appendChainByMission`）。
    */
   async appendEvent(input: {
+    readonly missionIdentifier: string;
+    readonly event: RunHistoryEvent;
+  }): Promise<RunHistoryAppendOutcome> {
+    const previous =
+      this.appendChainByMission.get(input.missionIdentifier) ?? Promise.resolve();
+    const chained = previous.then(() => this.appendEventSerialized(input));
+    const tail: Promise<void> = chained.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.appendChainByMission.set(input.missionIdentifier, tail);
+    /** 链尾沉降后自清，避免 map 随 mission 数无限增长；有新写入时尾部已换 ⇒ 保留。 */
+    void tail.then(() => {
+      if (this.appendChainByMission.get(input.missionIdentifier) === tail) {
+        this.appendChainByMission.delete(input.missionIdentifier);
+      }
+    });
+    return chained;
+  }
+
+  private async appendEventSerialized(input: {
     readonly missionIdentifier: string;
     readonly event: RunHistoryEvent;
   }): Promise<RunHistoryAppendOutcome> {
