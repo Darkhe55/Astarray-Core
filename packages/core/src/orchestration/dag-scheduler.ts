@@ -251,6 +251,46 @@ export class DagScheduler {
     await this.persistChain();
   }
 
+  /**
+   * 人工裁决拒绝 ⇒ 阻塞中的任务直接判负（终态），**不自动重跑**。
+   *
+   * 与 `finishTask` 的区别：阻塞任务**不在领取集合**里（`blockTaskForHumanDecision`
+   * 已释放锁），走"未领取即过期忽略"会静默吞掉这次裁决 ⇒ 这里显式按图状态收口。
+   * 幂等：任务已是 `failed` ⇒ 无操作（迟到的重复拒绝指令不产生第二次迁移）；
+   * 非 `blocked` 状态 ⇒ 抛错（拒绝裁决不能改写 running/done 的任务）。
+   */
+  async failBlockedTask(taskId: string): Promise<void> {
+    const node = this.graph.getNode(taskId);
+    if (node === undefined) {
+      throw new DomainError("dependency-not-found", `任务不存在: ${taskId}`);
+    }
+    if (node.status === "failed") {
+      return;
+    }
+    if (node.status !== "blocked") {
+      throw new DomainError(
+        "invalid-task-chain",
+        `非法状态迁移: ${taskId} ${node.status} → failed（仅阻塞等待人工裁决的任务可按裁决判负）`,
+      );
+    }
+    this.claimedTaskIds.delete(taskId);
+    const assignedAgentInstanceId = this.claimedTaskAgentIds.get(taskId) ?? null;
+    this.claimedTaskAgentIds.delete(taskId);
+    this.graph.markFailed(taskId);
+    this.graph.propagateFailureToDownstream(taskId);
+    await this.persistChain();
+    /** 与 finishTask 同一纪律：终态后关闭已实际分配的三级个体（失败不反转终态）。 */
+    if (assignedAgentInstanceId !== null) {
+      await this.options
+        .closeAgentInstance?.({
+          agentInstanceId: assignedAgentInstanceId,
+          taskId,
+          outcome: "failed",
+        })
+        .catch(() => undefined);
+    }
+  }
+
   async reassignTask(taskId: string): Promise<ScheduleAction> {
     if (this.claimedTaskIds.has(taskId)) {
       this.claimedTaskIds.delete(taskId);

@@ -298,8 +298,13 @@ export class TaskGraph {
     node.resultLocation = resultLocation;
   }
 
+  /**
+   * 2026-12-19：`blocked` 允许判负——任务阻塞等待人工裁决（权限询问/信息不足）时，
+   * 用户的**拒绝**裁决就是终局：任务按失败收口，不得无限悬挂
+   * （实测：GUI 拒绝授权后 task=blocked、mission=running 永不收口）。
+   */
   markFailed(taskId: string): void {
-    this.transitionTo(taskId, "failed", ["running", "pending"]);
+    this.transitionTo(taskId, "failed", ["running", "pending", "blocked"]);
   }
 
   markBlocked(taskId: string): void {

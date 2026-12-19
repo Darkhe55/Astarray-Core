@@ -8,9 +8,11 @@ import { MissionOrchestrator } from "./mission-orchestrator.js";
 import type { MissionOrchestratorOptions } from "./mission-orchestrator.js";
 
 export interface SchedulerInstruction {
-  action: "unblock" | "retry" | "cancel" | "reassign";
+  action: "unblock" | "retry" | "cancel" | "reassign" | "fail";
   taskId: string;
   assignedAgentId?: string;
+  /** `fail` 专用：判负原因（如"用户拒绝了权限裁决"），如实写进升级消息。 */
+  reason?: string;
 }
 
 export type AssistSchedulerOptions = Omit<
@@ -104,6 +106,20 @@ export class AssistScheduler extends MissionOrchestrator {
           );
         });
         break;
+      case "fail":
+        /**
+         * 人工裁决**拒绝**（如权限询问被拒）：阻塞中的任务判负（终态），不自动重跑——
+         * 重跑只会再次触发同一询问（2026-12-19 GUI 实测悬挂缺陷）。
+         */
+        void this.failTaskAwaitingHumanDecision(
+          parsed.taskId,
+          parsed.reason ?? "人工裁决判负",
+        ).catch((error: unknown) => {
+          this.reportEscalation(
+            `fail 未能应用: ${(error as Error).message}（taskId=${parsed.taskId}）`,
+          );
+        });
+        break;
     }
   }
 
@@ -129,7 +145,7 @@ export function parseSchedulerInstruction(
     const parsed = JSON.parse(instructionText) as Partial<SchedulerInstruction>;
     if (
       typeof parsed.action !== "string" ||
-      !["unblock", "retry", "cancel", "reassign"].includes(parsed.action) ||
+      !["unblock", "retry", "cancel", "reassign", "fail"].includes(parsed.action) ||
       typeof parsed.taskId !== "string" ||
       parsed.taskId.length === 0
     ) {
@@ -139,6 +155,7 @@ export function parseSchedulerInstruction(
       action: parsed.action as SchedulerInstruction["action"],
       taskId: parsed.taskId,
       assignedAgentId: parsed.assignedAgentId,
+      ...(typeof parsed.reason === "string" ? { reason: parsed.reason } : {}),
     };
   } catch {
     return null;

@@ -1040,6 +1040,26 @@ export class MissionOrchestrator {
     this.wake();
   }
 
+  /**
+   * 人工裁决**拒绝**（权限询问等）：阻塞中的任务判负（终态），并如实升级。
+   *
+   * 不自动重跑——用户已明确拒绝该操作，重跑只会再次触发同一询问
+   * （2026-12-19 GUI 实测悬挂缺陷：拒绝后 task=blocked、mission=running 永不收口）。
+   * 拒绝裁决经调度指令（`fail`）到达；任务非 blocked 时迁移非法，
+   * 由调用方（指令处理器）把失败如实升级回用户。
+   */
+  async failTaskAwaitingHumanDecision(taskId: string, reason: string): Promise<void> {
+    this.hasFailedTask = true;
+    await this.dagScheduler.failBlockedTask(taskId);
+    this.options.onUserEscalation(`任务 ${taskId} 按人工裁决判负：${reason}`);
+    try {
+      this.options.onMissionGateBlocked?.(`任务 ${taskId} 按人工裁决判负：${reason}`);
+    } catch {
+      // 状态迁移失败不得影响任务收口
+    }
+    this.wake();
+  }
+
   private async runLoop(): Promise<void> {
     while (!this.stopping) {
       if (this.missionLeaseStore !== null) {

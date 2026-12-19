@@ -415,6 +415,81 @@ describe("T08 编排：权限询问与裁决", () => {
     expect(finalChain?.tasks[0]?.status).toBe("done");
   });
 
+  it("用户拒绝权限 ⇒ fail 指令 ⇒ 任务判负（终态）、如实升级、重复指令幂等（不悬挂）", async () => {
+    /**
+     * 2026-12-19 GUI 实测悬挂缺陷：拒绝授权后 task=blocked、mission=running、
+     * pending=0，永不收口、队列被堵。拒绝裁决经 `fail` 指令判负收口。
+     */
+    const tasks = [makeTask("T-001", [], ["writeFileTemporary"])];
+    const missionId = "mission-ask-denied";
+    await makeInitialChain(missionId, tasks);
+    const escalationMessages: string[] = [];
+    const scheduler = buildScheduler(missionId, tasks, {
+      mode: "assist",
+      scriptsByAttempt: [
+        [
+          {
+            type: "tool-call",
+            toolName: "writeFileTemporary",
+            argumentsJson: '{"fileName":"out.txt","content":"数据"}',
+            callId: "call-write",
+          },
+          toolCallsFinish,
+        ],
+      ],
+      escalationMessages,
+      sessionManager: new SessionAuthorizationManager(),
+    });
+    void scheduler.start();
+    await waitForCondition(
+      () => escalationMessages.length > 0,
+      5_000,
+      "权限升级消息",
+    );
+    const chainBefore = await taskStore.readTaskChain(missionId);
+    expect(chainBefore?.tasks[0]?.status).toBe("blocked");
+
+    // 用户拒绝 ⇒ fail 指令：任务判负（终态），不再悬挂
+    const assistScheduler = scheduler as AssistScheduler;
+    assistScheduler.handleInstruction(
+      JSON.stringify({
+        action: "fail",
+        taskId: "T-001",
+        reason: "用户拒绝了权限裁决",
+      }),
+    );
+    await waitForCondition(
+      async () =>
+        (await taskStore.readTaskChain(missionId))?.tasks.find(
+          (task) => task.id === "T-001",
+        )?.status === "failed",
+      5_000,
+      "任务判负",
+    );
+    await waitForCondition(
+      () =>
+        escalationMessages.some(
+          (message) =>
+            message.includes("判负") && message.includes("用户拒绝了权限裁决"),
+        ),
+      3_000,
+      "判负升级消息",
+    );
+    // 重复（迟到的）fail 指令：幂等，不得产生"未能应用"升级
+    const escalationCountBefore = escalationMessages.length;
+    assistScheduler.handleInstruction(
+      JSON.stringify({ action: "fail", taskId: "T-001", reason: "重复拒绝" }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(
+      escalationMessages
+        .slice(escalationCountBefore)
+        .some((message) => message.includes("fail 未能应用")),
+    ).toBe(false);
+    await scheduler.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+
   it("无法解析的指令升级回用户", async () => {
     const tasks = [makeTask("T-001")];
     const missionId = "mission-bad-instruction";
