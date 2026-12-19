@@ -170,3 +170,14 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
 4. 文件按职责拆，不按行数切；单文件软 800 / 硬 1500；装配点集中且唯一；
 5. 公共入口到实现 ≤3 跳，禁止纯透传包装；
 6. 每阶段做一次"新人走查"：不熟悉该模块的人按 README/API 完成一次小改动。
+
+
+## 7. P1 进度（拆分 public-sdk.ts，逐刀进行）
+
+- 第 1 刀（2026-12-19）：从 `public-sdk.ts` 抽出 3 个主 Agent 交互方法到新子门面
+  `public-sdk-facets/main-agent-facet.ts`（`planSecondaryTasks`、`runMainAgentDecision`、`submitMainAgentReply`），
+  公共签名与方法行为逐字保留；facade 方法改为一行委派；`public-sdk.ts` 9,522 → 9,394 行。
+  - 子门面使用窄接口 `MainAgentFacetRuntime`（不 import application 层，保持 facets 单向依赖）；
+  - 验证：typecheck 0、`verify:decoupling-imports` 通过、5 个相关测试文件 17 tests 通过。
+- 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
+  `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。

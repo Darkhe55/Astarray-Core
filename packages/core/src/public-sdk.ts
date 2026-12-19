@@ -319,6 +319,7 @@ import { GuidanceFacet } from "./public-sdk-facets/guidance-facet.js";
 import { PreservationFacet } from "./public-sdk-facets/preservation-facet.js";
 import { AccuracyFacet } from "./public-sdk-facets/accuracy-facet.js";
 import { VerificationFacet } from "./public-sdk-facets/verification-facet.js";
+import { MainAgentFacet } from "./public-sdk-facets/main-agent-facet.js";
 import { SettingsFacet } from "./public-sdk-facets/settings-facet.js";
 import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
@@ -4348,6 +4349,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private preservationFacetInstance: PreservationFacet | null = null;
   private accuracyFacetInstance: AccuracyFacet | null = null;
   private verificationFacetInstance: VerificationFacet | null = null;
+  /** 主 Agent 交互子门面（2026-12-19，拆分自本类）。 */
+  private mainAgentFacetInstance: MainAgentFacet | null = null;
   private settingsFacetInstance: SettingsFacet | null = null;
   private crossProjectFacetInstance: CrossProjectFacet | null = null;
 
@@ -4854,6 +4857,22 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** P2 续：人工核验子门面的窄接口装配（首次构造后缓存）。 */
+  private createMainAgentFacet(): MainAgentFacet {
+    if (this.mainAgentFacetInstance === null) {
+      this.mainAgentFacetInstance = new MainAgentFacet({
+        assertOpen: () => this.assertOpen(),
+        requireSession: (sessionId: string) => {
+          this.requireSession(sessionId);
+        },
+        runtime: this.runtime,
+        stateDirectory: this.stateDirectory,
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.mainAgentFacetInstance;
+  }
+
   private createVerificationFacet(): VerificationFacet {
     if (this.verificationFacetInstance === null) {
       this.verificationFacetInstance = new VerificationFacet({
@@ -6508,76 +6527,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       readonly outputSummary: string;
     }>;
   }): Promise<{ readonly missionIdentifier: string; readonly taskIdentifier: string }> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
-    }
-    const { randomUUID } = await import("node:crypto");
-    const { writeAtomicJson } = await import("./infra/atomic-json.js");
-    const missionIdentifier = "mission-main-" + randomUUID().slice(0, 8);
-    const nowIso = new Date().toISOString();
-    const missionDirectory = path.join(this.stateDirectory, "missions", missionIdentifier);
-    await fs.mkdir(missionDirectory, { recursive: true });
-    await writeAtomicJson(path.join(missionDirectory, "summary.json"), {
-      schemaVersion: 1,
-      missionId: missionIdentifier,
-      mode: "assist",
-      prompt: input.prompt,
-      createdAtIso: nowIso,
-      status: "done",
-      statusUpdatedAtIso: nowIso,
-      /** COMM-ENVELOPE P0：主回合 mission 的 prompt 就是用户原文，来源显式落盘。 */
-      origin: { kind: "user" },
-      ...(input.projectIdentifier === undefined
-        ? {}
-        : { projectIdentifier: input.projectIdentifier }),
-      ...(input.conversationIdentifier === undefined
-        ? {}
-        : { conversationIdentifier: input.conversationIdentifier }),
-      taskPlanningOutcome: "legacy-single-node",
-    });
-    const historyStore = new RunHistoryStore({ baseDirectory: this.stateDirectory });
-    for (const toolEvent of input.toolEvents ?? []) {
-      await historyStore.appendEvent({
-        missionIdentifier,
-        event: {
-          eventIdentifier:
-            "main-tool:" + missionIdentifier + ":" + toolEvent.toolName + ":" + nowIso,
-          kind: toolEvent.result === "success" ? "tool-call" : "tool-failure",
-          recordedAtIso: nowIso,
-          payloadJson: JSON.stringify(
-            toolEvent.result === "success"
-              ? { toolName: toolEvent.toolName, outputText: toolEvent.outputSummary }
-              : { toolName: toolEvent.toolName, failureReason: toolEvent.outputSummary },
-          ),
-        },
-      });
-    }
-    let interimSequence = 0;
-    for (const interim of input.interimReplies ?? []) {
-      interimSequence += 1;
-      await historyStore.appendEvent({
-        missionIdentifier,
-        event: {
-          eventIdentifier:
-            "main-interim:" + missionIdentifier + ":" + nowIso + ":" + interimSequence,
-          kind: "model-note",
-          recordedAtIso: nowIso,
-          payloadJson: JSON.stringify({ text: interim.text, kind: interim.kind, interim: true }),
-        },
-      });
-    }
-    await historyStore.appendEvent({
-      missionIdentifier,
-      event: {
-        eventIdentifier: "main-reply:" + missionIdentifier + ":" + nowIso,
-        kind: "model-note",
-        recordedAtIso: nowIso,
-        payloadJson: JSON.stringify({ text: input.replyText }),
-      },
-    });
-    return { missionIdentifier, taskIdentifier: "main-reply-" + missionIdentifier };
+    return await this.createMainAgentFacet().submitMainAgentReply(input);
   }
   /**
    * 2026-12-02（S2）：主 Agent 只读会话回合。
@@ -6607,29 +6557,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       readonly outputSummary: string;
     }>;
   }> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    return await this.runtime.controller.runMainAgentDecision(input.prompt, {
-      ...(input.projectIdentifier === undefined
-        ? {}
-        : { projectIdentifier: input.projectIdentifier }),
-      ...(input.conversationIdentifier === undefined
-        ? {}
-        : { requestedConversationIdentifier: input.conversationIdentifier }),
-      ...(input.agentInstanceId === undefined
-        ? {}
-        : { agentInstanceId: input.agentInstanceId }),
-      ...(input.conversationContext === undefined
-        ? {}
-        : { conversationContext: input.conversationContext }),
-      ...(input.onInterimReply === undefined
-        ? {}
-        : { deliverInterimReply: input.onInterimReply }),
-      ...(input.cancellationSignal === undefined
-        ? {}
-        : { cancellationSignal: input.cancellationSignal }),
-      ...(input.planningLayer === undefined ? {} : { planningLayer: input.planningLayer }),
-    });
+    return await this.createMainAgentFacet().runMainAgentDecision(input);
   }
   /**
    * 2026-12-03：从本会话的真实 mission 记录构造最近几轮上下文。
@@ -6780,63 +6708,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       readonly thinkingIntensity?: DelegatedThinkingIntensity;
     }>
   > {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    const planning = await this.runtime.controller.runAgentPlanningTurn({
-      agentInstanceId: input.agentInstanceId,
-      systemPrompt:
-        "你是次级 Agent。把上级任务细化成可执行子任务，不要自己执行。" +
-        "只输出一行 JSON：{\"tasks\":[{\"description\":\"子任务说明\",\"targetTertiaryAgentInstanceIdentifier\":\"三级标识或空\",\"allowedToolNames\":[\"工具名\"],\"thinkingIntensity\":\"quick|standard|deep\"}]}。" +
-        "工具名必须来自你已知的工具目录；不要编造。" +
-        "thinkingIntensity 按子任务难度自分配：简单检索用 quick、常规用 standard、复杂攻坚用 deep；拿不准就写 standard。",
-      userPrompt: input.description,
-      /** COMM-ENVELOPE P2：来源透传（派发 ⇒ 提供方消息加来源头）。 */
-      ...(input.promptOrigin === undefined ? {} : { promptOrigin: input.promptOrigin }),
-    });
-    const answer = planning.answerText;
-    try {
-      const start = answer.indexOf("{");
-      const end = answer.lastIndexOf("}");
-      if (start < 0 || end <= start) return [];
-      const parsed = JSON.parse(answer.slice(start, end + 1)) as { tasks?: unknown };
-      if (!Array.isArray(parsed.tasks)) return [];
-      return parsed.tasks
-        .filter(
-          (task): task is {
-            description: string;
-            targetTertiaryAgentInstanceIdentifier?: string;
-            allowedToolNames?: ReadonlyArray<string>;
-            thinkingIntensity?: unknown;
-          } =>
-            typeof task === "object" &&
-            task !== null &&
-            typeof (task as { description?: unknown }).description === "string" &&
-            ((task as { description: string }).description.trim() !== ""),
-        )
-        .map((task) => {
-          const thinkingIntensity = parseDelegatedThinkingIntensity(task.thinkingIntensity);
-          return {
-            description: task.description,
-            ...(typeof task.targetTertiaryAgentInstanceIdentifier === "string" &&
-            task.targetTertiaryAgentInstanceIdentifier.trim() !== ""
-              ? {
-                  targetTertiaryAgentInstanceIdentifier:
-                    task.targetTertiaryAgentInstanceIdentifier.trim(),
-                }
-              : {}),
-            ...(Array.isArray(task.allowedToolNames)
-              ? {
-                  allowedToolNames: task.allowedToolNames.filter(
-                    (name): name is string => typeof name === "string",
-                  ),
-                }
-              : {}),
-            ...(thinkingIntensity === undefined ? {} : { thinkingIntensity }),
-          };
-        });
-    } catch {
-      return [];
-    }
+    return await this.createMainAgentFacet().planSecondaryTasks(input);
   }
   /**
    * 2026-12-03：显式管理/通信命令的确定性通道。
