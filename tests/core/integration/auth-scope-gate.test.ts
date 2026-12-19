@@ -305,3 +305,49 @@ describe("AUTH-SCOPE-03 范围授权门禁", () => {
     }
   }, 60_000);
 });
+
+describe("GUI-ACCEPT-2026-12-19 闭合工具范围豁免", () => {
+  it("task-state-write（replyToTaskPublisher/closeCentralTask）豁免路径范围预留，直接触达内层工具", async () => {
+    const { gate, superiorCalls } = createGate({
+      mode: "devolve",
+      configuredDecision: "allow",
+    });
+    const { port, executionCount } = createCountingToolPort();
+    const gated = new ScopeGatedToolPort(port, gate);
+    for (const toolName of ["replyToTaskPublisher", "closeCentralTask"]) {
+      const result = await gated.execute(
+        toolName,
+        "{}",
+        "call-" + toolName,
+        new AbortController().signal,
+      );
+      // 豁免 ⇒ 不进入预留/裁决，内层真实执行。
+      expect(result.kind).toBe("success");
+    }
+    expect(executionCount()).toBe(2);
+    // 不得产生上级裁决调用（路径范围解析对无路径操作是类目错误）。
+    expect(superiorCalls).toEqual([]);
+  });
+
+  it("对照：有路径的写入仍走范围预留（豁免不误伤正常门禁）", async () => {
+    const { gate, superiorCalls } = createGate({
+      mode: "devolve",
+      configuredDecision: "allow",
+      superiorApproval: async () => ({
+        isApproved: true,
+        approvedByAgentInstanceId: "sup-1",
+      }),
+    });
+    const { port, executionCount } = createCountingToolPort();
+    const gated = new ScopeGatedToolPort(port, gate);
+    const result = await gated.execute(
+      "createProjectFile",
+      JSON.stringify({ filePath: path.join(projectRoot.rootPath, "a.txt") }),
+      "call-write",
+      new AbortController().signal,
+    );
+    expect(result.kind).toBe("success");
+    expect(executionCount()).toBe(1);
+    void superiorCalls;
+  });
+});
