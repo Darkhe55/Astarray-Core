@@ -228,8 +228,9 @@ describe("厂商原生搜索注入", () => {
     expect(serverTool?.["max_uses"]).toBe(3);
 
     const without = buildMessagesRequestBody(agentRunInput, "claude", 1024) as {
-      tools: Array<Record<string, unknown>>;
+      /** 2026-12-19 空工具面契约：无工具时整个字段省略，按缺省空数组处理。 */
+      tools?: Array<Record<string, unknown>>;
     };
-    expect(without.tools.some((tool) => tool["type"] === "web_search_20250305")).toBe(false);
+    expect((without.tools ?? []).some((tool) => tool["type"] === "web_search_20250305")).toBe(false);
   });
 });

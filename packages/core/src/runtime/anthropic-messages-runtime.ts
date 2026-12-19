@@ -610,6 +610,26 @@ export function buildMessagesRequestBody(
   const systemText = [agentRunInput.systemPrompt, ...guidanceTexts]
     .filter((text) => text.trim() !== "")
     .join("\n\n");
+  const toolPayload = [
+    ...agentRunInput.availableToolDescriptors.map((descriptor: ToolDescriptor) => ({
+      name: descriptor.name,
+      description: descriptor.summary,
+      input_schema: descriptor.inputSchema ?? { type: "object", properties: {} },
+    })),
+    /**
+     * WEB-SEARCH-01：厂商原生搜索（server 端工具，无 input_schema——由 Anthropic 执行）。
+     * max_uses 限定单次回答的搜索次数，对应设置里的「默认调用设置」。
+     */
+    ...(vendorWebSearch === undefined
+      ? []
+      : [
+          {
+            type: "web_search_20250305",
+            name: "web_search",
+            max_uses: vendorWebSearch.maximumSearchUses,
+          },
+        ]),
+  ];
   return {
     model,
     max_tokens: maxTokens,
@@ -623,27 +643,11 @@ export function buildMessagesRequestBody(
       },
       ...convertPriorMessagesToAnthropicMessages(agentRunInput.toolResultMessages ?? []),
     ],
-    tools: [
-      ...agentRunInput.availableToolDescriptors.map((descriptor: ToolDescriptor) => ({
-        name: descriptor.name,
-        description: descriptor.summary,
-        input_schema: descriptor.inputSchema ?? { type: "object", properties: {} },
-      })),
-      /**
-       * WEB-SEARCH-01：厂商原生搜索（server 端工具，无 input_schema——由 Anthropic 执行）。
-       * max_uses 限定单次回答的搜索次数，对应设置里的「默认调用设置」。
-       */
-      ...(vendorWebSearch === undefined
-        ? []
-        : [
-            {
-              type: "web_search_20250305",
-              name: "web_search",
-              max_uses: vendorWebSearch.maximumSearchUses,
-            },
-          ]),
-    ],
-    tool_choice: { type: "auto" },
+    /**
+     * 2026-12-19：与 OpenAI 兼容端点同规——工具面为空时整个省略
+     * tools / tool_choice 字段（空数组属非法请求形态，不是"无工具"）。
+     */
+    ...(toolPayload.length === 0 ? {} : { tools: toolPayload, tool_choice: { type: "auto" } }),
   };
 }
 

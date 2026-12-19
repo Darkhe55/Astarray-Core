@@ -468,6 +468,16 @@ function buildChatRequestBody(
   maxTokens?: number,
   vendorWebSearch?: { maximumSearchUses: number },
 ): unknown {
+  const toolPayload = agentRunInput.availableToolDescriptors.map(
+    (descriptor: ToolDescriptor) => ({
+      type: "function",
+      function: {
+        name: descriptor.name,
+        description: descriptor.summary,
+        parameters: descriptor.inputSchema,
+      },
+    }),
+  );
   return {
     model,
     ...(maxTokens === undefined || maxTokens <= 0 ? {} : { max_tokens: maxTokens }),
@@ -493,17 +503,18 @@ function buildChatRequestBody(
       },
       ...(agentRunInput.toolResultMessages ?? []),
     ],
-    tools: agentRunInput.availableToolDescriptors.map(
-      (descriptor: ToolDescriptor) => ({
-        type: "function",
-        function: {
-          name: descriptor.name,
-          description: descriptor.summary,
-          parameters: descriptor.inputSchema,
-        },
-      }),
-    ),
-    tool_choice: agentRunInput.toolChoice ?? "auto",
+    /**
+     * 2026-12-19（用户实测：无工具 Agent 接收派发被 Provider HTTP 400 拒绝）：
+     * 「tools array cannot be empty; omit the field entirely to disable tool use」。
+     * 工具面为空时必须**整个省略** tools / tool_choice 字段——
+     * 部分 OpenAI 兼容端点（如 unisound）把空数组当非法请求，而不是"无工具"。
+     */
+    ...(toolPayload.length === 0
+      ? {}
+      : {
+          tools: toolPayload,
+          tool_choice: agentRunInput.toolChoice ?? "auto",
+        }),
   };
 }
 
