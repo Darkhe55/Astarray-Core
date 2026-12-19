@@ -6685,6 +6685,20 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         continue;
       }
       if (summary["conversationIdentifier"] !== conversationIdentifier) continue;
+      /**
+       * 2026-12-19（用户实测：新项目的新 Agent 注入旧项目历史）：
+       * 会话标识可能跨项目误传（GUI 切到无任务的新项目时残留旧会话标识），
+       * 只按会话过滤会把旧项目的 mission 历史带进新项目。
+       * 调用方给了项目标识时，summary 显式属于**别的**项目 ⇒ 排除；
+       * 缺 projectIdentifier 字段的旧数据按原行为保留（无法归因，不臆断）。
+       */
+      if (
+        projectIdentifier !== undefined &&
+        typeof summary["projectIdentifier"] === "string" &&
+        summary["projectIdentifier"] !== projectIdentifier
+      ) {
+        continue;
+      }
       const prompt = typeof summary["prompt"] === "string" ? summary["prompt"] : "";
       if (prompt.trim() === "") continue;
       let reply = "";
