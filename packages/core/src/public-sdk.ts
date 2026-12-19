@@ -320,6 +320,7 @@ import { PreservationFacet } from "./public-sdk-facets/preservation-facet.js";
 import { AccuracyFacet } from "./public-sdk-facets/accuracy-facet.js";
 import { VerificationFacet } from "./public-sdk-facets/verification-facet.js";
 import { MainAgentFacet } from "./public-sdk-facets/main-agent-facet.js";
+import { CollaborationFacet } from "./public-sdk-facets/collaboration-facet.js";
 import { SettingsFacet } from "./public-sdk-facets/settings-facet.js";
 import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
@@ -4351,6 +4352,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private verificationFacetInstance: VerificationFacet | null = null;
   /** 主 Agent 交互子门面（2026-12-19，拆分自本类）。 */
   private mainAgentFacetInstance: MainAgentFacet | null = null;
+  /** 协作请求子门面（2026-12-19，拆分自本类）。 */
+  private collaborationFacetInstance: CollaborationFacet | null = null;
   private settingsFacetInstance: SettingsFacet | null = null;
   private crossProjectFacetInstance: CrossProjectFacet | null = null;
 
@@ -4857,6 +4860,18 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** P2 续：人工核验子门面的窄接口装配（首次构造后缓存）。 */
+  private createCollaborationFacet(): CollaborationFacet {
+    if (this.collaborationFacetInstance === null) {
+      this.collaborationFacetInstance = new CollaborationFacet({
+        stateDirectory: this.stateDirectory,
+        getCrossProjectAuthorizationStore: async () => await this.getCrossProjectAuthorizationStore(),
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.collaborationFacetInstance;
+  }
+
   private createMainAgentFacet(): MainAgentFacet {
     if (this.mainAgentFacetInstance === null) {
       this.mainAgentFacetInstance = new MainAgentFacet({
@@ -8064,63 +8079,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly sourceProjectIdentifier?: string | null;
     readonly targetProjectIdentifier?: string | null;
   }): Promise<CollaborationRequestOutcome> {
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError(
-        "missing-state-directory",
-        "未配置状态目录：无法发送协作请求",
-      );
-    }
-    const registry = new AgentCreationRegistry({ stateDirectory: this.stateDirectory });
-    return sendCollaborationRequest(
-      {
-        inboxStore: new CollaborationInboxStore({ baseDirectory: this.stateDirectory }),
-        authorizationStore: await this.getCrossProjectAuthorizationStore(),
-        transport: new CollaborationOutboxTransport({ baseDirectory: this.stateDirectory }),
-        isRecipientKnown: async (agentInstanceId) => {
-          const record = await registry.getRecord(agentInstanceId);
-          return record !== null && record.recycledAtIso === null;
-        },
-        uniqueParentOf: async (agentInstanceId) => {
-          const record = await registry.getRecord(agentInstanceId);
-          return record?.createdByAgentInstanceId ?? null;
-        },
-      },
-      {
-        senderAgentInstanceId: input.senderAgentInstanceIdentifier,
-        ...(input.senderRole === null || input.senderRole === undefined
-          ? {}
-          : { senderRole: input.senderRole }),
-        recipientAgentInstanceId: input.recipientAgentInstanceIdentifier,
-        taskIdentifier: input.taskIdentifier,
-        summary: input.summary,
-        nowIso: new Date().toISOString(),
-        projectScope: input.projectScope,
-        ...(input.missionIdentifier === null || input.missionIdentifier === undefined
-          ? {}
-          : { missionIdentifier: input.missionIdentifier }),
-        ...(input.requestIdentifier === null || input.requestIdentifier === undefined
-          ? {}
-          : { requestIdentifier: input.requestIdentifier }),
-        ...(input.replyToMessageIdentifier === null ||
-        input.replyToMessageIdentifier === undefined
-          ? {}
-          : { replyToMessageIdentifier: input.replyToMessageIdentifier }),
-        ...(input.artifactReferences === undefined
-          ? {}
-          : { artifactReferences: input.artifactReferences }),
-        ...(input.authorizationIdentifier === null || input.authorizationIdentifier === undefined
-          ? {}
-          : { authorizationIdentifier: input.authorizationIdentifier }),
-        ...(input.sourceProjectIdentifier === null ||
-        input.sourceProjectIdentifier === undefined
-          ? {}
-          : { sourceProjectIdentifier: input.sourceProjectIdentifier }),
-        ...(input.targetProjectIdentifier === null ||
-        input.targetProjectIdentifier === undefined
-          ? {}
-          : { targetProjectIdentifier: input.targetProjectIdentifier }),
-      },
-    );
+    return await this.createCollaborationFacet().sendCollaborationRequest(input);
   }
 
   /**

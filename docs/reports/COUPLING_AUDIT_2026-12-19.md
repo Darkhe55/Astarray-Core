@@ -179,5 +179,9 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   公共签名与方法行为逐字保留；facade 方法改为一行委派；`public-sdk.ts` 9,522 → 9,394 行。
   - 子门面使用窄接口 `MainAgentFacetRuntime`（不 import application 层，保持 facets 单向依赖）；
   - 验证：typecheck 0、`verify:decoupling-imports` 通过、5 个相关测试文件 17 tests 通过。
+- 第 2 刀（2026-12-19）：抽出 `sendCollaborationRequest` 到新子门面
+  `public-sdk-facets/collaboration-facet.ts`（host：stateDirectory / getCrossProjectAuthorizationStore /
+  createPublicError）；`public-sdk.ts` 9,394 → 9,353 行；
+  验证：typecheck 0、verify:decoupling-imports 通过、5 files / 21 tests 通过（含 public-sdk-surface-guard）。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。
