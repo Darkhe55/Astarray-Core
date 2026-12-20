@@ -226,6 +226,15 @@ export function isExecutionRefusalErrorCode(errorCode: string): boolean {
      * 单次授权烧成 requires-reconciliation，重试恒拒）。
      */
     errorCode === "execution-request-invalid" ||
+    /**
+     * V4-#1（2026-12-20）：执行环境未登记 / 无可用隔离后端，均发生在
+     * `start()` 的副作用通道之前（环境查表/后端探测 ⇒ 抛错，尚未写执行记录、
+     * 未启动任何进程），与参数校验失败同属前置拒绝——单次授权必须可恢复
+     * （V4 实测：模型第一次猜错环境名把已批授权烧成 requires-reconciliation，
+     * 修正环境名后重试恒被「授权已被消费」拒绝）。
+     */
+    errorCode === "execution-environment-not-found" ||
+    errorCode === "execution-backend-unsupported" ||
     errorCode === "auth-scope-awaiting-user-authorization" ||
     errorCode === "auth-scope-denied"
   );

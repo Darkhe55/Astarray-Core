@@ -330,17 +330,44 @@ describe("V3-#1：processExecution 参数协议与授权恢复", () => {
     expect(captured.startRequest?.["reason"]).toBe("运行脚本验证");
   });
 
-  it("⑤ taskSequenceStatus 缺省 sequenceId ⇒ 查询本人中心序列", async () => {
-    const captured: { sequenceId?: string } = {};
+  it("⑤ taskSequenceStatus 缺省 sequenceId ⇒ 按本人名下真实序列解析（V4-#2 起）", async () => {
+    /**
+     * 契约变化（V4-#2，2026-12-20）：缺省不再合成 `central-<agentId>`
+     * （那是中央任务存储命名，版本化序列库里恒不存在）；
+     * 改为 `getDefaultSnapshot` 按 owner 解析名下真实序列；
+     * `central-<本人>` 别名同样路由到缺省解析，显式其它序列仍走 getSnapshot。
+     */
+    const captured: { defaultCalls: number; snapshotSequenceId?: string } = { defaultCalls: 0 };
     const context = await buildContext({
       taskSequenceStatusController: {
+        getDefaultSnapshot: async () => {
+          captured.defaultCalls += 1;
+          return { sequenceId: "task-sequence", tasks: [] };
+        },
         getSnapshot: async (input: { sequenceId: string }) => {
-          captured.sequenceId = input.sequenceId;
+          captured.snapshotSequenceId = input.sequenceId;
           return { sequenceId: input.sequenceId, tasks: [] };
         },
       },
     });
     await executeBuiltinTool("taskSequenceStatus", "{}", context);
-    expect(captured.sequenceId).toBe("central-" + AGENT_ID);
+    expect(captured.defaultCalls).toBe(1);
+    expect(captured.snapshotSequenceId).toBeUndefined();
+    /** central-<本人> 别名 ⇒ 同一缺省解析。 */
+    await executeBuiltinTool(
+      "taskSequenceStatus",
+      JSON.stringify({ sequenceId: "central-" + AGENT_ID }),
+      context,
+    );
+    expect(captured.defaultCalls).toBe(2);
+    expect(captured.snapshotSequenceId).toBeUndefined();
+    /** 显式其它序列 ⇒ 仍走 getSnapshot 原路径。 */
+    await executeBuiltinTool(
+      "taskSequenceStatus",
+      JSON.stringify({ sequenceId: "sequence-explicit" }),
+      context,
+    );
+    expect(captured.defaultCalls).toBe(2);
+    expect(captured.snapshotSequenceId).toBe("sequence-explicit");
   });
 });

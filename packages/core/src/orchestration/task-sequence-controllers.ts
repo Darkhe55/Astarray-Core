@@ -718,6 +718,46 @@ export class TaskSequenceStatusController {
   }
 
   /**
+   * V4-#2（2026-12-20）：sequenceId 缺省 ⇒ 解析**调用方名下真实存在的序列**。
+   *
+   * 背景：V3-#1 的缺省 `central-<agentId>` 是中央任务存储（CentralTaskStore）
+   * 的命名约定，版本化序列库里各 Agent 的实际序列名并不遵循它——
+   * 持久 Worker 的工作序列叫 `task-sequence`、次级 Agent 的用户任务序列叫
+   * `sequence-<agentId>` ⇒ 缺省查询恒报「序列不存在」（V4 实测
+   * `central-worker:mission-...:persistent:1` 断点）。
+   *
+   * 解析规则（确定性、可解释）：名下恰好一个序列 ⇒ 用之；多个 ⇒ 优先
+   * `task-sequence`（持久 Worker 工作序列），否则取 revision 最高者；
+   * 零个 ⇒ 如实报「名下没有任务序列」（区别于「指定序列不存在」）。
+   * 读取范围仍限定本人序列，缺省不扩大任何可见面。
+   */
+  async getDefaultSnapshot(input: {
+    ownerAgentInstanceId: string;
+    viewer: ActorIdentity;
+  }): Promise<AgentTaskSequenceSnapshot> {
+    const ownSequences = (await this.store.listAllSequences()).filter(
+      (entry) => entry.ownerAgentInstanceId === input.ownerAgentInstanceId,
+    );
+    let chosen = ownSequences[0];
+    if (ownSequences.length > 1) {
+      chosen =
+        ownSequences.find((entry) => entry.sequence.sequenceId === "task-sequence") ??
+        [...ownSequences].sort((a, b) => b.sequence.revision - a.sequence.revision)[0];
+    }
+    if (chosen === undefined) {
+      throw new DomainError(
+        "task-sequence-not-found",
+        `本 Agent 名下没有任何任务序列（owner: ${input.ownerAgentInstanceId}）`,
+      );
+    }
+    return this.getSnapshot({
+      ownerAgentInstanceId: input.ownerAgentInstanceId,
+      sequenceId: chosen.sequence.sequenceId,
+      viewer: input.viewer,
+    });
+  }
+
+  /**
    * ALIGN-02-03（2026-10-28）：只读选出"这一轮该派的工作单元"。
    *
    * 与 `getSnapshot` 同一条鉴权口径（用户或序列 owner）；只读，不改 revision。

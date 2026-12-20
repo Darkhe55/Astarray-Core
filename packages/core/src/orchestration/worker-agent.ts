@@ -1402,6 +1402,7 @@ export function buildWorkerSystemPrompt(
           "- 工具连续失败达到阈值时上报失败；任务信息不足时上报模糊；完成后上报成功摘要。",
           ...(task.toolNames.includes("processExecution")
             ? [
+                "- processExecution 的 start 需要已登记的执行环境：environmentIdentifier + executableIdentifier 都来自环境登记表，不要猜测环境名；报「未登记的执行环境」时，从错误给出的已登记列表中选择，或先用 proposeEnvironment 提案新环境（经批准登记）后再执行。",
                 "- 执行命令非 0 时：读取 stdout/stderr，定位并修复脚本或输入，然后重跑；不要仅凭一次失败就放弃。",
                 "- 每次重跑都要说明改了什么、为什么；只有达到失败阈值或无法继续时才上报失败。",
               ]

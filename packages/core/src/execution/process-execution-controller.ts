@@ -321,9 +321,20 @@ export class ProcessExecutionController {
       input.request.environmentIdentifier,
     );
     if (environmentEntry === null) {
+      /**
+       * V4-#1（2026-12-20）：报错必须**可恢复**——给出已登记环境清单与
+       * 提案入口，否则模型只能瞎猜环境名（V4 实测猜「sandbox」连错）。
+       */
+      const registeredIdentifiers = this.environmentRegistry
+        .list()
+        .map((entry) => entry.policy.environmentIdentifier);
       throw new DomainError(
         "execution-environment-not-found",
-        `未登记的执行环境：${input.request.environmentIdentifier}（不得临时创建环境）`,
+        `未登记的执行环境：${input.request.environmentIdentifier}（不得临时创建环境）。` +
+          (registeredIdentifiers.length === 0
+            ? "当前没有任何已登记环境；"
+            : `已登记环境：${registeredIdentifiers.join("、")}；`) +
+          "如需新环境，请先用 proposeEnvironment 提交环境提案（经批准后登记）再执行。",
       );
     }
     const executableEntryPoint =

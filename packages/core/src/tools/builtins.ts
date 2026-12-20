@@ -610,8 +610,16 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
           type: "string",
           enum: ["start", "status", "readOutput", "cancel"],
         },
-        environmentIdentifier: { type: "string" },
-        executableIdentifier: { type: "string" },
+        environmentIdentifier: {
+          type: "string",
+          description:
+            "已登记的执行环境标识（start 必需）。可用值来自环境登记表；未登记时用 proposeEnvironment 提案新环境（经批准登记）后再执行。",
+        },
+        executableIdentifier: {
+          type: "string",
+          description:
+            "环境内已登记的可执行标识（start 必需），例如环境登记表中 executableIdentifiers 的键。",
+        },
         arguments: { type: "array", items: { type: "string" } },
         workingDirectory: { type: "string" },
         timeoutMilliseconds: { type: "number" },
@@ -1062,31 +1070,44 @@ export async function executeBuiltinTool(
     }
     case "taskSequenceStatus": {
       /**
-       * V3-#1（2026-12-20）：sequenceId 缺省 ⇒ 本 Agent 的中心任务序列
-       * （`central-<agentInstanceId>`，装配层同名约定）。
+       * V3-#1（2026-12-20）：sequenceId 缺省 ⇒ 本 Agent 的任务序列。
        * 工具面 inputSchema 本就未把 sequenceId 列为必需，模型缺省调用
-       * 却被「缺失或非法」拒绝（V3 实测）；读取范围仍限定本人序列，
-       * 缺省不扩大任何可见面。
+       * 却被「缺失或非法」拒绝（V3 实测）。
+       *
+       * V4-#2（2026-12-20）：缺省解析改为**调用方名下真实存在的序列**
+       * （`getDefaultSnapshot`）——持久 Worker 的工作序列叫 `task-sequence`、
+       * 次级 Agent 的用户任务序列叫 `sequence-<agentId>`，此前的
+       * `central-<agentId>` 缺省在版本化序列库里恒不存在（V4 实测断点）。
+       * 兼容：模型从中央任务上下文抄来的 `central-<本人>` 视为同一缺省。
+       * 读取范围仍限定本人序列，缺省不扩大任何可见面。
        */
       const rawSequenceId = args["sequenceId"];
       if (rawSequenceId !== undefined && typeof rawSequenceId !== "string") {
         throw new Error("taskSequenceStatus 参数 sequenceId 非法");
       }
-      const sequenceId =
-        rawSequenceId ?? "central-" + executionContext.requestingAgentInstanceId;
+      const legacyCentralAlias = "central-" + executionContext.requestingAgentInstanceId;
       // 身份由 harness 注入：Agent 只能查看自己的序列（owner = 当前 Agent 实例）。
       const statusController = executionContext.taskSequenceStatusController;
       if (statusController === null || statusController === undefined) {
         throw new Error("taskSequenceStatus 控制面未装配");
       }
-      const snapshot = await statusController.getSnapshot({
-        ownerAgentInstanceId: executionContext.requestingAgentInstanceId,
-        sequenceId,
-        viewer: {
-          sourceKind: "agent",
-          actorId: executionContext.requestingAgentInstanceId,
-        },
-      });
+      const snapshot =
+        rawSequenceId !== undefined && rawSequenceId !== legacyCentralAlias
+          ? await statusController.getSnapshot({
+              ownerAgentInstanceId: executionContext.requestingAgentInstanceId,
+              sequenceId: rawSequenceId,
+              viewer: {
+                sourceKind: "agent",
+                actorId: executionContext.requestingAgentInstanceId,
+              },
+            })
+          : await statusController.getDefaultSnapshot({
+              ownerAgentInstanceId: executionContext.requestingAgentInstanceId,
+              viewer: {
+                sourceKind: "agent",
+                actorId: executionContext.requestingAgentInstanceId,
+              },
+            });
       /**
        * 2026-11-21（用户裁决 A）：**同一读取出口**返回待处理协作请求。
        * 只读（不投递、不确认）；未装配端口时不输出该字段（旧行为不变）。
