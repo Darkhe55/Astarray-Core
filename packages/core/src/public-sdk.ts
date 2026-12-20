@@ -8976,6 +8976,30 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       return "failed";
     }
     /**
+     * 2026-12-20（V3-#2）：拒绝判负的收口识别——summary blocked 且任务链
+     * **全部终态**且含 failed ⇒ 映射为 failed（终态）。
+     *
+     * 与 R84 的边界：R84 保护的是"任务仍 blocked（可续跑）"的早停顿留；
+     * 拒绝判负（`failBlockedTask`）把任务落成 failed——它不是可续跑的停顿。
+     * 若不识别为终态，监视器永不到达终态 ⇒ 指令槽位不释放、排队消息永不
+     * 消费、GUI 挂「运行中」（V3 实测：Assist 拒绝后 summary=blocked +
+     * T-001=failed 停滞，后续消息只进 queuedOrder 无人派发）。
+     */
+    if (summaryStatus === "blocked") {
+      const chainTasks = missionStatus.taskChain?.tasks ?? [];
+      const allTerminal =
+        chainTasks.length > 0 &&
+        chainTasks.every(
+          (task) =>
+            task.status === "done" ||
+            task.status === "failed" ||
+            task.status === "cancelled",
+        );
+      if (allTerminal && chainTasks.some((task) => task.status === "failed")) {
+        return "failed";
+      }
+    }
+    /**
      * R84 修正（2026-10-31）：**不在此处把 blocked 当终态**。
      *
      * 早停续跑期间 mission 会短暂处于 blocked（`onMissionGateBlocked`），随后继续并完成；
