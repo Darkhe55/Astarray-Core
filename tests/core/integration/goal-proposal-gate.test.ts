@@ -1,7 +1,7 @@
 /**
  * AUDIT-REPAIR-01（2026-11-06）检查点 01：proposeGoal 不再绕过统一门禁。
  *
- * 反例：在 ponder（全拒）模式下，即使处理器存在也不得被调用；
+ * 反例：在 ponder（goal.propose 能力 deny）模式下，即使处理器存在也不得被调用；
  * 允许模式（devolve）下才进入处理器。这直接证明旧"旁路"已删除。
  */
 import { promises as fs } from "node:fs";

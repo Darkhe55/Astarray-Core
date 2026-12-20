@@ -140,7 +140,7 @@ const READ_ONLY_OPERATION_KINDS: ReadonlySet<OperationKind> = new Set([
  * GUI-ACCEPT-2026-12-19（2026-12-19）：`task-state-write`（replyToTaskPublisher /
  * closeCentralTask）同样**没有路径目标**——闭合与答复的授权依据是
  * ADR-0209 的完成证据门禁（闭合与答复绑定、完成收据、来源校验），
- * 加上权限引擎的 `task.close` 能力（Ponder profile 全 deny 在该层生效）。
+ * 加上权限引擎的 `task.close` 能力（Ponder profile 下 task.close 在该层 deny）。
  * 让闭合工具走"路径范围解析"是类目错误：targetPath 恒为 null ⇒ 恒落
  * S4-unknown ⇒ 恒需裁决 ⇒ 任何模式下闭环链都不通（真实验收实测）。
  */

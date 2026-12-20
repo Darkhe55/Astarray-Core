@@ -17,6 +17,7 @@ import { DomainError } from "../core/errors.js";
 import { AsyncMutex } from "../infra/async-mutex.js";
 import { PermissionCapabilityCatalog } from "./permission-capability-catalog.js";
 import type { PermissionDecision } from "./permission-capability-catalog.js";
+import { PONDER_READONLY_TOOL_NAMES } from "./local-tool-policy-engine.js";
 
 export const PERMISSION_PROFILE_SCHEMA_VERSION = 1;
 
@@ -96,6 +97,43 @@ export class PermissionProfileStore {
   buildBuiltinProfile(
     profileId: "ponder" | "assist" | "devolve",
   ): PermissionProfileDocument {
+    /**
+     * Ponder 只读白名单接线（V2-T2 / T06B）：白名单工具映射到的能力放行，
+     * 其余能力全 deny；与白名单共享能力的**非**白名单工具（登记清单、
+     * 环境提案、回访已关闭节点）在 toolDecisions 显式 deny —— 能力映射
+     * deny 是不可放宽的上限，显式 deny 只在上限内收紧。
+     * 有效放行集合必须恒等于 PONDER_READONLY_TOOL_NAMES（有漂移守卫测试）。
+     */
+    const ponderAllowedCapabilityIds = new Set<string>();
+    const ponderExplicitDeniedToolNames: string[] = [];
+    if (profileId === "ponder") {
+      const whitelist = new Set<string>(PONDER_READONLY_TOOL_NAMES);
+      const toolMappings = this.catalog.listToolMappings();
+      for (const mapping of toolMappings) {
+        if (!whitelist.has(mapping.toolName)) continue;
+        for (const capabilityId of mapping.capabilityIds) {
+          ponderAllowedCapabilityIds.add(capabilityId);
+        }
+      }
+      for (const actionMapping of this.catalog.listToolActionMappings()) {
+        if (!whitelist.has(actionMapping.toolName)) continue;
+        for (const capabilityIds of Object.values(actionMapping.actions)) {
+          for (const capabilityId of capabilityIds) {
+            ponderAllowedCapabilityIds.add(capabilityId);
+          }
+        }
+      }
+      for (const mapping of toolMappings) {
+        if (whitelist.has(mapping.toolName)) continue;
+        if (
+          mapping.capabilityIds.some((capabilityId) =>
+            ponderAllowedCapabilityIds.has(capabilityId),
+          )
+        ) {
+          ponderExplicitDeniedToolNames.push(mapping.toolName);
+        }
+      }
+    }
     const capabilityDecisions: Record<string, PermissionDecision> = {};
     for (const capability of this.catalog.listCapabilities()) {
       if (profileId === "devolve") {
@@ -103,8 +141,10 @@ export class PermissionProfileStore {
       } else if (profileId === "assist") {
         capabilityDecisions[capability.capabilityId] = capability.assistDefault;
       } else {
-        // Ponder：只允许本地只读白名单（全部 deny，白名单由执行层覆盖）
-        capabilityDecisions[capability.capabilityId] = "deny";
+        capabilityDecisions[capability.capabilityId] =
+          ponderAllowedCapabilityIds.has(capability.capabilityId)
+            ? "allow"
+            : "deny";
       }
     }
     const displayName =
@@ -121,7 +161,15 @@ export class PermissionProfileStore {
       revision: 1,
       catalogVersion: this.catalog.getCatalogVersion(),
       capabilityDecisions,
-      toolDecisions: {},
+      toolDecisions:
+        profileId === "ponder"
+          ? Object.fromEntries(
+              ponderExplicitDeniedToolNames.map((toolName) => [
+                toolName,
+                "deny" as const,
+              ]),
+            )
+          : {},
       fallbackDecision: "deny",
       frozenSignature:
         profileId === "ponder"

@@ -20,6 +20,7 @@ import {
 import type { PermissionProfileDocument } from "../../../packages/core/src/tools/permission-profile-store.js";
 import { CustomPermissionProfileController } from "../../../packages/core/src/tools/custom-permission-profile-controller.js";
 import { ConfigurablePermissionPolicyEngine } from "../../../packages/core/src/tools/configurable-permission-policy-engine.js";
+import { PONDER_READONLY_TOOL_NAMES } from "../../../packages/core/src/tools/local-tool-policy-engine.js";
 import { ToolRegistry } from "../../../packages/core/src/tools/registry.js";
 import type { ToolDescriptor } from "../../../packages/core/src/core/types.js";
 
@@ -146,8 +147,8 @@ describe("PermissionProfileStore（内置三组）", () => {
     return { store };
   }
 
-  it("Devolve 出厂全部 allow；Assist 独立矩阵；Ponder 全 deny + 签名冻结", () => {
-    const { store } = setup();
+  it("Devolve 出厂全部 allow；Assist 独立矩阵；Ponder 只读白名单 + 签名冻结", () => {
+    const { catalog, store } = makeStore();
     const devolve = store.buildBuiltinProfile("devolve");
     expect(
       Object.values(devolve.capabilityDecisions).every(
@@ -157,13 +158,74 @@ describe("PermissionProfileStore（内置三组）", () => {
     const assist = store.buildBuiltinProfile("assist");
     expect(assist.capabilityDecisions["project.destructive-mutate"]).toBe("deny");
     expect(assist.capabilityDecisions["project.read"]).toBe("allow");
+    /**
+     * V2-T2（2026-12-20）：Ponder 不再「全 deny」——
+     * 承载只读白名单的读取能力（project.read / task.read / git.read）放行，
+     * 其余能力全部 deny；共享能力的非白名单工具显式 deny。
+     */
     const ponder = store.buildBuiltinProfile("ponder");
-    expect(
-      Object.values(ponder.capabilityDecisions).every(
-        (decision) => decision === "deny",
+    const allowed = Object.entries(ponder.capabilityDecisions)
+      .filter(([, decision]) => decision === "allow")
+      .map(([capabilityId]) => capabilityId)
+      .sort();
+    const expectedAllowedCapabilities = [
+      ...new Set(
+        catalog
+          .listToolMappings()
+          .filter((mapping) =>
+            (PONDER_READONLY_TOOL_NAMES as readonly string[]).includes(
+              mapping.toolName,
+            ),
+          )
+          .flatMap((mapping) => mapping.capabilityIds),
       ),
-    ).toBe(true);
+    ].sort();
+    expect(allowed).toEqual(expectedAllowedCapabilities);
+    expect(allowed.length).toBeGreaterThan(0);
+    /** 白名单工具一个都不能少（未映射 ⇒ 静默掉队，这里拦住）。 */
+    for (const toolName of PONDER_READONLY_TOOL_NAMES) {
+      expect(catalog.isToolMapped(toolName)).toBe(true);
+    }
+    /** 与白名单共享能力的非白名单工具必须显式 deny（当前三个）。 */
+    expect(ponder.toolDecisions).toEqual({
+      recallClosedContext: "deny",
+      registerArtifactManifest: "deny",
+      proposeEnvironment: "deny",
+    });
     expect(ponder.frozenSignature).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("Ponder 漂移守卫：引擎裁决下的有效放行集合恒等于只读白名单", () => {
+    const { catalog, store } = makeStore();
+    const engine = new ConfigurablePermissionPolicyEngine({
+      catalog,
+      profileStore: store,
+    });
+    const ponder = store.buildBuiltinProfile("ponder");
+    const allowedToolNames = catalog
+      .listToolMappings()
+      .map((mapping) => mapping.toolName)
+      .filter(
+        (toolName) =>
+          engine.evaluateToolDecision({ toolName, profile: ponder }) === "allow",
+      )
+      .sort();
+    expect(allowedToolNames).toEqual(
+      [...PONDER_READONLY_TOOL_NAMES].sort(),
+    );
+    /** 写/执行/网络面全部保持 deny（V2-T2 安全边界不回退）。 */
+    for (const toolName of [
+      "createProjectFile",
+      "replaceFileContent",
+      "writeFileTemporary",
+      "processExecution",
+      "factVerification",
+      "webSearch",
+    ]) {
+      expect(
+        engine.evaluateToolDecision({ toolName, profile: ponder }),
+      ).toBe("deny");
+    }
   });
 
   it("Assist 与 Devolve 配置互不污染", () => {

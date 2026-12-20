@@ -4768,7 +4768,18 @@ export async function createApplicationRuntime(
       /** SEC-02-03（2026-10-28）：生产装配要求敏感策略存在，缺失即拒绝读取。 */
       requireSensitiveContentPolicy: true,
       readSuppressionLedger,
-      localToolPolicyEngine,
+      /**
+       * V2-T2（2026-12-20）：检索/Git 只读视图的本地策略引擎必须跟任务工作区走 ——
+       * 共享引擎绑定启动工作区，多项目任务根下 assertPonderReadonlyFilePath 全拒，
+       * searchProjectText 静默「未找到匹配」（gitReadonlyView 同理）。
+       */
+      localToolPolicyEngine:
+        input.workspaceRootPath === undefined
+          ? localToolPolicyEngine
+          : new LocalToolPolicyEngine({
+              workspaceBoundary: taskWorkspaceBoundary,
+              protectedStoragePolicy,
+            }),
       ponderGitRepositoryPath: taskWorkspaceBoundary.getWorkspaceRoot(),
       evidenceBundleBuilder,
       factVerificationClaimIdentifier: input.factVerificationClaimIdentifier,
