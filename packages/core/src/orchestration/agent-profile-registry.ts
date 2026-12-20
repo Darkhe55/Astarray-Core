@@ -119,6 +119,25 @@ export class AgentProfileRegistry {
   }
 
   /**
+   * 2026-12-20（A1 级联清理）：按项目硬删除档案记录（含已移出的），
+   * 返回被删除的实例标识列表。项目删除/运行历史重置时使用；
+   * 与 `remove`（软移出、保留历史）语义不同，调用方必须是清理路径。
+   */
+  async purgeByProject(projectIdentifier: string): Promise<ReadonlyArray<string>> {
+    const profiles = [...(await this.readAll())];
+    const removed = profiles
+      .filter((profile) => profile.projectIdentifier === projectIdentifier)
+      .map((profile) => profile.agentInstanceIdentifier);
+    if (removed.length === 0) return [];
+    const kept = profiles.filter((profile) => profile.projectIdentifier !== projectIdentifier);
+    await writeAtomicJson(this.filePath, {
+      schemaVersion: AGENT_PROFILE_REGISTRY_SCHEMA_VERSION,
+      profiles: kept,
+    });
+    return removed;
+  }
+
+  /**
    * 2026-12-11：`registeredAtIso` 可显式传入（历史数据导入要保留原始创建时间）；
    * 缺省仍取当前时间。
    */

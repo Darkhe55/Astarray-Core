@@ -413,6 +413,35 @@ export class ConversationIdentityStore {
     });
   }
 
+  /**
+   * 2026-12-20（A1 级联清理）：按项目硬删除会话登记，返回被删除的记录。
+   * 调用方（项目态清理）需要从返回记录里回收主个体/执行个体标识，
+   * 以便一并清理这些个体的 agent-memory 记忆域。
+   */
+  async purgeByProject(
+    projectIdentifier: string,
+  ): Promise<ReadonlyArray<ConversationIdentityRecord>> {
+    return this.lock.runExclusive(async () => {
+      const document = await this.readDocument();
+      const removed = Object.values(document.conversations).filter(
+        (record) => record.projectIdentifier === projectIdentifier,
+      );
+      if (removed.length === 0) return [];
+      const conversations: Record<string, ConversationIdentityRecord> = {};
+      for (const [key, record] of Object.entries(document.conversations)) {
+        if (record.projectIdentifier !== projectIdentifier) {
+          conversations[key] = record;
+        }
+      }
+      await this.writeDocument({
+        ...document,
+        revision: document.revision + 1,
+        conversations,
+      });
+      return removed;
+    });
+  }
+
   private pickLatestActiveConversation(
     document: ConversationIdentityDocument,
     projectIdentifier: string,
