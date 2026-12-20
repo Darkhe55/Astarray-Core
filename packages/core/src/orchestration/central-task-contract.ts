@@ -45,6 +45,14 @@ export const publisherReplySchema = z.object({
   summary: z.string().min(1),
   status: z.enum(["completed", "deferred", "adjusted", "progress"]),
   reason: z.string().min(1).optional(),
+  /**
+   * 二级详略 P3（R6 回传收敛，2026-12-20）：答复可携带产出文件的结构化
+   * 引用（项目相对路径 + 缩略档 contentHash）。上级据此不读原文即可对账
+   * 产物结构；引用由装配层用 FileViewService 现场对账生成，不由模型自述。
+   */
+  producedFileReferences: z
+    .array(z.object({ path: z.string().min(1), contentHash: z.string().min(1) }))
+    .optional(),
   createdAtIso: z.string().min(1),
   outboxState: z.enum(["pending", "sent", "failed", "unknown"]).default("pending"),
   consumedByClosureIdentifier: z.string().min(1).nullable().optional(),

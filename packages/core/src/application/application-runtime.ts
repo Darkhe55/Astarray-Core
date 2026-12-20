@@ -4671,6 +4671,31 @@ export async function createApplicationRuntime(
       },
       replyToTaskPublisher: async (closureInput) => {
         await ensureCentralTaskSeed();
+        /**
+         * 二级详略 P3（R6 回传收敛）：产出文件引用由装配层现场对账生成
+         * （FileViewService 哈希对账），不接受模型自述的 hash；文件缺失
+         * 或不可读 ⇒ fail-closed 报错（不虚报产物）。
+         */
+        let producedFileReferences:
+          | Array<{ path: string; contentHash: string }>
+          | undefined;
+        if (closureInput.producedFiles !== undefined) {
+          const fileViewService = new FileViewService({ stateDirectory });
+          const workspaceRoot = taskWorkspaceBoundary.getWorkspaceRoot();
+          producedFileReferences = [];
+          for (const producedPath of closureInput.producedFiles) {
+            const resolved = await taskWorkspaceBoundary.resolveWithinWorkspace(producedPath);
+            const document = await fileViewService.getOrBuild(resolved);
+            const relativePath = path
+              .relative(workspaceRoot, resolved)
+              .split(path.sep)
+              .join("/");
+            producedFileReferences.push({
+              path: relativePath,
+              contentHash: document.contentHash,
+            });
+          }
+        }
         const result = await centralTaskClosureService.replyToTaskPublisher({
           ownerAgentInstanceId: centralTaskOwnerAgentInstanceId,
           sequenceId: centralTaskSequenceId,
@@ -4679,6 +4704,9 @@ export async function createApplicationRuntime(
           summary: closureInput.summary,
           status: closureInput.status,
           ...(closureInput.reason === undefined ? {} : { reason: closureInput.reason }),
+          ...(producedFileReferences === undefined
+            ? {}
+            : { producedFileReferences }),
         });
         return { reply: result.reply, revision: result.document.revision };
       },

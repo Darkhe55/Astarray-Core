@@ -46,6 +46,11 @@ export class CentralTaskClosureService {
     readonly summary: string;
     readonly status: "completed" | "deferred" | "adjusted" | "progress";
     readonly reason?: string;
+    /** 二级详略 P3（R6）：装配层对账生成的产出文件引用（非模型自述）。 */
+    readonly producedFileReferences?: ReadonlyArray<{
+      readonly path: string;
+      readonly contentHash: string;
+    }>;
   }): Promise<{ readonly document: CentralTaskSequenceDocument; readonly reply: PublisherReply }> {
     const document = await this.store.read(input.ownerAgentInstanceId, input.sequenceId);
     if (document === null) throw new DomainError("task-sequence-not-found", "中心任务序列不存在");
@@ -61,6 +66,9 @@ export class CentralTaskClosureService {
       summary: input.summary,
       status: input.status,
       ...(input.reason === undefined ? {} : { reason: input.reason }),
+      ...(input.producedFileReferences === undefined
+        ? {}
+        : { producedFileReferences: [...input.producedFileReferences] }),
       createdAtIso: this.nowIso(),
       outboxState: "pending",
       idempotencyKey:

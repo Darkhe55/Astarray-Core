@@ -88,6 +88,11 @@ export interface BuiltinToolExecutionContext {
     readonly summary: string;
     readonly status: "completed" | "deferred" | "adjusted" | "progress";
     readonly reason?: string;
+    /**
+     * 二级详略 P3（R6 回传收敛）：本任务产出的项目相对文件路径；
+     * 装配层现场对账生成 contentHash 引用后随答复落盘（非模型自述）。
+     */
+    readonly producedFiles?: ReadonlyArray<string>;
   }) => Promise<unknown>;
   /** ADR-0209：闭合当前中心任务（owner/sequence 由 harness 注入）。 */
   closeCentralTask?: (input: {
@@ -471,6 +476,12 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
         summary: { type: "string" },
         status: { type: "string", enum: ["completed", "deferred", "adjusted", "progress"] },
         reason: { type: "string" },
+        producedFiles: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "本任务产出的项目相对文件路径；装配层现场对账生成 contentHash 引用后随答复落盘",
+        },
       },
       required: ["taskId", "expectedRevision", "summary", "status"],
     },
@@ -1359,12 +1370,25 @@ export async function executeBuiltinTool(
       if (reason !== undefined && (typeof reason !== "string" || reason.trim() === "")) {
         throw new Error("replyToTaskPublisher reason 非法");
       }
+      const producedFilesRaw = args["producedFiles"];
+      if (
+        producedFilesRaw !== undefined &&
+        (!Array.isArray(producedFilesRaw) ||
+          producedFilesRaw.some(
+            (item) => typeof item !== "string" || (item as string).trim() === "",
+          ))
+      ) {
+        throw new Error("replyToTaskPublisher producedFiles 非法");
+      }
       const replyResult = await replyPort({
         taskId,
         expectedRevision,
         summary,
         status,
         ...(reason === undefined ? {} : { reason }),
+        ...(producedFilesRaw === undefined
+          ? {}
+          : { producedFiles: producedFilesRaw as string[] }),
       });
       return { outputText: JSON.stringify(replyResult), isSideEffectFree: false };
     }

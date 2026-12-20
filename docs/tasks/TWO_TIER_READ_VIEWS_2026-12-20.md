@@ -78,7 +78,7 @@
 
 - **P1（已落地 de4278a9）**：R1 自动管线（auto 层）+ R2（view 参数三态）+ R3（默认档位）+ R5（留痕）。
 - **P2（已落地，2026-12-20）**：R4 边界门禁（ContextPack file 成员 / 中心序列 assignedFileList 双通道解析、归一化相对路径比对、目录成员前缀覆盖、boundary-denied 留痕）+ 扩界链路（closeCentralTask adjust 携带 assignedFileList，替代任务节点落盘留 revision 痕迹）。
-- **P3**：R6 答复载荷结构化引用 + GUI 档位指示。
+- **P3（已落地，2026-12-21）**：R6 答复载荷结构化引用（replyToTaskPublisher 可携带 producedFiles，装配层用 FileViewService 现场对账生成 contentHash 引用随答复落盘，不接受模型自述 hash）+ GUI 档位指示（工具/执行过程气泡按 [file-view …] 头贴「缩略档/大纲档」小标，UI 仓库）。
 
 ## 6. 验收锚点
 
