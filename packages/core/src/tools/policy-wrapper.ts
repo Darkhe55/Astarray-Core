@@ -219,6 +219,13 @@ export function isExecutionRefusalErrorCode(errorCode: string): boolean {
     /** TOOL-INDEX-01 二期：索引式工具面下"未加载先调用"是引导不是故障（无副作用）。 */
     errorCode === "tool-not-loaded" ||
     errorCode === "sensitive-content-read-denied" ||
+    /**
+     * V3-#1（2026-12-20）：参数校验失败发生在任何副作用通道之前，
+     * 与权限拒绝同属"从未进入执行"——单次授权必须可恢复（实测：模型
+     * 传了 schema 已展示但白名单未收的 reason，校验拒绝把用户已批的
+     * 单次授权烧成 requires-reconciliation，重试恒拒）。
+     */
+    errorCode === "execution-request-invalid" ||
     errorCode === "auth-scope-awaiting-user-authorization" ||
     errorCode === "auth-scope-denied"
   );

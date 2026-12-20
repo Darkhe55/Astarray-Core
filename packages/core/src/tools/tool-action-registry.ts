@@ -193,6 +193,13 @@ export const PROCESS_EXECUTION_FAMILY: ToolCapabilityFamily = {
         "workingDirectory",
         "timeoutMilliseconds",
         "idempotencyKey",
+        /**
+         * V3-#1（2026-12-20）：可选执行目的陈述。工具面 inputSchema 早已
+         * 展示 `reason`（模型据此自然携带），逐 action 白名单却拒绝它 ⇒
+         * 校验失败烧掉单次授权（V3 实测死链）。此处补齐；
+         * reason 是陈述性字段，不参与任何操作指纹（见 scope-authorization-gate）。
+         */
+        "reason",
       ],
     },
     {

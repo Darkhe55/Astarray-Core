@@ -411,7 +411,7 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
   {
     name: "taskSequenceStatus",
     summary:
-      "只读查看本 Agent 待办任务序列快照（ready set/顺序解释/任务包状态；装配后同时返回待处理协作请求）",
+      "只读查看本 Agent 待办任务序列快照（ready set/顺序解释/任务包状态；缺省查看本人中心序列；装配后同时返回待处理协作请求）",
     category: "readonly",
     toolGroup: "task",
     mutationKind: "none",
@@ -1061,10 +1061,19 @@ export async function executeBuiltinTool(
       return { outputText: JSON.stringify(result), isSideEffectFree: false };
     }
     case "taskSequenceStatus": {
-      const sequenceId = args["sequenceId"];
-      if (typeof sequenceId !== "string") {
-        throw new Error("taskSequenceStatus 参数 sequenceId 缺失或非法");
+      /**
+       * V3-#1（2026-12-20）：sequenceId 缺省 ⇒ 本 Agent 的中心任务序列
+       * （`central-<agentInstanceId>`，装配层同名约定）。
+       * 工具面 inputSchema 本就未把 sequenceId 列为必需，模型缺省调用
+       * 却被「缺失或非法」拒绝（V3 实测）；读取范围仍限定本人序列，
+       * 缺省不扩大任何可见面。
+       */
+      const rawSequenceId = args["sequenceId"];
+      if (rawSequenceId !== undefined && typeof rawSequenceId !== "string") {
+        throw new Error("taskSequenceStatus 参数 sequenceId 非法");
       }
+      const sequenceId =
+        rawSequenceId ?? "central-" + executionContext.requestingAgentInstanceId;
       // 身份由 harness 注入：Agent 只能查看自己的序列（owner = 当前 Agent 实例）。
       const statusController = executionContext.taskSequenceStatusController;
       if (statusController === null || statusController === undefined) {
@@ -1525,7 +1534,11 @@ async function executeProcessExecution(
     rawAction !== "readOutput" &&
     rawAction !== "cancel"
   ) {
-    throw new Error("processExecution 参数 action 必须为 start/status/readOutput/cancel");
+    /** V3-#1：参数错误必须落 DomainError（前置拒绝 ⇒ 无副作用 ⇒ 授权可恢复）。 */
+    throw new DomainError(
+      "execution-request-invalid",
+      "processExecution 参数 action 必须为 start/status/readOutput/cancel",
+    );
   }
   const actionArgumentsOutcome = validateToolActionArguments({
     toolNameOrAlias: "processExecution",
@@ -1533,7 +1546,8 @@ async function executeProcessExecution(
     argumentsJson: JSON.stringify(args),
   });
   if (!actionArgumentsOutcome.isValid) {
-    throw new Error(
+    throw new DomainError(
+      "execution-request-invalid",
       "processExecution 参数非法：" + String(actionArgumentsOutcome.reason),
     );
   }

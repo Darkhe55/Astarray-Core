@@ -320,6 +320,12 @@ export interface ProcessExecutionStartRequest {
   readonly workingDirectory: string;
   readonly timeoutMilliseconds?: number;
   readonly idempotencyKey?: string;
+  /**
+   * V3-#1（2026-12-20）：可选执行目的陈述（≤500 字符）。
+   * 陈述性字段：随执行记录持久化供审计/人工裁决展示；
+   * **不参与**请求指纹与逻辑操作指纹（换个措辞不等于换操作）。
+   */
+  readonly reason?: string;
 }
 
 const START_ALLOWED_PARAMETERS: ReadonlySet<string> = new Set([
@@ -330,6 +336,7 @@ const START_ALLOWED_PARAMETERS: ReadonlySet<string> = new Set([
   "workingDirectory",
   "timeoutMilliseconds",
   "idempotencyKey",
+  "reason",
 ]);
 
 const STATUS_ALLOWED_PARAMETERS: ReadonlySet<string> = new Set(["action", "executionId"]);
@@ -487,6 +494,14 @@ export function parseProcessExecutionStartRequest(
       );
     }
   }
+  const rawReason = parsed["reason"];
+  let reason: string | undefined;
+  if (rawReason !== undefined) {
+    reason = assertNonEmptyString(rawReason, "reason");
+    if (reason.length > 500) {
+      throw new DomainError("execution-request-invalid", "reason 长度不得超过 500");
+    }
+  }
   return {
     environmentIdentifier,
     executableIdentifier,
@@ -494,6 +509,7 @@ export function parseProcessExecutionStartRequest(
     workingDirectory: assertProjectRelativeDirectory(parsed["workingDirectory"]),
     timeoutMilliseconds,
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+    ...(reason === undefined ? {} : { reason }),
   };
 }
 

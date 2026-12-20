@@ -189,12 +189,38 @@ export class ScopeAuthorizationGate {
           [
             input.operation.operationKind,
             input.operation.targetPath ?? "-",
-            canonicalizeToolArguments(input.argumentsJson),
+            this.canonicalizeForFingerprint(input),
           ].join("|"),
           "utf8",
         )
         .digest("hex")
     );
+  }
+
+  /**
+   * 指纹规范化（V3-#1）：`processExecution` start 的可选 `reason` 是
+   * **陈述性字段**（执行目的说明），不参与逻辑操作指纹——否则同一调用
+   * 换个措辞就绕过/误触发重放保护与单次授权。
+   * 其余参数全部照常参与；无法解析时退回原文（与 canonicalizeToolArguments 一致）。
+   */
+  private canonicalizeForFingerprint(input: {
+    operation: OperationDescriptor;
+    argumentsJson: string;
+  }): string {
+    if (input.operation.operationKind !== "process-execution") {
+      return canonicalizeToolArguments(input.argumentsJson);
+    }
+    try {
+      const parsed = JSON.parse(input.argumentsJson) as unknown;
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return canonicalizeToolArguments(input.argumentsJson);
+      }
+      const stripped = { ...(parsed as Record<string, unknown>) };
+      delete stripped["reason"];
+      return canonicalizeToolArguments(JSON.stringify(stripped));
+    } catch {
+      return canonicalizeToolArguments(input.argumentsJson);
+    }
   }
 
   /**

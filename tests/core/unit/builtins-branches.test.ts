@@ -71,10 +71,25 @@ describe("B9：内置工具参数/装配分支", () => {
     ).rejects.toThrowError(/content/);
   });
 
-  it("④ taskSequenceStatus 缺 sequenceId ⇒ 显式报错", async () => {
+  it("④ taskSequenceStatus 缺 sequenceId ⇒ 缺省本人中心序列（V3-#1：不再报参数错），未装配控制面时如实拒绝", async () => {
+    /**
+     * 契约变化（2026-12-20）：sequenceId 缺省 ⇒ `central-<agentInstanceId>`，
+     * 不再报「缺失或非法」（V3 实测：schema 未列必需却拒绝缺省调用）。
+     * 本用例上下文未装配控制面 ⇒ 落到装配拒绝分支。
+     */
     await expect(
       executeBuiltinTool("taskSequenceStatus", JSON.stringify({}), executionContext()),
-    ).rejects.toThrowError(/sequenceId/);
+    ).rejects.toThrowError(/控制面未装配/);
+  });
+
+  it("④b taskSequenceStatus 的 sequenceId 非字符串 ⇒ 显式报错", async () => {
+    await expect(
+      executeBuiltinTool(
+        "taskSequenceStatus",
+        JSON.stringify({ sequenceId: 42 }),
+        executionContext(),
+      ),
+    ).rejects.toThrowError(/sequenceId 非法/);
   });
 
   it("⑤ searchProjectText 缺 pattern ⇒ 显式报错", async () => {
