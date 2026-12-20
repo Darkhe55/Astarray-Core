@@ -102,16 +102,21 @@ describe("MERGE-01：readFile 的 format 必须真的影响行为或被拒绝", 
     }
   });
 
-  it("④ 尚无实现的 view（summary/outline）必须被拒绝，不得静默忽略", async () => {
-    for (const view of ["summary", "outline"]) {
+  /**
+   * 二级详略 P1（2026-12-20）后：summary/outline **已有实现**
+   * （见 read-file-tier-views.test.ts 全量钉住）。本用例收窄为：
+   * 非法 view 取值仍必须被拒绝，不得静默忽略。
+   */
+  it("④ 非法 view 取值必须被拒绝，不得静默忽略", async () => {
+    for (const view of ["full", "digest", "SUMMARY"]) {
       await expect(
         executeBuiltinTool(
           "readFile",
           JSON.stringify({ filePath: "sample.ts", view }),
           executionContext(),
         ),
-        "view=" + view + " 应被拒绝（当前无实现）",
-      ).rejects.toThrowError(/view/);
+        "view=" + view + " 应被拒绝（非法取值）",
+      ).rejects.toThrowError(/view 非法/);
     }
   });
 

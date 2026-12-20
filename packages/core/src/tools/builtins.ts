@@ -56,12 +56,24 @@ import {
 
 import type { ArtifactManifestStore } from "../orchestration/artifact-manifest-store.js";
 import type { EnvironmentProposalStore } from "../orchestration/environment-proposal-store.js";
+import {
+  renderFileViewOutline,
+  renderFileViewSummary,
+  type FileViewService,
+  type ReadViewEvent,
+} from "../orchestration/file-view-service.js";
 
 export interface BuiltinToolExecutionContext {
   workspaceBoundary: WorkspaceBoundary;
   /** A3（2026-12-03）：文档产物清单存储；未装配时登记工具明确失败。 */
   artifactManifestStore?: ArtifactManifestStore | null;
   environmentProposalStore?: EnvironmentProposalStore | null;
+  /** 二级详略 P1：缩略档服务；未装配时 view 档位调用明确失败（不静默回退原文）。 */
+  fileViewService?: FileViewService | null;
+  /** 二级详略 P1：解析调用者层级（L1/L2 默认 summary 档）；未装配 ⇒ 一律 original。 */
+  resolveCallerHierarchyLevel?: ((agentInstanceId: string) => Promise<number | null>) | null;
+  /** 二级详略 P1：下探留痕；未装配 ⇒ 不记录（读取行为本身不受影响）。 */
+  recordReadViewEvent?: ((event: ReadViewEvent) => Promise<void>) | null;
   /** ADR-0209：为当前中心任务登记发布者答复（owner/sequence 由 harness 注入）。 */
   replyToTaskPublisher?: (input: {
     readonly taskId: string;
@@ -255,7 +267,9 @@ export const RECALL_CLOSED_CONTEXT_TOOL_DESCRIPTOR: ToolDescriptor = {
 export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
   {
     name: "readFile",
-    summary: "读取工作区内文件内容",
+    summary:
+      "读取工作区内文件内容（view: original 原文 / outline 结构大纲 / summary 缩略档；" +
+      "L1/L2 缺省 summary，L3+ 缺省 original）",
     category: "readonly",
     toolGroup: "file",
     mutationKind: "none",
@@ -267,6 +281,7 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
       type: "object",
       properties: {
         filePath: { type: "string" },
+        view: { type: "string", enum: ["original", "outline", "summary"] },
         shouldIncludeComments: { type: "boolean" },
         shouldIncludeImports: { type: "boolean" },
       },
@@ -731,12 +746,38 @@ export async function executeBuiltinTool(
         );
       }
       const isForcedPlainTextFormat = rawFormat === "text";
-      if (args["view"] !== undefined) {
+      /**
+       * 二级详略 P1（2026-12-20）：view 三态落地（原"尚无实现一律拒绝"的预留位）。
+       * - original：原文视图（既有行为）；
+       * - outline：结构大纲档；summary：缩略档（大纲+预览+统计）；
+       * - 缺省按调用者层级：L1/L2 ⇒ summary（缩略档全集原则），L3+/未知 ⇒ original。
+       * 显式 view 永远优先于默认档位（下探/升档是显式行为）。
+       */
+      const rawView = args["view"];
+      if (
+        rawView !== undefined &&
+        rawView !== "original" &&
+        rawView !== "outline" &&
+        rawView !== "summary"
+      ) {
         throw new Error(
-          "readFile 参数 view 非法（当前无受支持的视图取值，尚未实现摘要/大纲视图；" +
-            "不得静默忽略）: " + String(args["view"]),
+          "readFile 参数 view 非法（支持 original | outline | summary）: " + String(rawView),
         );
       }
+      let callerHierarchyLevel: number | null = null;
+      if (
+        executionContext.resolveCallerHierarchyLevel !== undefined &&
+        executionContext.resolveCallerHierarchyLevel !== null
+      ) {
+        callerHierarchyLevel = await executionContext.resolveCallerHierarchyLevel(
+          executionContext.requestingAgentInstanceId,
+        );
+      }
+      const effectiveView: "original" | "outline" | "summary" =
+        rawView ??
+        (callerHierarchyLevel !== null && callerHierarchyLevel <= 2
+          ? "summary"
+          : "original");
       const shouldIncludeComments = readOptionalBooleanArgument(
         args,
         "shouldIncludeComments",
@@ -755,6 +796,34 @@ export async function executeBuiltinTool(
        */
       if ((executionContext.sensitivePlaceholderVault ?? null) === null) {
         await assertSensitiveContentAllowed(executionContext, resolvedPath, null);
+      }
+      /**
+       * 二级详略 P1：缩略档分支。打码保险库只保护原文视图——缩略档的结构/预览
+       * 同样会泄露敏感文件信息，因此缩略档对路径级敏感目标一律 fail-closed，
+       * 且缩略档未装配时明确报错（不静默回退原文冒充）。
+       */
+      if (effectiveView !== "original") {
+        await assertSensitiveContentAllowed(executionContext, resolvedPath, null);
+        const fileViewService = executionContext.fileViewService ?? null;
+        if (fileViewService === null) {
+          throw new Error("readFile 缩略档服务未装配（fileViewService），无法提供视图：" + effectiveView);
+        }
+        const viewDocument = await fileViewService.getOrBuild(resolvedPath);
+        const renderedView =
+          effectiveView === "outline"
+            ? renderFileViewOutline(viewDocument)
+            : renderFileViewSummary(viewDocument);
+        if (executionContext.recordReadViewEvent != null) {
+          await executionContext.recordReadViewEvent({
+            kind: "tier-view-read",
+            agentInstanceId: executionContext.requestingAgentInstanceId,
+            hierarchyLevel: callerHierarchyLevel,
+            realPath: resolvedPath,
+            view: effectiveView,
+            atIso: new Date().toISOString(),
+          });
+        }
+        return { outputText: renderedView, isSideEffectFree: true };
       }
       // READ-FORMAT-05：视图感知参数哈希（路径+范围+视图参数+策略版本，ADR-0042 §7.2）
       const { defaultReadFormatStrategyRegistry } = await import(
@@ -846,6 +915,24 @@ export async function executeBuiltinTool(
           taskExecutionIdentifier: executionContext.taskExecutionId ?? null,
           targetPath: resolvedPath,
           contentFingerprint: computeContentFingerprint(content),
+        });
+      }
+      /**
+       * 二级详略 P1（R5 下探留痕）：L1/L2 读取原文是"下探"行为
+       * （它们的默认档位是 summary），留痕供预算对账与 dev 溯源。
+       */
+      if (
+        callerHierarchyLevel !== null &&
+        callerHierarchyLevel <= 2 &&
+        executionContext.recordReadViewEvent != null
+      ) {
+        await executionContext.recordReadViewEvent({
+          kind: "drill-down-original",
+          agentInstanceId: executionContext.requestingAgentInstanceId,
+          hierarchyLevel: callerHierarchyLevel,
+          realPath: resolvedPath,
+          view: "original",
+          atIso: new Date().toISOString(),
         });
       }
       return {
@@ -948,8 +1035,23 @@ export async function executeBuiltinTool(
         }
         throw error;
       }
+      /**
+       * 二级详略 P1（R1 自动管线）：写入成功即重建该文件的缩略档缓存。
+       * 重建失败不反转已完成的写入，但在输出中如实标注（不静默降级）。
+       */
+      let createViewNote = "";
+      if (executionContext.fileViewService != null) {
+        try {
+          await executionContext.fileViewService.rebuild(createdTargetPath);
+        } catch (viewError) {
+          createViewNote =
+            "（缩略档重建失败：" +
+            (viewError instanceof Error ? viewError.message : String(viewError)) +
+            "）";
+        }
+      }
       return {
-        outputText: `已新建项目文件: ${filePath}`,
+        outputText: `已新建项目文件: ${filePath}` + createViewNote,
         isSideEffectFree: false,
         producedArtifacts: [
           { path: createdTargetPath, artifactType: "project-file", displayName: filePath },
@@ -1028,8 +1130,23 @@ export async function executeBuiltinTool(
           contentFingerprint: computeContentFingerprint(content),
         });
       }
+      /**
+       * 二级详略 P1（R1 自动管线）：覆盖写入成功即重建缩略档缓存。
+       * 重建失败不反转已完成的写入，但在输出中如实标注（不静默降级）。
+       */
+      let replaceViewNote = "";
+      if (executionContext.fileViewService != null) {
+        try {
+          await executionContext.fileViewService.rebuild(resolvedPath);
+        } catch (viewError) {
+          replaceViewNote =
+            "（缩略档重建失败：" +
+            (viewError instanceof Error ? viewError.message : String(viewError)) +
+            "）";
+        }
+      }
       return {
-        outputText: `已覆盖 ${filePath}（变更前已自动备份，可经 backupVault 恢复）`,
+        outputText: `已覆盖 ${filePath}（变更前已自动备份，可经 backupVault 恢复）` + replaceViewNote,
         isSideEffectFree: false,
       };
     }

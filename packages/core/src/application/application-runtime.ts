@@ -235,6 +235,7 @@ import { ParameterAuthorizationSettingsStore } from "../tools/parameter-authoriz
 import { CurrentPermissionSelectionStore } from "../tools/current-permission-selection.js";
 import { MainAgentReadonlyToolProjection } from "../tools/main-agent-readonly-projection.js";
 import { AgentProfileRegistry } from "../orchestration/agent-profile-registry.js";
+import { FileViewService, ReadViewEventLedger } from "../orchestration/file-view-service.js";
 import {
   EffectiveSecondaryPermissionResolver,
   SessionPermissionElevationController,
@@ -4590,6 +4591,17 @@ export async function createApplicationRuntime(
       collaborationInboxReadPort,
       artifactManifestStore: new ArtifactManifestStore({ stateDirectory }),
       environmentProposalStore: new EnvironmentProposalStore({ stateDirectory }),
+      /**
+       * 二级详略 P1（2026-12-20）：缩略档服务 + 调用者层级解析 + 下探留痕。
+       * 层级只读名册档案，不做任何假设；查不到 ⇒ null ⇒ 默认 original（安全侧）。
+       */
+      fileViewService: new FileViewService({ stateDirectory }),
+      resolveCallerHierarchyLevel: async (agentInstanceId: string) => {
+        const profile = await new AgentProfileRegistry({ stateDirectory }).get(agentInstanceId);
+        return profile?.hierarchyLevel ?? null;
+      },
+      recordReadViewEvent: (event) =>
+        new ReadViewEventLedger({ stateDirectory }).record(event),
       submitTieredAuthorizationRequest: async (tieredInput: {
         authorizationIdentifier: string;
         capability: string;

@@ -146,6 +146,9 @@ export interface PolicyWrapperOptions {
   submitTieredAuthorizationRequest?: BuiltinToolExecutionContext["submitTieredAuthorizationRequest"];
   replyToTaskPublisher?: BuiltinToolExecutionContext["replyToTaskPublisher"];
   closeCentralTask?: BuiltinToolExecutionContext["closeCentralTask"];
+  fileViewService?: BuiltinToolExecutionContext["fileViewService"];
+  resolveCallerHierarchyLevel?: BuiltinToolExecutionContext["resolveCallerHierarchyLevel"];
+  recordReadViewEvent?: BuiltinToolExecutionContext["recordReadViewEvent"];
   runInstalledEnvironmentCommand?: (input: {
     readonly proposalIdentifier: string;
     readonly command: string;
@@ -572,6 +575,9 @@ export class PolicyWrapper implements ToolPort {
             this.options.processExecutionOwnership ?? null,
           artifactManifestStore: this.options.artifactManifestStore ?? null,
           environmentProposalStore: this.options.environmentProposalStore ?? null,
+          fileViewService: this.options.fileViewService ?? null,
+          resolveCallerHierarchyLevel: this.options.resolveCallerHierarchyLevel ?? null,
+          recordReadViewEvent: this.options.recordReadViewEvent ?? null,
       ...(this.options.submitTieredAuthorizationRequest === undefined
         ? {}
         : { submitTieredAuthorizationRequest: this.options.submitTieredAuthorizationRequest }),
