@@ -5428,6 +5428,8 @@ const controller = new MainController({
      * 复用已装配的 `sequenceManageController`，不另建第二套序列。
      */
     taskSequenceManageController: sequenceManageController,
+    /** #2A 阶段 A：个体权威任务列表存储（持久 Worker 运行时来源）。 */
+    agentTaskSequenceStore,
     /** 接线缺口第 ① 项（2026-10-28）：只读序列状态控制面（两套记账对照用）。 */
     taskSequenceStatusController: sequenceStatusController,
     continuationBreakpointStore,

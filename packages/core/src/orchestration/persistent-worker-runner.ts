@@ -17,8 +17,23 @@ import { AgentTaskLoop } from "./agent-task-loop.js";
 import { AgentTaskSequenceStore } from "./agent-task-sequence-store.js";
 import { TaskSequencePartialOrder } from "./task-sequence-partial-order.js";
 
-/** 激活函数：执行一个已领取任务（层二入口）。 */
-export type WorkerActivationRunner = (task: AgentTaskNode) => Promise<void>;
+/**
+ * 激活终态（#2A 阶段 A）：
+ * - `done` / `failed`：序列节点落终态；
+ * - `blocked`：任务等待人工裁决（permission-ask / 信息不足），
+ *   节点落 blocked 并保留原因，**不得**笼统标 done；
+ * - `requeue`：任务被放回 pending（早停续跑 / 完成协议重试 / 取消），
+ *   由本运行器重拉，不重复入列新节点。
+ */
+export interface WorkerActivationResult {
+  readonly status: "done" | "failed" | "blocked" | "requeue";
+  readonly reason?: string;
+}
+
+/** 激活函数：执行一个已领取任务（层二入口）。返回 void 视为 done（兼容旧契约）。 */
+export type WorkerActivationRunner = (
+  task: AgentTaskNode,
+) => Promise<WorkerActivationResult | void>;
 
 export interface PersistentWorkerRunnerOptions {
   readonly sequenceStore: AgentTaskSequenceStore;
@@ -129,12 +144,27 @@ export class PersistentWorkerRunner {
   private async executeTask(task: AgentTaskNode): Promise<void> {
     this.inFlight += 1;
     try {
-      await this.options.activationRunner(task);
-      await this.markTerminal(task.taskId, "done");
+      const result = await this.options.activationRunner(task);
+      const status = result?.status ?? "done";
+      if (status === "requeue") {
+        await this.transitionClaimedTask(task.taskId, "pending", null);
+      } else if (status === "blocked") {
+        await this.transitionClaimedTask(
+          task.taskId,
+          "blocked",
+          result?.reason ?? "等待人工裁决",
+        );
+      } else {
+        await this.transitionClaimedTask(
+          task.taskId,
+          status,
+          status === "failed" ? (result?.reason ?? null) : null,
+        );
+      }
     } catch (error) {
       const failure =
         error instanceof Error ? error : new Error(String(error));
-      await this.markTerminal(task.taskId, "failed", failure.message);
+      await this.transitionClaimedTask(task.taskId, "failed", failure.message);
       throw failure;
     } finally {
       this.inFlight -= 1;
@@ -142,13 +172,14 @@ export class PersistentWorkerRunner {
   }
 
   /**
-   * CAS 落终态。生产路径上闭合工具通常已先行落终态
-   * （「闭合与答复绑定」ADR-0209）；此时本调用检测到已是终态则不动，
+   * CAS 迁移已领取（running）节点到目标状态。
+   * 生产路径上闭合工具通常已先行落终态
+   * （「闭合与答复绑定」ADR-0209）；此时本调用检测到已非 running 则不动，
    * 只兜底「激活抛错/未闭合」的情况。
    */
-  private async markTerminal(
+  private async transitionClaimedTask(
     taskId: string,
-    status: "done" | "failed",
+    status: "done" | "failed" | "blocked" | "pending",
     blockReason: string | null = null,
   ): Promise<void> {
     const maxAttempts = this.options.maxClaimAttempts ?? 3;

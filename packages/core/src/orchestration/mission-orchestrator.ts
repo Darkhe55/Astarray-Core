@@ -29,6 +29,7 @@ import {
 import type {
   AgentRunPromptOrigin,
   AgentRuntime,
+  AgentTaskNode,
   AgentWorkArchiveAttachment,
   FeedbackTransportPort,
   TaskChainDocument,
@@ -80,6 +81,14 @@ import { ToolFailureCounter } from "./failure-counter.js";
 import { WorkerAgent } from "./worker-agent.js";
 import type { WorkerAgentOptions } from "./worker-agent.js";
 import type { WorkerOutcome } from "./worker-agent.js";
+import type { AgentTaskSequenceStore } from "./agent-task-sequence-store.js";
+import { PersistentWorkerRunner } from "./persistent-worker-runner.js";
+import type { WorkerActivationResult } from "./persistent-worker-runner.js";
+import { AGENT_TASK_SEQUENCE_SCHEMA_VERSION } from "../core/types.js";
+import type {
+  AgentTaskSequenceDocument,
+  TaskSequenceMutationKind,
+} from "../core/types.js";
 import type { GitIntegrationCoordinator } from "./git-integration-coordinator.js";
 import { GitProcess } from "./git-process.js";
 
@@ -590,6 +599,24 @@ export interface MissionOrchestratorOptions {
   missionLeaseStore?: MissionLeaseStore | null;
   /** T12-02：本进程不可复用实例标识（装配租约时必填）。 */
   processInstanceId?: string;
+  /**
+   * #2A 阶段 A（2026-12-20，UTLA）：**持久 Worker 运行时装配**（可选）。
+   *
+   * 装配后：三级执行改为「持久个体 + 个体权威任务列表 + 拉取循环」——
+   * `runLoop` 的 start-task 不再逐任务 `launchWorker`，而是把任务**幂等入列**
+   * 持久个体的任务序列，由 `PersistentWorkerRunner` CAS 领取后激活；
+   * 激活仍复用同一条 `WorkerAgent` 构建与 outcome 收口管线，
+   * 唯一行为差异是实例身份跨任务复用（`workerInstanceId`）。
+   * 缺省 ⇒ legacy 路径（每任务一次性实例），行为逐字不变。
+   */
+  persistentWorkerRuntime?: {
+    /** 持久三级个体标识（跨任务复用，如 `worker:<missionId>:persistent:1`）。 */
+    readonly workerInstanceId: string;
+    /** 个体权威任务列表存储（与装配层共享同一实例）。 */
+    readonly sequenceStore: AgentTaskSequenceStore;
+    /** 个体任务序列标识（如 `task-sequence`）。 */
+    readonly sequenceId: string;
+  } | null;
 }
 
 export type WorkerOutcomeHandler = (
@@ -620,7 +647,7 @@ export class MissionOrchestrator {
    */
   private readonly reworkedTaskIdentifiers = new Set<string>();
   private goalTaskGroupCounter = 0;
-  private readonly inFlightWorkerPromises = new Set<Promise<void>>();
+  private readonly inFlightWorkerPromises = new Set<Promise<WorkerActivationResult>>();
   /**
    * 2026-11-08（RELIABILITY「`shutdown()` 返回即静默」修复，方向 C）：
    * 在途 worker **实例**的集合 —— 即 `inFlightWorkerPromises` 的**可控源头**。
@@ -653,6 +680,11 @@ export class MissionOrchestrator {
   private readonly missionLeaseStore: MissionLeaseStore | null;
   private readonly leaseProcessInstanceId: string;
   private acquiredLeaseRevision: number | null = null;
+  /**
+   * #2A 阶段 A：持久 Worker 运行器（惰性创建；未装配 persistentWorkerRuntime ⇒ 恒 null）。
+   * 只负责「从个体序列拉取并激活」；权威终态仍在 DAG（handleWorkerOutcome 收口）。
+   */
+  private persistentWorkerRunner: PersistentWorkerRunner | null = null;
 
   constructor(private readonly options: MissionOrchestratorOptions) {
     this.missionLeaseStore = options.missionLeaseStore ?? null;
@@ -828,6 +860,8 @@ export class MissionOrchestrator {
    */
   async cancel(): Promise<void> {
     this.stopping = true;
+    /** #2A：停止持久运行器（幂等；在途激活由下方 worker 中止收敛）。 */
+    void this.persistentWorkerRunner?.stop().catch(() => undefined);
     this.wake();
     /**
      * 2026-11-08 修复（**方向 C：中止在途 worker**，非"只等待"）：
@@ -1186,11 +1220,25 @@ export class MissionOrchestrator {
       }
       for (const action of actions) {
         if (action.action === "start-task") {
-          void this.launchWorker(action).catch((error: Error) => {
-            this.options.onUserEscalation(
-              `Worker 启动失败（任务 ${action.taskId}）: ${error.message}`,
-            );
-          });
+          if (this.options.persistentWorkerRuntime != null) {
+            /**
+             * #2A 阶段 A：持久模式 —— 任务**幂等入列**持久个体的权威列表，
+             * 由 runner 拉取激活；不再逐任务启动一次性 worker。
+             */
+            void this.enqueuePersistentWorkerTask(action).catch((error: unknown) => {
+              this.options.onUserEscalation(
+                `任务 ${action.taskId} 入列持久 Worker 列表失败: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+              );
+            });
+          } else {
+            void this.launchWorker(action).catch((error: Error) => {
+              this.options.onUserEscalation(
+                `Worker 启动失败（任务 ${action.taskId}）: ${error.message}`,
+              );
+            });
+          }
         } else if (action.action === "complete-mission") {
           await this.finishMission("done");
           return;
@@ -1323,15 +1371,183 @@ export class MissionOrchestrator {
     }
   }
 
-  protected async launchWorker(
+  /**
+   * #2A 阶段 A（2026-12-20）：惰性创建持久 Worker 运行器。
+   * 激活函数复用同一条 worker 构建与收口管线，仅实例身份固定为持久个体。
+   */
+  private getPersistentWorkerRunner(): PersistentWorkerRunner | null {
+    const runtime = this.options.persistentWorkerRuntime;
+    if (runtime === null || runtime === undefined) {
+      return null;
+    }
+    if (this.persistentWorkerRunner === null) {
+      this.persistentWorkerRunner = new PersistentWorkerRunner({
+        sequenceStore: runtime.sequenceStore,
+        ownerAgentInstanceId: runtime.workerInstanceId,
+        sequenceId: runtime.sequenceId,
+        activationRunner: (task) => this.activatePersistentWorkerTask(task),
+        onActivationError: (task, error) => {
+          this.options.onUserEscalation(
+            `持久 Worker 激活失败（任务 ${task.taskId}）: ${error.message}`,
+          );
+        },
+      });
+      this.persistentWorkerRunner.start();
+    }
+    return this.persistentWorkerRunner;
+  }
+
+  /**
+   * #2A 阶段 A：把调度出的任务**幂等入列**持久个体的权威任务列表。
+   *
+   * - 节点不存在 ⇒ 新建 pending 节点；
+   * - 已 pending/running/done/failed ⇒ 不动（幂等；requeue 由 runner 就地迁移，
+   *   不重复入列新节点）；
+   * - blocked ⇒ 转回 pending（人工裁决 unblock 后的重派）。
+   *
+   * 入列成功才唤醒 runner（UTLA §4.1 入列即信号）。
+   */
+  private async enqueuePersistentWorkerTask(
     action: Extract<ScheduleAction, { action: "start-task" }>,
   ): Promise<void> {
+    const runtime = this.options.persistentWorkerRuntime;
+    if (runtime === null || runtime === undefined) {
+      return;
+    }
+    const graphTask = this.dagScheduler.getCurrentGraph().getNode(action.taskId);
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const document = await runtime.sequenceStore.readSequence(
+        runtime.workerInstanceId,
+        runtime.sequenceId,
+      );
+      const existing = document?.nodes.find(
+        (node) => node.taskId === action.taskId,
+      );
+      if (existing !== undefined && existing.status !== "blocked") {
+        // 幂等：已在拉取面（或已终态）⇒ 不重复入列，仅补一次唤醒信号。
+        this.getPersistentWorkerRunner()?.notifyTaskEnqueued();
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      try {
+        await runtime.sequenceStore.updateSequence(
+          runtime.workerInstanceId,
+          runtime.sequenceId,
+          document?.revision ?? 0,
+          (current) => {
+            const base: AgentTaskSequenceDocument =
+              current ?? {
+                schemaVersion: AGENT_TASK_SEQUENCE_SCHEMA_VERSION,
+                sequenceId: runtime.sequenceId,
+                ownerAgentInstanceId: runtime.workerInstanceId,
+                revision: 0,
+                updatedAtIso: nowIso,
+                nodes: [],
+                bundles: [],
+                auditEntries: [],
+              };
+            const existingNode = base.nodes.find(
+              (node) => node.taskId === action.taskId,
+            );
+            const mutationKind: TaskSequenceMutationKind =
+              existingNode === undefined ? "publish" : "status-change";
+            const nodes =
+              existingNode === undefined
+                ? [
+                    ...base.nodes,
+                    {
+                      taskId: action.taskId,
+                      title: (graphTask?.description ?? action.taskId).slice(0, 120),
+                      dependsOn: [...(graphTask?.dependsOn ?? [])],
+                      sourceKind: "agent" as const,
+                      publisherId: `scheduler:${this.options.missionId}`,
+                      priorityTier: graphTask?.priorityTier ?? 1,
+                      status: "pending" as const,
+                      blockReason: null,
+                      externalReference: action.taskId,
+                      sequenceOrdinal: base.nodes.length + 1,
+                      createdAtIso: nowIso,
+                    },
+                  ]
+                : base.nodes.map((node) =>
+                    node.taskId === action.taskId
+                      ? { ...node, status: "pending" as const, blockReason: null }
+                      : node,
+                  );
+            return {
+              ...base,
+              revision: base.revision + 1,
+              updatedAtIso: nowIso,
+              nodes,
+              auditEntries: [
+                ...base.auditEntries,
+                {
+                  auditEntryId: `audit-${randomUUID()}`,
+                  recordedAtIso: nowIso,
+                  mutationKind,
+                  actorSourceKind: "system" as const,
+                  actorId: `scheduler:${this.options.missionId}`,
+                  summary:
+                    existingNode === undefined
+                      ? `任务 ${action.taskId} 入列持久 Worker 列表`
+                      : `任务 ${action.taskId} 由 blocked 转回 pending（裁决后重派）`,
+                },
+              ],
+            };
+          },
+        );
+        this.getPersistentWorkerRunner()?.notifyTaskEnqueued();
+        return;
+      } catch (error) {
+        if (error instanceof DomainError && error.errorCode === "stale-revision") {
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw new DomainError(
+      "stale-revision",
+      `任务 ${action.taskId} 入列持久 Worker 列表持续竞态失败`,
+    );
+  }
+
+  /**
+   * #2A 阶段 A：runner 激活入口 —— 复用同一 worker 构建与收口管线，
+   * 实例身份固定为持久个体；返回真实终态供 runner 迁移序列节点。
+   */
+  private async activatePersistentWorkerTask(
+    task: AgentTaskNode,
+  ): Promise<WorkerActivationResult> {
+    const runtime = this.options.persistentWorkerRuntime;
+    if (runtime === null || runtime === undefined) {
+      return { status: "failed", reason: "持久 Worker 运行时未装配" };
+    }
+    return await this.launchWorker(
+      {
+        action: "start-task",
+        taskId: task.taskId,
+        assignedAgentId: runtime.workerInstanceId,
+      },
+      runtime.workerInstanceId,
+    );
+  }
+
+  protected async launchWorker(
+    action: Extract<ScheduleAction, { action: "start-task" }>,
+    /**
+     * #2A 阶段 A：持久个体身份覆盖（缺省 ⇒ 每任务一次性实例，legacy 行为）。
+     * 返回**真实激活终态**（供持久 runner 迁移个体序列节点）；
+     * legacy 调用方为 fire-and-forget，忽略返回值。
+     */
+    instanceIdOverride?: string,
+  ): Promise<WorkerActivationResult> {
     const { missionId } = this.options;
     const task = this.dagScheduler
       .getCurrentGraph()
       .getNode(action.taskId);
     if (task === undefined) {
-      return;
+      return { status: "failed", reason: `任务节点不存在: ${action.taskId}` };
     }
     /**
      * D4（2026-11-23）：**派发前记录执行尝试**（权威派发器职责）。
@@ -1370,11 +1586,13 @@ export class MissionOrchestrator {
             (pauseReasons.length === 0 ? "" : `（生效中的暂停原因：${pauseReasons.join(", ")}）`),
         );
         await this.options.onMissionFinished("cancelled");
-        return;
+        return { status: "failed", reason: gateDecision.reason };
       }
     }
-    // 每次启动生成唯一且不可复用的 Worker 实例 ID（审计 S6：重分配不得复用同一 ID）
-    const agentInstanceId = this.nextWorkerInstanceId(action.taskId);
+    // #2A：持久模式复用固定个体身份；legacy 每次启动生成唯一且不可复用的
+    // Worker 实例 ID（审计 S6：重分配不得复用同一 ID）。
+    const agentInstanceId =
+      instanceIdOverride ?? this.nextWorkerInstanceId(action.taskId);
     this.inFlightTaskIds.add(action.taskId);
     const workArchiveStore = this.options.workArchiveStore ?? null;
     const archiveAttachments =
@@ -1416,7 +1634,10 @@ export class MissionOrchestrator {
         this.options.onUserEscalation(
           `写入型任务 ${task.id} 的 Git worktree 分配失败: ${(error as Error).message}`,
         );
-        return;
+        return {
+          status: "failed",
+          reason: `Git worktree 分配失败: ${(error as Error).message}`,
+        };
       }
     }
     /**
@@ -1440,7 +1661,10 @@ export class MissionOrchestrator {
         this.options.onUserEscalation(
           `任务 ${task.id} 未派发：${ownership.detail}（${ownership.reasonCode}）`,
         );
-        return;
+        return {
+          status: "blocked",
+          reason: `归属裁决阻断派发：${ownership.detail}（${ownership.reasonCode}）`,
+        };
       }
     } else {
       this.options.registerTertiaryAgentInstance?.({
@@ -1619,7 +1843,7 @@ export class MissionOrchestrator {
       ? {}
       : { progressGuardPort: this.options.workerFactories.progressGuardPort }),
     });
-    const workerPromise = (async () => {
+    const workerPromise = (async (): Promise<WorkerActivationResult> => {
       /** LESSON-01-03 接收节点：任务已被接收、即将执行（建议性，抛错不影响执行）。 */
       if (this.options.lessonReceivePort !== undefined) {
         try {
@@ -1637,7 +1861,11 @@ export class MissionOrchestrator {
          * 顺序错了 V 会永远看到"任务还没 done"：组结束时的本地评估读的是任务链持久状态，
          * 而 `handleWorkerOutcome` 才是把 done 写进去的那一步。
          */
-        await this.handleWorkerOutcome(action.taskId, outcome, agentInstanceId);
+        const activationResult = await this.handleWorkerOutcome(
+          action.taskId,
+          outcome,
+          agentInstanceId,
+        );
         /**
          * ALIGN-03-01（2026-11-10）：成功收尾后触发**独立任命**。
          *
@@ -1714,6 +1942,7 @@ export class MissionOrchestrator {
         await this.maybeFinishGoalTaskGroup(
           outcome.outcome === "success" ? "completed" : "interrupted",
         );
+        return activationResult;
       } catch (error) {
         // 运行时/工具异常必须收敛为任务失败，不得变成未处理拒绝（T07D-R2-02）。
         this.inFlightTaskIds.delete(action.taskId);
@@ -1745,6 +1974,10 @@ export class MissionOrchestrator {
           });
         });
         await this.maybeFinishGoalTaskGroup("interrupted").catch(() => undefined);
+        return {
+          status: "failed",
+          reason: error instanceof Error ? error.message : "运行时异常",
+        };
       }
     })();
     this.inFlightWorkerPromises.add(workerPromise);
@@ -1754,6 +1987,7 @@ export class MissionOrchestrator {
       this.inFlightWorkers.delete(worker);
       this.wake();
     });
+    return await workerPromise;
   }
 
   /**
@@ -2138,7 +2372,7 @@ export class MissionOrchestrator {
      * 同源，在同一作用域内取得）—— 权限询问的身份传递依赖它。
      */
     ownerAgentInstanceId: string,
-  ): Promise<void> {
+  ): Promise<WorkerActivationResult> {
     /**
      * LESSON-01-03 审查节点（2026-10-20）：把**真实结局**交给审查端口决定是否推广。
      * 建议性：端口抛错不改变任务状态（审查不能成为收口单点故障）。
@@ -2178,7 +2412,7 @@ export class MissionOrchestrator {
       this.options.onUserEscalation(
         `任务 ${taskId} 输出提前结束，正在从检查点续跑（第 ${nextResumeAttempt}/2 次）`,
       );
-      return;
+      return { status: "requeue" };
     }
     switch (outcome.outcome) {
       case "success": {
@@ -2241,7 +2475,7 @@ export class MissionOrchestrator {
             this.options.onUserEscalation(
               `任务 ${taskId} 的完成校验未通过，未判 done: ${completionDecision.reason}`,
             );
-            break;
+            return { status: "blocked", reason: completionDecision.reason };
           }
         }
         // T05B：写入型任务先提交并审查，审查通过才标记 done
@@ -2264,7 +2498,10 @@ export class MissionOrchestrator {
               this.options.onUserEscalation(
                 `任务 ${taskId} 的 Git 贡献被审查拒绝（未合并）: ${review.rejectionReasons.join("；")}`,
               );
-              break;
+              return {
+                status: "blocked",
+                reason: review.rejectionReasons.join("；"),
+              };
             }
           }
           await this.dagScheduler.finishTask(taskId, "done", outcome.resultLocation);
@@ -2276,8 +2513,9 @@ export class MissionOrchestrator {
           this.options.onUserEscalation(
             `任务 ${taskId} 的 Git 提交/审查失败（未合并）: ${(error as Error).message}`,
           );
+          return { status: "blocked", reason: (error as Error).message };
         }
-        break;
+        return { status: "done" };
       }
       case "failure": {
         /**
@@ -2301,7 +2539,7 @@ export class MissionOrchestrator {
           await this.dagScheduler.releaseTaskBackToPending(taskId).catch(() => null);
           this.options.onUserEscalation(protocolRetryDecision.reason ?? "完成控制事件缺失，已重试");
           this.wake();
-          break;
+          return { status: "requeue" };
         }
         /**
          * R85（2026-10-31）：**治理停止**（预算耗尽）与普通任务失败分开。
@@ -2326,7 +2564,7 @@ export class MissionOrchestrator {
             // 目标暂停落盘失败不得阻塞停止
           }
           await this.finishMission("blocked");
-          break;
+          return { status: "failed", reason: outcome.failureReason };
         }
         this.hasFailedTask = true;
         await this.dagScheduler.finishTask(taskId, "failed", null);
@@ -2341,7 +2579,7 @@ export class MissionOrchestrator {
           outcome.failureReason.includes("provider")
         ) {
           await this.finishMission("blocked");
-          break;
+          return { status: "failed", reason: outcome.failureReason };
         }
         // 其他失败如实迁移 mission 状态（不结束 mission，保留重试/恢复能力）。
         try {
@@ -2351,14 +2589,17 @@ export class MissionOrchestrator {
         } catch {
           // 状态迁移失败不得影响任务收口
         }
-        break;
+        return { status: "failed", reason: outcome.failureReason };
       }
       case "ambiguous":
         await this.dagScheduler.blockTaskForHumanDecision(taskId);
         this.options.onUserEscalation(
           `任务 ${taskId} 信息不足：${outcome.unclearPoints.join("；")}（需要：${outcome.requestedInformation}）`,
         );
-        break;
+        return {
+          status: "blocked",
+          reason: outcome.unclearPoints.join("；"),
+        };
       case "permission-ask":
         /**
          * 记录"被打断的写类工具"（2026-10-02，T07D-R2-04 正向闭环修复）：
@@ -2372,27 +2613,25 @@ export class MissionOrchestrator {
           this.pendingMutatingToolNamesByTask.set(taskId, pending);
         }
         await this.dagScheduler.blockTaskForHumanDecision(taskId);
-        {
-          const permissionAskMessage =
-            `任务 ${taskId} 需要权限调用 ${outcome.toolName}（${outcome.explanation}），参数: ${outcome.argumentsJson}`;
-          // 既有回调**照旧**（未提供新回调时行为逐字不变）。
-          this.options.onUserEscalation(permissionAskMessage);
-          /**
-           * GUI-02-01 片①：权限询问**额外**上报发起方绝对身份，供调用方注册请求实体
-           * （`PermissionAskRequestStore` 按 owner 分目录，必须有 owner）。
-           * 可选回调：未提供时此处不产生任何行为差异。
-           */
-          this.options.onPermissionAskWithIdentity?.({
-            ownerAgentInstanceId,
-            taskId,
-            message: permissionAskMessage,
-            missionId: this.options.missionId,
-          });
-        }
-        break;
+        const permissionAskMessage =
+          `任务 ${taskId} 需要权限调用 ${outcome.toolName}（${outcome.explanation}），参数: ${outcome.argumentsJson}`;
+        // 既有回调**照旧**（未提供新回调时行为逐字不变）。
+        this.options.onUserEscalation(permissionAskMessage);
+        /**
+         * GUI-02-01 片①：权限询问**额外**上报发起方绝对身份，供调用方注册请求实体
+         * （`PermissionAskRequestStore` 按 owner 分目录，必须有 owner）。
+         * 可选回调：未提供时此处不产生任何行为差异。
+         */
+        this.options.onPermissionAskWithIdentity?.({
+          ownerAgentInstanceId,
+          taskId,
+          message: permissionAskMessage,
+          missionId: this.options.missionId,
+        });
+        return { status: "blocked", reason: permissionAskMessage };
       case "cancelled":
         await this.dagScheduler.releaseTaskBackToPending(taskId);
-        break;
+        return { status: "requeue" };
     }
   }
 
@@ -2514,6 +2753,8 @@ export class MissionOrchestrator {
       return;
     }
     this.isMissionFinished = true;
+    /** #2A：mission 收口即停止持久运行器（幂等；不等待滞留窗口）。 */
+    void this.persistentWorkerRunner?.stop().catch(() => undefined);
     /**
      * R74（2026-10-31）：**目标完成耦合（K7）**，可选。
      *

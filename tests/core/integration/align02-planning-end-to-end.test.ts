@@ -35,6 +35,8 @@ describe("F2：ALIGN-02 规划路径端到端", () => {
 
     /** 记录每次实际构造的 Worker（planner 也经同一工厂）。 */
     const startedAgentIds: string[] = [];
+    /** #2A 持久个体：实例 ID 跨任务复用，派发顺序按**任务 ID**记录。 */
+    const startedTaskIds: string[] = [];
     const runtime = await createApplicationRuntime({
       mode: "assist",
       stateDirectory,
@@ -46,8 +48,11 @@ describe("F2：ALIGN-02 规划路径端到端", () => {
       authenticatedUserId: "user-1",
       streamOutput: () => {},
       isModelTaskPlanningEnabled: true,
-      workerRuntimeFactory: (agentInstanceId) => {
+      workerRuntimeFactory: (agentInstanceId, task) => {
         startedAgentIds.push(agentInstanceId);
+        if (!agentInstanceId.startsWith("planner:")) {
+          startedTaskIds.push(task.id);
+        }
         if (agentInstanceId.startsWith("planner:")) {
           return new ScriptedRuntime([
             {
@@ -98,15 +103,25 @@ describe("F2：ALIGN-02 规划路径端到端", () => {
       expect(second?.status).toBe("done");
       expect(second?.dependsOn).toEqual(["T-1"]);
 
-      /** 规划器先构造；之后 T-1、T-2 各一次，且 T-1 早于 T-2。 */
+      /** 规划器先构造；之后 T-1、T-2 各激活一次，且 T-1 早于 T-2。 */
       const plannerIndex = startedAgentIds.findIndex((id) => id.startsWith("planner:"));
-      const firstIndex = startedAgentIds.findIndex((id) => id.includes(":T-1:"));
-      const secondIndex = startedAgentIds.findIndex((id) => id.includes(":T-2:"));
+      const workerActivations = startedAgentIds.filter(
+        (id) => !id.startsWith("planner:"),
+      );
       expect(plannerIndex).toBeGreaterThanOrEqual(0);
-      expect(firstIndex).toBeGreaterThanOrEqual(0);
-      expect(secondIndex).toBeGreaterThan(firstIndex);
-      expect(startedAgentIds.filter((id) => id.includes(":T-1:"))).toHaveLength(1);
-      expect(startedAgentIds.filter((id) => id.includes(":T-2:"))).toHaveLength(1);
+      /**
+       * #2A（2026-12-20）：三级执行默认持久个体 —— 两次激活**复用同一个**
+       * 持久实例 ID（`worker:<mission>:persistent:1`），不再每任务生成新实例。
+       */
+      expect(workerActivations).toHaveLength(2);
+      expect(new Set(workerActivations).size).toBe(1);
+      expect(workerActivations[0]).toMatch(/^worker:.+:persistent:1$/);
+      /** 依赖顺序按任务 ID 断言：T-1 恰好一次且早于 T-2。 */
+      expect(startedTaskIds.filter((id) => id === "T-1")).toHaveLength(1);
+      expect(startedTaskIds.filter((id) => id === "T-2")).toHaveLength(1);
+      expect(startedTaskIds.indexOf("T-2")).toBeGreaterThan(
+        startedTaskIds.indexOf("T-1"),
+      );
     } finally {
       await runtime.shutdown().catch(() => undefined);
     }

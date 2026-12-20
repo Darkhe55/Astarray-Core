@@ -98,6 +98,14 @@ export interface MissionSummary {
   taskPlanningOutcome?: "model" | "single-node-fallback" | "legacy-single-node";
   /** ALIGN-02-02：降级原因（仅 `single-node-fallback` 时有值）。 */
   taskPlanningFallbackReason?: string;
+  /**
+   * #2A 阶段 A（2026-12-20，UTLA）：三级执行模式标记。
+   *
+   * - `persistent-runner`：本 mission 由持久 Worker 运行器执行
+   *   （持久个体 + 个体权威任务列表）；
+   * - 缺省（旧摘要）⇒ legacy 一次性实例路径，恢复时**不得**擅自切换。
+   */
+  workerExecutionMode?: "persistent-runner";
 }
 
 export interface MissionStatus {
@@ -154,6 +162,8 @@ export interface CreateMissionInput {
   taskPlanningOutcome?: "model" | "single-node-fallback" | "legacy-single-node";
   /** ALIGN-02-02：降级原因（可选）。 */
   taskPlanningFallbackReason?: string;
+  /** #2A 阶段 A：三级执行模式（可选；缺省 ⇒ 摘要不写，读取方按 legacy 处理）。 */
+  workerExecutionMode?: "persistent-runner";
 }
 
 export class MissionManager {
@@ -238,6 +248,10 @@ export class MissionManager {
         : {}),
       /** COMM-ENVELOPE P0：来源如实落盘（缺省不写，读取方按"未知来源"处理）。 */
       ...(input.origin === undefined ? {} : { origin: input.origin }),
+      /** #2A：执行模式如实落盘（缺省不写 ⇒ 恢复按 legacy 处理）。 */
+      ...(input.workerExecutionMode === undefined
+        ? {}
+        : { workerExecutionMode: input.workerExecutionMode }),
     };
     await this.summaryWriteMutex.runExclusive(() =>
       writeAtomicJson(this.summaryFilePath(input.missionId), summary),

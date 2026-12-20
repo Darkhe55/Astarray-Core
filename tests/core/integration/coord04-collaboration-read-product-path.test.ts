@@ -105,8 +105,13 @@ async function discoverWorkerTaskId(rawRequestBody: string): Promise<{ missionId
 
 /** 用户/上级按需为 worker 建序列并种入一条已授权的协作请求。 */
 async function seedWorkerState(input: { rawRequestBody: string; sequenceId: string }): Promise<string> {
-  const { missionId, taskId } = await discoverWorkerTaskId(input.rawRequestBody);
-  const workerId = `worker:${missionId}:${taskId}:1`;
+  const { missionId } = await discoverWorkerTaskId(input.rawRequestBody);
+  /**
+   * #2A（2026-12-20）：三级执行默认持久个体 —— worker 的权威身份是
+   * `worker:<mission>:persistent:1`（跨任务复用），不再是每任务一次性实例；
+   * 序列/收件箱/授权都按这个持久身份作为 owner 种入。
+   */
+  const workerId = `worker:${missionId}:persistent:1`;
 
   const sequenceStore = new AgentTaskSequenceStore({ baseDirectory: temporaryDirectory });
   const manageController = new TaskSequenceManageController(sequenceStore);

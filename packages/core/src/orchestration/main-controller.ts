@@ -91,6 +91,7 @@ import type {
 } from "./mission-orchestrator.js";
 import type { ContextPromptProvider } from "./context-prompt-assembler.js";
 import type { MissionOrchestratorOptions } from "./mission-orchestrator.js";
+import type { AgentTaskSequenceStore } from "./agent-task-sequence-store.js";
 import type { GuidanceControlQueue } from "../runtime-guidance/guidance-control-queue.js";
 import type { ContextNodeLifecyclePort } from "./worker-agent.js";
 import type { PermissionProfileStore } from "../tools/permission-profile-store.js";
@@ -782,6 +783,15 @@ export interface MainControllerOptions {
    * 缺省 ⇒ 不登记（旧行为），但也就没有权威待办来源。
    */
   taskSequenceManageController?: TaskSequenceManageController | null;
+  /**
+   * #2A 阶段 A（2026-12-20，UTLA）：**个体权威任务列表存储**（可选）。
+   *
+   * 装配后：新 mission 的三级执行默认走持久 Worker 运行器
+   * （`persistentWorkerRuntime`），摘要落 `workerExecutionMode: "persistent-runner"`；
+   * 旧摘要（无该字段）的恢复一律走 legacy 一次性实例路径。
+   * 缺省 ⇒ 全部走 legacy（行为逐字不变）。
+   */
+  agentTaskSequenceStore?: AgentTaskSequenceStore | null;
   /** COORD-01-03 §2/§5：控制旁路门禁（取消/撤权后立即阻止派发）。 */
   controlBypass?: { isExecutionBlocked: (missionIdentifier: string) => boolean };
   /**
@@ -1731,6 +1741,13 @@ export class MainController {
       ...(taskPlanning.fallbackReason === null
         ? {}
         : { taskPlanningFallbackReason: taskPlanning.fallbackReason }),
+      /**
+       * #2A 阶段 A：新 mission 在装配了序列存储时标记持久运行器执行模式；
+       * 恢复路径据此决定走持久 runner 还是 legacy（旧摘要无该字段 ⇒ legacy）。
+       */
+      ...(this.options.agentTaskSequenceStore != null
+        ? { workerExecutionMode: "persistent-runner" as const }
+        : {}),
     });
     /**
      * WIRING-04-04：节点已带来源 ⇒ 建立**精确映射**（缺来源就不写，不退化成通配）。
@@ -1898,9 +1915,19 @@ export class MainController {
       });
     }
     if (mode === "assist") {
-      this.launchAssistMission(missionId, taskNodes, options?.origin);
+      this.launchAssistMission(
+        missionId,
+        taskNodes,
+        options?.origin,
+        this.buildPersistentWorkerRuntime(missionId),
+      );
     } else {
-      this.launchDevolveMission(missionId, taskNodes, options?.origin);
+      this.launchDevolveMission(
+        missionId,
+        taskNodes,
+        options?.origin,
+        this.buildPersistentWorkerRuntime(missionId),
+      );
     }
     /**
      * ALIGN-02-07（2026-10-28）：新任务进入可执行集合 ⇒ **事件唤醒**调度，
@@ -2074,10 +2101,28 @@ export class MainController {
      * 已完成节点带着 `done` 状态进入图，调度器不会重跑它们。
      */
     const resumeTaskNodes = missionStatus.taskChain.tasks;
+    /**
+     * #2A 阶段 A（legacy 只读兼容）：只有摘要明确标记 `persistent-runner`
+     * 的 mission 恢复时才接回持久运行器；旧摘要（无该字段）一律 legacy。
+     */
+    const resumeWorkerRuntime =
+      missionStatus.summary?.workerExecutionMode === "persistent-runner"
+        ? this.buildPersistentWorkerRuntime(missionId)
+        : null;
     if (mode === "devolve") {
-      this.launchDevolveMission(missionId, resumeTaskNodes, missionStatus.summary?.origin);
+      this.launchDevolveMission(
+        missionId,
+        resumeTaskNodes,
+        missionStatus.summary?.origin,
+        resumeWorkerRuntime,
+      );
     } else {
-      this.launchAssistMission(missionId, resumeTaskNodes, missionStatus.summary?.origin);
+      this.launchAssistMission(
+        missionId,
+        resumeTaskNodes,
+        missionStatus.summary?.origin,
+        resumeWorkerRuntime,
+      );
     }
   }
 
@@ -2213,6 +2258,25 @@ export class MainController {
    * 2) 用 mission 任务链跑一轮（只挑选/优先，不伪造"已执行"）；
    * 3) mission 终态时注销端口。
    */
+  /**
+   * #2A 阶段 A（2026-12-20，UTLA）：构造持久 Worker 运行时。
+   * 未装配序列存储 ⇒ null（legacy 路径，行为逐字不变）。
+   * 阶段 A 并发度 = 1（slot 固定 1）；横向扩缩属阶段 B。
+   */
+  private buildPersistentWorkerRuntime(
+    missionId: string,
+  ): MissionOrchestratorOptions["persistentWorkerRuntime"] {
+    const store = this.options.agentTaskSequenceStore ?? null;
+    if (store === null) {
+      return null;
+    }
+    return {
+      workerInstanceId: `worker:${missionId}:persistent:1`,
+      sequenceStore: store,
+      sequenceId: "task-sequence",
+    };
+  }
+
   private registerMissionDispatchConsumer(
     missionId: string,
     taskNodes: readonly TaskChainDocument["tasks"][number][],
@@ -6044,6 +6108,8 @@ export class MainController {
     missionId: string,
     taskNodes: TaskChainDocument["tasks"],
     origin?: MissionOrigin,
+    /** #2A：持久 Worker 运行时（null ⇒ legacy 一次性实例路径）。 */
+    persistentWorkerRuntime?: MissionOrchestratorOptions["persistentWorkerRuntime"],
   ): void {
     /**
      * 清单第 ⑥ 项（2026-10-28）：目标门禁**只读观察**（缺省不参与；强制需显式开关）。
@@ -6075,6 +6141,8 @@ export class MainController {
               this.options.coordinationIngestionNotifier?.(missionId),
           }),
       missionId,
+      /** #2A：持久 Worker 运行时透传（null/缺省 ⇒ legacy 逐字不变）。 */
+      ...(persistentWorkerRuntime == null ? {} : { persistentWorkerRuntime }),
       initialChain,
       taskStore: this.options.taskStore,
       /** TOOL-INDEX-01 二期：索引式工具面透传（缺省 ⇒ 全量声明）。 */
@@ -6524,6 +6592,8 @@ export class MainController {
     missionId: string,
     taskNodes: TaskChainDocument["tasks"],
     origin?: MissionOrigin,
+    /** #2A：持久 Worker 运行时（null ⇒ legacy 一次性实例路径）。 */
+    persistentWorkerRuntime?: MissionOrchestratorOptions["persistentWorkerRuntime"],
   ): void {
     /**
      * 清单第 ⑥ 项（2026-10-28）：目标门禁**只读观察**（缺省不参与；强制需显式开关）。
@@ -6549,6 +6619,8 @@ export class MainController {
         ? {}
         : { promptOrigin: MainController.toPromptOrigin(origin) }),
       missionId,
+      /** #2A：持久 Worker 运行时透传（null/缺省 ⇒ legacy 逐字不变）。 */
+      ...(persistentWorkerRuntime == null ? {} : { persistentWorkerRuntime }),
       initialChain,
       taskStore: this.options.taskStore,
       /** TOOL-INDEX-01 二期：索引式工具面透传（缺省 ⇒ 全量声明）。 */
