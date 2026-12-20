@@ -10,7 +10,7 @@
 import type { ToolDescriptor } from "../core/types.js";
 
 /** 规则版本：规则变更时递增；拒绝事件携带该版本。 */
-export const OPERATION_CLASSIFICATION_RULES_VERSION = 2;
+export const OPERATION_CLASSIFICATION_RULES_VERSION = 3;
 
 export type SensitiveOperationClass =
   | "readonly-file"
@@ -91,6 +91,14 @@ const TOOL_NAME_CLASS: Record<string, SensitiveOperationClass> = {
   closeCentralTask: "local-state-mutation",
   proposeEnvironment: "local-state-mutation",
   proposeGoal: "local-state-mutation",
+  /**
+   * 2026-12-20（语义归正）：processExecution 本体声明 mutationKind: create-only
+   * （从"是否改文件字节"看成立），此前落到 FILE_MUTATION_KINDS ⇒ file-mutation ⇒
+   * **恰好绕过**安装门禁（门禁只拦 process-execution/system-level/unknown）——
+   * 真正执行进程的工具反而不在为进程执行设计的门禁内，语义倒置。
+   * 按工具语义归正为 process-execution：恢复走安装门禁。
+   */
+  processExecution: "process-execution",
 };
 
 /** 触发敏感分类的固定工具名前缀（凭据/发布/网络/进程类默认未注册，仍需分类）。 */

@@ -147,6 +147,13 @@ describe("V5-#1/#2：本地状态类工具分类", () => {
       ["proposeGoal", JSON.stringify({ goal: "g" })],
       ["shellProbeControl", "{}"],
       ["zzzUnknownControl", "{}"],
+      /**
+       * 语义归正钉住（2026-12-20）：processExecution 本体（mutationKind: create-only）
+       * 归 process-execution 类，但**不走安装门禁**——它是受控沙箱执行
+       * （环境登记表 + proposeEnvironment 审批链 + 权限能力裁决才是它的门禁），
+       * 安装门禁的内层命令分类器会把工具名误判为安装尝试并 fail-closed 死锁。
+       */
+      ["processExecution", JSON.stringify({ action: "status", executionId: "exec-none" })],
     ];
     for (const [toolName, argumentsJson] of calls) {
       // 不关心最终结果（权限/装配失败均可），只关心门禁是否被征询。
@@ -155,10 +162,22 @@ describe("V5-#1/#2：本地状态类工具分类", () => {
 
     expect(gateCalls).toContain("shellProbeControl");
     expect(gateCalls).toContain("zzzUnknownControl");
+    expect(gateCalls).not.toContain("processExecution");
     expect(gateCalls).not.toContain("replyToTaskPublisher");
     expect(gateCalls).not.toContain("closeCentralTask");
     expect(gateCalls).not.toContain("proposeEnvironment");
     expect(gateCalls).not.toContain("registerArtifactManifest");
     expect(gateCalls).not.toContain("proposeGoal");
+  });
+
+  it("③ processExecution 归 process-execution 类（不再因 create-only 落 file-mutation）", () => {
+    const classifier = new LocalSensitiveOperationClassifier();
+    const classification = classifier.classifyOperation({
+      toolName: "processExecution",
+      mutationKind: "create-only",
+    });
+    expect(classification.operationClass).toBe("process-execution");
+    expect(classification.isProvablyReadOnly).toBe(false);
+    expect(classification.rulesVersion).toBe(OPERATION_CLASSIFICATION_RULES_VERSION);
   });
 });

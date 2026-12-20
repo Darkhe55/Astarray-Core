@@ -307,15 +307,21 @@ export class PolicyWrapper implements ToolPort {
       // B6R-02：安装类调用执行前先经 T06E 两阶段门禁（分类/询问/开关/allow-once）。
       // T07D-R2-03：只对进程执行/系统级/未知副作用类工具走安装门禁；
       // 内置只读/状态/备份类工具名不应被命令分类器按“未知命令”误判为安装尝试。
+      // 2026-12-20（语义归正）：processExecution 本体虽归 process-execution 类，
+      // 但它是**受控沙箱执行**——环境登记表 + proposeEnvironment 审批链 +
+      // 权限能力裁决才是它的门禁；安装门禁面向会在宿主产生安装效果的
+      // shell 类命令（其内层分类器对未知命令名 fail-closed 判为安装尝试，
+      // 会把 processExecution 误判成安装并在 headless 下死锁）。
       const installationGate = this.options.installationGateGuard;
       const operationClassification = this.operationClassifier.classifyOperation({
         toolName,
         mutationKind: descriptor.mutationKind,
       });
       const isInstallationCapableOperation =
-        operationClassification.operationClass === "process-execution" ||
         operationClassification.operationClass === "system-level" ||
-        operationClassification.operationClass === "unknown";
+        operationClassification.operationClass === "unknown" ||
+        (operationClassification.operationClass === "process-execution" &&
+          toolName !== "processExecution");
       if (
         installationGate !== null &&
         installationGate !== undefined &&
