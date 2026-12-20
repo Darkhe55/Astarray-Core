@@ -10,7 +10,7 @@
 import type { ToolDescriptor } from "../core/types.js";
 
 /** 规则版本：规则变更时递增；拒绝事件携带该版本。 */
-export const OPERATION_CLASSIFICATION_RULES_VERSION = 1;
+export const OPERATION_CLASSIFICATION_RULES_VERSION = 2;
 
 export type SensitiveOperationClass =
   | "readonly-file"
@@ -24,6 +24,12 @@ export type SensitiveOperationClass =
   | "backup-access"
   | "system-level"
   | "state-query"
+  /**
+   * 2026-12-20（V5-#1/#2）：本地状态登记/变更（提案、答复、任务闭合、清单登记）。
+   * 不是只读，但不触文件/进程/网络/系统——风险由各自的审批/裁决链负责，
+   * 不得落入安装门禁（此前未登记 ⇒ unknown ⇒ fail-closed 死锁）。
+   */
+  | "local-state-mutation"
   | "unknown";
 
 export interface OperationClassification {
@@ -72,6 +78,19 @@ const TOOL_NAME_CLASS: Record<string, SensitiveOperationClass> = {
   searchTools: "state-query",
   describeTools: "state-query",
   gitReadonlyView: "git-readonly",
+  /**
+   * V5-#1/#2（2026-12-20）：中心任务协作与环境提案工具此前未登记 ⇒ 被判 unknown ⇒
+   * 走安装门禁 fail-closed（userPort 缺位时死锁：回复/环境提案永远无法执行）。
+   * 它们只写本地状态（提案/答复/任务闭合/清单元数据），风险由各自审批链负责，
+   * 归类 local-state-mutation：非只读、非敏感、不进安装门禁。
+   * proposeGoal 虽因 create-only 落入 file-mutation 而未触发门禁，
+   * 语义同样不是文件变更，一并归正。
+   */
+  registerArtifactManifest: "local-state-mutation",
+  replyToTaskPublisher: "local-state-mutation",
+  closeCentralTask: "local-state-mutation",
+  proposeEnvironment: "local-state-mutation",
+  proposeGoal: "local-state-mutation",
 };
 
 /** 触发敏感分类的固定工具名前缀（凭据/发布/网络/进程类默认未注册，仍需分类）。 */
