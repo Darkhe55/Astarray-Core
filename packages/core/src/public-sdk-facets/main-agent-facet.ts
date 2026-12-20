@@ -16,6 +16,7 @@ import {
 } from "../orchestration/delegated-tool-scope.js";
 import type { PlanningLayer } from "../orchestration/project-settings-store.js";
 import { RunHistoryStore } from "../orchestration/run-history-store.js";
+import type { InterjectionPort } from "../runtime/tool-loop.js";
 
 /** 主 Agent 子门面所需的运行时窄接口（避免 facets 依赖 application 层）。 */
 export interface MainAgentFacetRuntime {
@@ -38,6 +39,7 @@ export interface MainAgentFacetRuntime {
           readonly kind: "answer" | "progress" | "ack";
         }) => Promise<void>;
         cancellationSignal?: AbortSignal;
+        interjectionSource?: InterjectionPort;
         planningLayer?: PlanningLayer;
       },
     ): Promise<{
@@ -153,6 +155,8 @@ async runMainAgentDecision(input: {
     }) => Promise<void>;
     /** R1-b（2026-12-15）：外部取消信号（用户插话抢占）。 */
     readonly cancellationSignal?: AbortSignal;
+    /** G4（2026-12-19）：用户插话源（与 cancellationSignal 二选一；异步路径装配）。 */
+    readonly interjectionSource?: InterjectionPort;
     /** 分工策略（缺省 main；secondary = 规划下沉「规划者」次级的降级形态）。 */
     readonly planningLayer?: PlanningLayer;
   }): Promise<{
@@ -184,6 +188,9 @@ async runMainAgentDecision(input: {
       ...(input.cancellationSignal === undefined
         ? {}
         : { cancellationSignal: input.cancellationSignal }),
+      ...(input.interjectionSource === undefined
+        ? {}
+        : { interjectionSource: input.interjectionSource }),
       ...(input.planningLayer === undefined ? {} : { planningLayer: input.planningLayer }),
     });
   }

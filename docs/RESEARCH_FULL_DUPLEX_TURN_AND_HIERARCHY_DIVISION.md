@@ -120,3 +120,15 @@ replyToUser(text: string, kind?: "answer" | "progress" | "ack") => { delivered: 
 4. **分工策略开关（已落地）**：项目级 `planningLayer`（`ProjectSettingsStore` + SDK `getProjectSettings`/`setProjectPlanningLayer` + 设置页「任务规划分工」），缺省 main；secondary = 规划下沉「规划者」次级的降级通道。
 
 附带修复：主回合三种收尾（done/失败/打断）统一"先落 run-history、再置终态"，消除消费方"见终态但历史未落"的竞态窗口（测试实测）。
+
+---
+
+## 5. 插话语义修订（2026-12-20，G4 / UTLA §6.1，用户确认版）
+
+R1-b 的"同会话新消息抢占（abort 旧回合）"在异步路径（`waitForReply: false`，GUI 实际走路径）被 **G4 注入语义**取代：
+
+1. **回合进行中** ⇒ 新话语不再打断，而是排入会话键上的 `InterjectionQueue`，由工具循环在「模型调用前安全点」排空、逐条补在上下文末尾（user 角色），**同一回合续跑**；调用方拿到进行中回合的同一个 missionIdentifier（对账路径不变）。
+2. **回合收尾时队列仍非空** ⇒ 后台回合体的接力循环另起后续回合（新 mission 信封），以排空的插话为 prompt 继续——「排空 → 注销/换棒」在同一条同步段内完成，与用户入队路径天然互斥，消息绝不丢失。
+3. **同步路径保留 R1-b 抢占**：调用方阻塞等待、无法在本回合内插话，先 abort 残留后台回合再跑自身决策（`[打断]` 前缀收尾不出气泡的契约不变）。
+
+接线位置：`public-sdk.ts`（注册表携带队列 + 入队路径 + 接力循环）→ `main-agent-facet.ts`（透传）→ `main-controller.ts`（`interjectionSource`）→ `tool-loop.ts`（安全点排空注入）。测试：`tests/core/integration/main-agent-async-turn.test.ts` ④（同步抢占保留）⑥（回合内注入）⑦（收尾接力），三处反向变异验证通过。

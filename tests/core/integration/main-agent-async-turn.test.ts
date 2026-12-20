@@ -6,6 +6,11 @@
  * 后台决策完成后收尾（done + model-note），失败则 blocked + 失败说明。
  * 失败说明**不带 [种类] 前缀**——升格契约把前缀条目留在「执行过程」组，
  * 失败必须能升格为正文气泡。
+ *
+ * G4（2026-12-19，UTLA §6.1，用户确认版插话语义）：异步路径同会话新消息
+ * **不再抢占**——回合进行中 ⇒ 话语排入插话队列，在「模型调用前安全点」补进
+ * 上下文末尾续跑本回合；回合收尾时队列仍非空 ⇒ 另起后续回合处理（接力）。
+ * R1-b 抢占语义只保留在同步路径（调用方阻塞等待、无法在本回合内插话）。
  */
 import http from "node:http";
 import { promises as fs } from "node:fs";
@@ -26,9 +31,12 @@ let stateDirectory = "";
 let server: http.Server;
 /** 每个用例覆盖：下一次（或每次）模型请求怎么应答。 */
 let respond: (response: http.ServerResponse) => void;
+/** 逐条捕获模型请求体（插话注入与接力 prompt 的断言依据）。 */
+let requestBodies: string[] = [];
 
 beforeEach(async () => {
   stateDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "astarray-async-turn-"));
+  requestBodies = [];
   respond = (response) => {
     response.writeHead(200, { "content-type": "text/event-stream" });
     response.write(
@@ -41,7 +49,10 @@ beforeEach(async () => {
   server = http.createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => (body += String(chunk)));
-    request.on("end", () => respond(response));
+    request.on("end", () => {
+      requestBodies.push(body);
+      void respond(response);
+    });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
 });
@@ -191,7 +202,7 @@ describe("主 Agent 异步回合（waitForReply=false）", () => {
     }
   });
 
-  it("④ R1-b 插话抢占：同会话新消息 abort 旧回合（blocked + [打断] 前缀），新回合正常完成", async () => {
+  it("④ R1-b 同步路径抢占：同步新消息 abort 进行中的异步回合（blocked + [打断]），同步回合直接返回回答", async () => {
     let requestIndex = 0;
     respond = (response) => {
       requestIndex += 1;
@@ -232,14 +243,19 @@ describe("主 Agent 异步回合（waitForReply=false）", () => {
       }
       expect(requestIndex).toBe(1);
 
+      /**
+       * G4：异步路径不再抢占；R1-b 抢占只保留在同步路径（调用方阻塞等待、
+       * 无法在本回合内插话）。同步提交 ⇒ 先 abort 残留异步回合，自身跑决策。
+       */
       const second = await facade.submitConversationTurn({
         sessionId: "session-async",
-        prompt: "第二条（插话）",
+        prompt: "第二条（同步插话）",
         conversationIdentifier: "conv-preempt",
         targetAgentHierarchyLevel: 1,
-        waitForReply: false,
       });
-      if (second.kind !== "accepted") throw new Error("expected accepted");
+      expect(second.kind).toBe("reply");
+      if (second.kind !== "reply") throw new Error("expected reply");
+      expect(second.replyText).toContain("第二条的回答");
 
       const firstTerminal = await waitMissionTerminal(first.missionIdentifier);
       expect(firstTerminal["status"]).toBe("blocked");
@@ -250,10 +266,6 @@ describe("主 Agent 异步回合（waitForReply=false）", () => {
        */
       expect(firstNotes.some((note) => note.startsWith("[打断]"))).toBe(true);
       expect(firstNotes.some((note) => note.includes("主 Agent 应答失败"))).toBe(false);
-
-      const secondTerminal = await waitMissionTerminal(second.missionIdentifier);
-      expect(secondTerminal["status"]).toBe("done");
-      expect(await readModelNotes(second.missionIdentifier)).toContain("第二条的回答");
     } finally {
       await facade.shutdown().catch(() => undefined);
     }
@@ -318,6 +330,184 @@ describe("主 Agent 异步回合（waitForReply=false）", () => {
       const notes = await readModelNotes(turn.missionIdentifier);
       /** 中途回复先于最终回复落盘（升格按序 ⇒ 气泡顺序一致）。 */
       expect(notes).toEqual(["好的，我先去查", "查完了，这是结论"]);
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
+
+  it("⑥ G4 回合内插话：话语在下一模型调用安全点注入，同一 mission 续跑完成", async () => {
+    let requestIndex = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve));
+    respond = async (response) => {
+      requestIndex += 1;
+      if (requestIndex === 1) {
+        /** 第一轮挂起等插话入队，然后让模型调 replyToUser（回合继续）。 */
+        await firstGate;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(
+          "data: " +
+            JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_reply_g4",
+                        type: "function",
+                        function: {
+                          name: "replyToUser",
+                          arguments: JSON.stringify({ text: "好的，我先去查", kind: "ack" }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: "tool_calls",
+                },
+              ],
+            }) +
+            "\n\ndata: [DONE]\n\n",
+        );
+        response.end();
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(
+        "data: " +
+          JSON.stringify({ choices: [{ delta: { content: "查完了，这是结论" }, finish_reason: "stop" }] }) +
+          "\n\ndata: [DONE]\n\n",
+      );
+      response.end();
+    };
+    const facade = await createFacade();
+    try {
+      facade.createSession({ sessionId: "session-async", mode: "assist" });
+      const first = await facade.submitConversationTurn({
+        sessionId: "session-async",
+        prompt: "帮我查一下资料",
+        conversationIdentifier: "conv-g4-inject",
+        targetAgentHierarchyLevel: 1,
+        waitForReply: false,
+      });
+      if (first.kind !== "accepted") throw new Error("expected accepted");
+      /** 等第一条的模型请求真正在途（挂起中），再插话。 */
+      const inflightDeadline = Date.now() + 5_000;
+      while (requestIndex === 0 && Date.now() < inflightDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(requestIndex).toBe(1);
+
+      const second = await facade.submitConversationTurn({
+        sessionId: "session-async",
+        prompt: "顺带说下进度要求",
+        conversationIdentifier: "conv-g4-inject",
+        targetAgentHierarchyLevel: 1,
+        waitForReply: false,
+      });
+      if (second.kind !== "accepted") throw new Error("expected accepted");
+      /** G4：回合进行中插话 ⇒ 入队续跑，返回进行中回合的同一个 mission。 */
+      expect(second.missionIdentifier).toBe(first.missionIdentifier);
+      releaseFirst();
+
+      const terminal = await waitMissionTerminal(first.missionIdentifier);
+      expect(terminal["status"]).toBe("done");
+      /**
+       * 插话在第二（及以后）次模型调用的安全点注入：第二轮请求体必须
+       * 携带插话文本（user 角色补在上下文末尾），且全程只有一次回合。
+       */
+      expect(requestBodies.length).toBe(2);
+      expect(requestBodies[1]).toContain("顺带说下进度要求");
+      expect(requestBodies[0]).not.toContain("顺带说下进度要求");
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  });
+
+  it("⑦ G4 回合收尾时队列非空：另起后续回合处理（接力），消息不丢", async () => {
+    let requestIndex = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve));
+    respond = async (response) => {
+      requestIndex += 1;
+      if (requestIndex === 1) {
+        /** 第一轮挂起等插话入队，然后直接给最终文本（回合就此结束）。 */
+        await firstGate;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(
+          "data: " +
+            JSON.stringify({ choices: [{ delta: { content: "第一条的回答" }, finish_reason: "stop" }] }) +
+            "\n\ndata: [DONE]\n\n",
+        );
+        response.end();
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(
+        "data: " +
+          JSON.stringify({ choices: [{ delta: { content: "接力回合的回答" }, finish_reason: "stop" }] }) +
+          "\n\ndata: [DONE]\n\n",
+      );
+      response.end();
+    };
+    const facade = await createFacade();
+    try {
+      facade.createSession({ sessionId: "session-async", mode: "assist" });
+      const first = await facade.submitConversationTurn({
+        sessionId: "session-async",
+        prompt: "第一条",
+        conversationIdentifier: "conv-g4-relay",
+        targetAgentHierarchyLevel: 1,
+        waitForReply: false,
+      });
+      if (first.kind !== "accepted") throw new Error("expected accepted");
+      const inflightDeadline = Date.now() + 5_000;
+      while (requestIndex === 0 && Date.now() < inflightDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(requestIndex).toBe(1);
+
+      const second = await facade.submitConversationTurn({
+        sessionId: "session-async",
+        prompt: "后续问题",
+        conversationIdentifier: "conv-g4-relay",
+        targetAgentHierarchyLevel: 1,
+        waitForReply: false,
+      });
+      if (second.kind !== "accepted") throw new Error("expected accepted");
+      expect(second.missionIdentifier).toBe(first.missionIdentifier);
+      releaseFirst();
+
+      /** 第一回合正常完成（最终文本回合没有注入机会）。 */
+      const firstTerminal = await waitMissionTerminal(first.missionIdentifier);
+      expect(firstTerminal["status"]).toBe("done");
+      expect(await readModelNotes(first.missionIdentifier)).toContain("第一条的回答");
+
+      /**
+       * 接力：插话在回合收尾时被排空，另起后续回合（新 mission 信封），
+       * 以插话为 prompt 跑完——消息绝不丢失。
+       */
+      const relayDeadline = Date.now() + 15_000;
+      let relayMissionIdentifier = "";
+      for (;;) {
+        const entries = await fs
+          .readdir(path.join(stateDirectory, "missions"))
+          .catch(() => [] as string[]);
+        const candidate = entries.find(
+          (entry) => entry.startsWith("mission-main-") && entry !== first.missionIdentifier,
+        );
+        if (candidate !== undefined) {
+          relayMissionIdentifier = candidate;
+          break;
+        }
+        if (Date.now() > relayDeadline) throw new Error("接力回合迟迟未创建");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const relayTerminal = await waitMissionTerminal(relayMissionIdentifier);
+      expect(relayTerminal["status"]).toBe("done");
+      expect(await readModelNotes(relayMissionIdentifier)).toContain("接力回合的回答");
+      expect(requestBodies.length).toBe(2);
+      expect(requestBodies[1]).toContain("后续问题");
     } finally {
       await facade.shutdown().catch(() => undefined);
     }

@@ -90,6 +90,8 @@ import {
 } from "./orchestration/model-switch-audit.js";
 import { ManualModelSelectionStore } from "./orchestration/manual-model-selection-store.js";
 import { ModelRuntimePool } from "./runtime/model-runtime-pool.js";
+import { InterjectionQueue } from "./runtime/interjection-queue.js";
+import type { InterjectionPort } from "./runtime/tool-loop.js";
 import type {
   ModelBindingDocument,
   ModelBindingScope,
@@ -3149,13 +3151,22 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    */
   private readonly queuedTaskIdentifiers: string[] = [];
   /**
-   * R1-b（2026-12-15，全双工插话抢占）：进行中的主 Agent 异步回合注册表。
-   * 键 = 会话标识（缺省回落到项目/全局）；同键新回合到达 ⇒ 先 abort 旧回合再启动，
-   * 既实现"插话立即打断"，也顺带保证同会话回合串行（不再并发跑两个决策）。
+   * 进行中的主 Agent 异步回合注册表。
+   * 键 = 会话标识（缺省回落到项目/全局）。
+   *
+   * G4（2026-12-19，UTLA §6.1，用户确认版插话语义）：同键新消息到达时
+   * **不再抢占**，而是排入 `interjectionQueue`——回合进行中的话语在
+   * 「模型调用前安全点」补进上下文末尾续跑本回合；回合收尾时队列仍非空
+   * ⇒ 另起后续回合处理（队列不空不清注册槽，防丢消息）。
+   * R1-b 抢占语义只保留在同步路径（waitForReply≠false，调用方阻塞无法插话）。
    */
   private readonly mainAgentTurnsByConversation = new Map<
     string,
-    { readonly abortController: AbortController; readonly missionIdentifier: string }
+    {
+      readonly abortController: AbortController;
+      readonly missionIdentifier: string;
+      readonly interjectionQueue: InterjectionQueue;
+    }
   >();
   /** 串行化"补位"，保证同一时刻只放出**一条**。 */
   private isDispatchingQueuedTask = false;
@@ -6525,6 +6536,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     }) => Promise<void>;
     /** R1-b（2026-12-15）：外部取消信号（用户插话抢占）。 */
     readonly cancellationSignal?: AbortSignal;
+    /** G4（2026-12-19）：用户插话源（与 cancellationSignal 二选一；异步路径装配）。 */
+    readonly interjectionSource?: InterjectionPort;
     /** 分工策略（缺省 main；secondary = 规划下沉「规划者」次级的降级形态）。 */
     readonly planningLayer?: PlanningLayer;
   }): Promise<{
@@ -6904,11 +6917,27 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      * 「正在处理这条消息…」）。这里先落 running 主回合 mission 信封立即返回；
      * 决策/委派在后台收尾，回复与失败经 run-history 升格为气泡（GUI 轮询对账）。
      *
-     * R1-b：新消息到达 ⇒ 先抢占同会话进行中的旧回合（abort），再登记新回合；
-     * 同会话回合因此强制串行，插话语义 = "先答新的"。
+     * G4（2026-12-19）：同会话已有进行中的回合 ⇒ 话语入队续跑（不抢占）；
+     * 无进行中回合 ⇒ 登记新回合（携带本键的插话队列）。
      */
     if (input.waitForReply === false) {
-      this.abortMainAgentTurn(turnKey);
+      const inFlight = this.mainAgentTurnsByConversation.get(turnKey);
+      if (inFlight !== undefined) {
+        /**
+         * 回合进行中：话语入队，由工具循环在安全点补进上下文末尾续跑本回合。
+         * 返回进行中回合的 mission——该回合的回复会经由同一 mission 的
+         * run-history 对账升格为气泡，调用方无需感知差异。
+         * 竞态兜底：后台回合若在入队前恰完成并注销，get 已返回 undefined
+         * （走下方新回合路径）；入队与回合收尾的「排空 + 注销」同步段互斥，
+         * 不存在"入了队却再无人排空"的窗口。
+         */
+        inFlight.interjectionQueue.enqueue(input.prompt);
+        return {
+          kind: "accepted",
+          missionIdentifier: inFlight.missionIdentifier,
+          taskIdentifier: "main-reply-" + inFlight.missionIdentifier,
+        };
+      }
       const envelope = await this.beginMainAgentTurnMission({
         prompt: input.prompt,
         ...(input.projectIdentifier === undefined
@@ -6919,9 +6948,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           : { conversationIdentifier: input.conversationIdentifier }),
       });
       const abortController = new AbortController();
+      const interjectionQueue = new InterjectionQueue();
       this.mainAgentTurnsByConversation.set(turnKey, {
         abortController,
         missionIdentifier: envelope.missionIdentifier,
+        interjectionQueue,
       });
       void this.runMainAgentTurnInBackground(
         input,
@@ -6929,6 +6960,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         turnKey,
         abortController,
         planningLayer,
+        interjectionQueue,
       ).catch(() => undefined);
       return {
         kind: "accepted",
@@ -6936,7 +6968,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         taskIdentifier: "main-reply-" + envelope.missionIdentifier,
       };
     }
-    /** 同步路径（TUI 等）同样先抢占残留的后台回合；自身不登记（调用方本来就在等）。 */
+    /**
+     * 同步路径（TUI 等）：调用方阻塞等待、无法在本回合内插话，保留 R1-b
+     * 抢占语义——先打断同会话残留的后台回合，自身不登记。
+     */
     this.abortMainAgentTurn(turnKey);
     const interimReplies: Array<{
       readonly text: string;
@@ -7336,7 +7371,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return input.conversationIdentifier ?? "project:" + (input.projectIdentifier ?? "default");
   }
 
-  /** R1-b：抢占同键进行中的旧回合（abort 由后台体感知并做打断收尾）。 */
+  /**
+   * R1-b：抢占同键进行中的旧回合（abort 由后台体感知并做打断收尾）。
+   * G4 后仅同步路径使用（异步路径改为插话入队续跑，见注册表注释）。
+   */
   private abortMainAgentTurn(turnKey: string): void {
     const registered = this.mainAgentTurnsByConversation.get(turnKey);
     if (registered === undefined) return;
@@ -7392,7 +7430,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     });
   }
 
-  /** 异步主回合后台体：决策 → 回复/委派 → 收尾；任何异常都如实落到 mission，绝不静默。 */
+  /**
+   * 异步主回合后台体（G4 接力循环）：跑当前回合 → 排空插话队列 →
+   * 队列非空则另起后续回合（新 mission 信封）继续，直到队列排空。
+   * 「排空 → 注销/换棒」在同一条同步段内完成，与用户入队路径天然互斥，
+   * 保证任何时刻入队的插话要么被本循环排空、要么由新回合路径兜底，绝不丢失。
+   */
   private async runMainAgentTurnInBackground(
     input: {
       readonly sessionId: string;
@@ -7406,6 +7449,70 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     turnKey: string,
     abortController: AbortController,
     planningLayer: PlanningLayer,
+    interjectionQueue: InterjectionQueue,
+  ): Promise<void> {
+    let activeMissionIdentifier = missionIdentifier;
+    let activePrompt = input.prompt;
+    for (;;) {
+      await this.runOneMainAgentTurn(
+        input,
+        activePrompt,
+        activeMissionIdentifier,
+        abortController,
+        planningLayer,
+        interjectionQueue,
+      );
+      /**
+       * G4：回合收尾时队列仍非空 ⇒ 插话在回合结束后（或最后一次模型调用
+       * 安全点之后）到达，本回合已没有注入机会；另起后续回合处理。
+       * 被抢占（abort）时不再接力——抢占方（同步路径）已自带新话语。
+       */
+      const followUp = interjectionQueue.drainPendingInterjections();
+      if (followUp.length === 0 || abortController.signal.aborted) {
+        /** 只注销"自己"的登记；被抢占后注册表里已是新回合，不得误删。 */
+        const registered = this.mainAgentTurnsByConversation.get(turnKey);
+        if (registered?.missionIdentifier === activeMissionIdentifier) {
+          this.mainAgentTurnsByConversation.delete(turnKey);
+        }
+        return;
+      }
+      activePrompt = followUp.join("\n");
+      const envelope = await this.beginMainAgentTurnMission({
+        prompt: activePrompt,
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { projectIdentifier: input.projectIdentifier }),
+        ...(input.conversationIdentifier === undefined
+          ? {}
+          : { conversationIdentifier: input.conversationIdentifier }),
+      });
+      activeMissionIdentifier = envelope.missionIdentifier;
+      /**
+       * 换棒：注册表指向后续回合（同一队列与同一 abortController）。
+       * 换棒 await 期间新到达的插话仍入同一队列，由下一迭代收尾排空。
+       */
+      this.mainAgentTurnsByConversation.set(turnKey, {
+        abortController,
+        missionIdentifier: activeMissionIdentifier,
+        interjectionQueue,
+      });
+    }
+  }
+
+  /** 单回合体：决策 → 回复/委派 → 收尾；任何异常都如实落到 mission，绝不静默。 */
+  private async runOneMainAgentTurn(
+    input: {
+      readonly sessionId: string;
+      readonly projectIdentifier?: string;
+      readonly conversationIdentifier?: string;
+      readonly workspaceRootPath?: string;
+      readonly targetAgentInstanceIdentifier?: string;
+    },
+    prompt: string,
+    missionIdentifier: string,
+    abortController: AbortController,
+    planningLayer: PlanningLayer,
+    interjectionQueue: InterjectionQueue,
   ): Promise<void> {
     let interimSequence = 0;
     try {
@@ -7415,7 +7522,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       );
       const decision = await this.runMainAgentDecision({
         sessionId: input.sessionId,
-        prompt: input.prompt,
+        prompt,
         ...(conversationContext === undefined ? {} : { conversationContext }),
         ...(input.projectIdentifier === undefined
           ? {}
@@ -7428,6 +7535,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           : { agentInstanceId: input.targetAgentInstanceIdentifier }),
         planningLayer,
         cancellationSignal: abortController.signal,
+        /** G4：插话源——回合进行中的用户话语在模型调用前安全点补入上下文末尾。 */
+        interjectionSource: interjectionQueue,
         /**
          * R1-a：replyToUser 的投递端 —— 中途回复**立即**落 run-history，
          * GUI 轮询对账后即升格为气泡，不等回合末。
@@ -7483,12 +7592,6 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         await this.interruptMainAgentTurnMission(missionIdentifier).catch(() => undefined);
       } else {
         await this.failMainAgentTurnMission(missionIdentifier, error).catch(() => undefined);
-      }
-    } finally {
-      /** 只注销"自己"的登记；被抢占后注册表里已是新回合，不得误删。 */
-      const registered = this.mainAgentTurnsByConversation.get(turnKey);
-      if (registered?.missionIdentifier === missionIdentifier) {
-        this.mainAgentTurnsByConversation.delete(turnKey);
       }
     }
   }
