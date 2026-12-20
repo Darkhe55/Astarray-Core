@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "TUI agent orchestration tool with Ponder / Assist / Devolve modes",
   "type": "module",
-  "license": "MIT",
+  "license": "MIT-NC",
   "engines": {
     "node": ">=20"
   },
