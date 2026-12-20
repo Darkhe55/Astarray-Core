@@ -6036,7 +6036,26 @@ const controller = new MainController({
     },
     mainAgentTooling: {
       getProjectOverview: async (input) => {
-        const root = registeredProjectRoots[0];
+        /**
+         * 2026-12-21（V6 验收 P0）：优先使用本回合的任务级执行根。
+         * 此前只取 registeredProjectRoots[0]（进程启动 cwd），GUI 多项目下
+         * 持久主 Agent 的总览会错绑到安装目录，连带下派 Worker 全部跑偏。
+         */
+        const requestedRoot = input.workspaceRootPath?.trim();
+        const root =
+          requestedRoot !== undefined && requestedRoot !== ""
+            ? {
+                projectIdentifier:
+                  input.projectIdentifier ??
+                  registeredProjectRoots[0]?.projectIdentifier ??
+                  "workspace",
+                rootPath: requestedRoot,
+              }
+            : (registeredProjectRoots.find(
+                (candidate) =>
+                  input.projectIdentifier !== undefined &&
+                  candidate.projectIdentifier === input.projectIdentifier,
+              ) ?? registeredProjectRoots[0]);
         if (root === undefined) {
           return {
             projectIdentifier: input.projectIdentifier ?? "workspace",

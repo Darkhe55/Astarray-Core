@@ -6540,6 +6540,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly interjectionSource?: InterjectionPort;
     /** 分工策略（缺省 main；secondary = 规划下沉「规划者」次级的降级形态）。 */
     readonly planningLayer?: PlanningLayer;
+    /** 2026-12-21（V6 验收 P0）：本回合任务级执行根（控制面工具解析用）。 */
+    readonly workspaceRootPath?: string;
   }): Promise<{
     readonly answerText: string;
     readonly toolEvents: ReadonlyArray<{
@@ -6988,6 +6990,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),
+      ...(input.workspaceRootPath === undefined
+        ? {}
+        : { workspaceRootPath: input.workspaceRootPath }),
       ...(input.conversationIdentifier === undefined
         ? {}
         : { conversationIdentifier: input.conversationIdentifier }),
@@ -7527,6 +7532,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(input.projectIdentifier === undefined
           ? {}
           : { projectIdentifier: input.projectIdentifier }),
+        ...(input.workspaceRootPath === undefined
+          ? {}
+          : { workspaceRootPath: input.workspaceRootPath }),
         ...(input.conversationIdentifier === undefined
           ? {}
           : { conversationIdentifier: input.conversationIdentifier }),

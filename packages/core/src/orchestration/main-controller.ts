@@ -648,6 +648,11 @@ export interface MainControllerOptions {
     }): Promise<{ messageIdentifier: string }>;
     getProjectOverview?(input: {
       projectIdentifier?: string;
+      /**
+       * 2026-12-21（V6 验收 P0）：本回合的任务级执行根。
+       * 给出时总览必须基于该根；缺省回退登记根（旧行为）。
+       */
+      workspaceRootPath?: string;
     }): Promise<unknown>;
     getExecutionSummary?(input: {
       requestIdentifier: string;
@@ -5829,6 +5834,12 @@ export class MainController {
        * "secondary" = 主只交互，规划整体委派给"规划者"次级（方案甲降级形态）。
        */
       readonly planningLayer?: "main" | "secondary";
+      /**
+       * 2026-12-21（V6 验收 P0）：本回合的任务级执行根（GUI 多项目）。
+       * 控制面工具（getProjectOverview 等）必须基于该根解析，
+       * 否则持久主 Agent 会总览到进程 cwd（安装目录）。
+       */
+      readonly workspaceRootPath?: string;
     } = {},
   ): Promise<{
     readonly answerText: string;
@@ -5945,6 +5956,9 @@ export class MainController {
                   getProjectOverview: async () =>
                     await tooling.getProjectOverview!({
                       ...(projectIdentifier === undefined ? {} : { projectIdentifier }),
+                      ...(identityInput.workspaceRootPath === undefined
+                        ? {}
+                        : { workspaceRootPath: identityInput.workspaceRootPath }),
                     }),
                 }),
             ...(tooling.getExecutionSummary === undefined
@@ -6039,21 +6053,12 @@ export class MainController {
             tools: {
               toolDescriptors: buildMainAgentToolDescriptors(),
               toolPort: mainAgentToolPorts,
-              ...(message.match(/创建|新建|添加/gi) !== null &&
-              message.match(/agent|次级/gi) !== null
-                ? { toolChoice: { type: "function" as const, function: { name: "createSecondaryAgent" } } }
-                : message.match(/移除|删除|移出/gi) !== null &&
-                    message.match(/agent|次级/gi) !== null
-                  ? { toolChoice: { type: "function" as const, function: { name: "removeSecondaryAgent" } } }
-                  : message.match(/发送|发给/gi) !== null &&
-                      message.match(/agent|次级|消息/gi) !== null
-                    ? { toolChoice: { type: "function" as const, function: { name: "sendAgentMessage" } } }
-                    : message.match(/收件箱|读取消息/gi) !== null
-                      ? { toolChoice: { type: "function" as const, function: { name: "readAgentInbox" } } }
-                      : message.match(/列出|查看|哪些/gi) !== null &&
-                          message.match(/agent|次级/gi) !== null
-                        ? { toolChoice: { type: "function" as const, function: { name: "listProjectAgents" } } }
-                        : {}),
+              /**
+               * 2026-12-21（V6 验收 P1）：移除按关键词强制 toolChoice 的逻辑。
+               * 此前「创建/新建/添加 + agent/次级」会强制 createSecondaryAgent，
+               * 把「创建次级并下派完整任务」的正常请求截断为只创建、丢失拆解机会。
+               * 系统提示词已要求模型按意图调用对应工具，强制选择只会帮倒忙。
+               */
             },
           }),
     });
