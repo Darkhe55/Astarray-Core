@@ -84,12 +84,36 @@ export type WorkerOutcome =
       requestedInformation: string;
     }
   | {
+      /**
+       * V3-#4（2026-12-20）：模型如实声明任务阻塞、且存在**本地受阻证据**
+       * （尝试过写类工具但一次都没成功）时的明确闭合结局。
+       *
+       * 不进入失败重试链（重试改变不了"全部被拒"的事实），由编排层置
+       * blocked 并升级，交由人工/上级处理。无证据的阻塞声明仍按门禁失败处理
+       * （防偷懒逃逸：Agent 不能仅凭自报阻塞结案）。
+       */
+      outcome: "blocked";
+      blockReason: string;
+    }
+  | {
       outcome: "permission-ask";
       toolName: string;
       argumentsJson: string;
       explanation: string;
     }
   | { outcome: "cancelled" };
+
+/**
+ * V3-#4（2026-12-20）：完成门禁裁决。
+ * - `ok`：门禁通过；
+ * - `gate-failure`：门禁失败（按失败结局处理，可触发协议重试/早停续跑）；
+ * - `blocked`：模型声明阻塞——**是否采信由调用方按本地受阻证据裁决**
+ *   （尝试过写类工具但一次都没成功 ⇒ 采信；否则按门禁失败处理，防偷懒逃逸）。
+ */
+type CompletionGateVerdict =
+  | { kind: "ok" }
+  | { kind: "gate-failure"; reason: string }
+  | { kind: "blocked"; reason: string };
 
 export interface ContextNodeLifecyclePort {
   completeTaskNode(input: {
@@ -350,23 +374,33 @@ export class WorkerAgent {
     this.cancellationController.abort();
   }
 
-  /** T07D-R2-03：本地完成门禁——必须解析出声明本任务的版本化完成事件。 */
-  private verifyCompletionControlEvent(): string | null {
+  /**
+   * T07D-R2-03：本地完成门禁——必须解析出声明本任务的版本化完成事件。
+   *
+   * V3-#4：返回值从「失败原因 / null」改为判别联合——
+   * 模型声明阻塞（`ASTARRAY_TASK_BLOCKED_V1`）单独成一支，
+   * 是否采信由调用方按本地受阻证据裁决（防偷懒：无证据 ⇒ 仍算门禁失败）。
+   */
+  private verifyCompletionControlEvent(): CompletionGateVerdict {
     const parser = new CompletionControlParser();
     const parsed = parser.parseTextOutput({
       finalOutputText: this.outputTextChunks.join(""),
       markerGracePeriodLines: 1,
     });
     if (parsed.kind === "blocked") {
-      return (
-        "模型声明任务阻塞，未满足完成门禁: " + parsed.event.blockReason
-      );
+      return { kind: "blocked", reason: parsed.event.blockReason };
     }
     if (parsed.kind !== "completion") {
-      return "缺少 ASTARRAY_TASK_COMPLETION_V1 完成控制事件（本地完成门禁未通过）";
+      return {
+        kind: "gate-failure",
+        reason: "缺少 ASTARRAY_TASK_COMPLETION_V1 完成控制事件（本地完成门禁未通过）",
+      };
     }
     if (!parsed.event.completedTaskIdentifiers.includes(this.options.task.id)) {
-      return "完成事件未声明本任务: " + this.options.task.id;
+      return {
+        kind: "gate-failure",
+        reason: "完成事件未声明本任务: " + this.options.task.id,
+      };
     }
     // 产物对账（2026-10-02）：本 AGENT 成功写入过的路径 + 完成事件显式声明的产物，
     // 必须真实存在；否则属"验收缺失"，不得结案。
@@ -377,10 +411,12 @@ export class WorkerAgent {
     });
     const failedArtifactGates = artifactEvidence.filter((evidence) => !evidence.passed);
     if (failedArtifactGates.length > 0) {
-      return (
-        "完成声明与本地产物不一致：以下产物不存在（验收缺失，不得结案）——" +
-        failedArtifactGates.map((evidence) => evidence.gateName).join("；")
-      );
+      return {
+        kind: "gate-failure",
+        reason:
+          "完成声明与本地产物不一致：以下产物不存在（验收缺失，不得结案）——" +
+          failedArtifactGates.map((evidence) => evidence.gateName).join("；"),
+      };
     }
     /**
      * 必需操作是否真的执行过（2026-10-02 阻断项修复）：
@@ -390,11 +426,13 @@ export class WorkerAgent {
      */
     const hasAttemptedMutatingTool = [...this.attemptedMutatingTools].length > 0;
     if (hasAttemptedMutatingTool && this.successfullyExecutedMutatingTools.size === 0) {
-      return (
-        "必需操作未成功执行：本次尝试过的写类工具（" +
-        [...this.attemptedMutatingTools].join("、") +
-        "）从未成功执行（验收缺失，不得以文本声明结案）"
-      );
+      return {
+        kind: "gate-failure",
+        reason:
+          "必需操作未成功执行：本次尝试过的写类工具（" +
+          [...this.attemptedMutatingTools].join("、") +
+          "）从未成功执行（验收缺失，不得以文本声明结案）",
+      };
     }
     /**
      * 跨运行必需写操作契约（2026-10-02，T07D-R2-04 正向闭环修复）：
@@ -422,10 +460,12 @@ export class WorkerAgent {
         { requiredClaimIdentifier: capturedBundle?.claimIdentifier ?? "", requireSourceText: true },
       );
       if (!evidenceGateResult.isPassable) {
-        return (
-          "高严谨任务证据包不合格（纯推理/缺来源不足，不得结案）：" +
-          evidenceGateResult.unmetRequirements.join("；")
-        );
+        return {
+          kind: "gate-failure",
+          reason:
+            "高严谨任务证据包不合格（纯推理/缺来源不足，不得结案）：" +
+            evidenceGateResult.unmetRequirements.join("；"),
+        };
       }
     }
 
@@ -433,22 +473,26 @@ export class WorkerAgent {
       (toolName) => !this.successfullyExecutedRequiredTools.has(toolName),
     );
     if (requiredToolNamesNotYetSucceeded.length > 0) {
-      return (
-        "必需操作未成功执行：本次运行从未成功调用以下工具（" +
-        requiredToolNamesNotYetSucceeded.join("、") +
-        "）（验收缺失，不得以文本声明结案）"
-      );
+      return {
+        kind: "gate-failure",
+        reason:
+          "必需操作未成功执行：本次运行从未成功调用以下工具（" +
+          requiredToolNamesNotYetSucceeded.join("、") +
+          "）（验收缺失，不得以文本声明结案）",
+      };
     }
     const requiredNotYetSucceeded = (this.options.requiredMutatingToolNames ?? [])
       .filter((toolName) => !this.successfullyExecutedRequiredTools.has(toolName));
     if (requiredNotYetSucceeded.length > 0) {
-      return (
-        "必需操作未成功执行：本任务此前因权限询问被打断、且以下必需工具至今从未成功（" +
-        requiredNotYetSucceeded.join("、") +
-        "）（验收缺失，不得以文本声明结案）"
-      );
+      return {
+        kind: "gate-failure",
+        reason:
+          "必需操作未成功执行：本任务此前因权限询问被打断、且以下必需工具至今从未成功（" +
+          requiredNotYetSucceeded.join("、") +
+          "）（验收缺失，不得以文本声明结案）",
+      };
     }
-    return null;
+    return { kind: "ok" };
   }
 
   async run(): Promise<WorkerOutcome> {
@@ -957,10 +1001,27 @@ export class WorkerAgent {
               this.toolCallsByCallId.size === 0 &&
               this.attemptedMutatingTools.size === 0 &&
               this.persistedArtifactPaths.size === 0;
-            const completionGateFailure =
+            const completionGateVerdict: CompletionGateVerdict =
               this.options.requireCompletionEvent && !isConversationalRun
                 ? this.verifyCompletionControlEvent()
-                : null;
+                : { kind: "ok" };
+            /**
+             * V3-#4：阻塞声明只在**有本地受阻证据**时采信——
+             * 尝试过写类工具、但一次都没成功（典型：写工具全部被拒）。
+             * 此时重试改变不了事实，按 blocked 明确闭合，不进入失败重试链。
+             * 无证据的阻塞声明按门禁失败处理（Agent 不能仅凭自报阻塞结案）。
+             */
+            const isBlockedWithEvidence =
+              completionGateVerdict.kind === "blocked" &&
+              this.attemptedMutatingTools.size > 0 &&
+              this.successfullyExecutedMutatingTools.size === 0;
+            const completionGateFailure =
+              completionGateVerdict.kind === "gate-failure"
+                ? completionGateVerdict.reason
+                : completionGateVerdict.kind === "blocked" && !isBlockedWithEvidence
+                  ? "模型声明任务阻塞但缺少本地受阻证据，不予采信（按完成门禁失败处理）: " +
+                    completionGateVerdict.reason
+                  : null;
             const unresolvedMutatingTools = [
               ...this.unresolvedMutatingToolFailures,
             ];
@@ -993,6 +1054,15 @@ export class WorkerAgent {
                 toolName: null,
                 failureReason: completionGateFailure,
                 stateSummary: summarize(this.outputTextChunks),
+              };
+            } else if (isBlockedWithEvidence && completionGateVerdict.kind === "blocked") {
+              /**
+               * V3-#4：如实声明阻塞且证据成立 ⇒ 明确闭合为 blocked，
+               * 不触发早停观测/门禁失败回调，不进入失败重试链。
+               */
+              finalReason = {
+                outcome: "blocked",
+                blockReason: completionGateVerdict.reason,
               };
             } else if (unresolvedMutatingTools.length > 0) {
               // 完成声明与本地工具结果不一致：写操作未成功，禁止以文本结案。
@@ -1175,6 +1245,9 @@ export class WorkerAgent {
         break;
       case "ambiguous":
         await this.appendArchiveEntry("handoff", outcome.requestedInformation);
+        break;
+      case "blocked":
+        await this.appendArchiveEntry("handoff", "任务阻塞：" + outcome.blockReason);
         break;
       case "permission-ask":
         await this.appendArchiveEntry(
@@ -1372,6 +1445,16 @@ function buildOutcomePayload(
         kind: "ambiguous",
         unclearPoints: outcome.unclearPoints,
         requestedInformation: outcome.requestedInformation,
+      };
+    case "blocked":
+      /**
+       * V3-#4：阻塞闭合映射为 ambiguous（信息不足待人工处理），
+       * 不新增反馈 payload kind，避免协议 schema 涟漪。
+       */
+      return {
+        kind: "ambiguous",
+        unclearPoints: [outcome.blockReason],
+        requestedInformation: outcome.blockReason,
       };
     case "permission-ask":
       return {

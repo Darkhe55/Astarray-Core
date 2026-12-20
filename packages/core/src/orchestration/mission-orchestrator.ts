@@ -2382,7 +2382,7 @@ export class MissionOrchestrator {
         await this.options.lessonReviewPort({
           missionId: this.options.missionId,
           taskIdentifier: taskId,
-          outcome: outcome.outcome === "success" ? "success" : outcome.outcome === "ambiguous" ? "ambiguous" : "failure",
+          outcome: outcome.outcome === "success" ? "success" : outcome.outcome === "ambiguous" || outcome.outcome === "blocked" ? "ambiguous" : "failure",
         });
       } catch {
         // 建议性投递失败：不影响任务收口
@@ -2600,6 +2600,17 @@ export class MissionOrchestrator {
           status: "blocked",
           reason: outcome.unclearPoints.join("；"),
         };
+      case "blocked":
+        /**
+         * V3-#4（2026-12-20）：Worker 如实声明阻塞且本地受阻证据成立 ⇒
+         * 明确闭合为 blocked（**不进入**失败重试链/早停续跑——重试改变不了
+         * 「写类工具全部被拒」的事实），交由人工/上级处理。
+         */
+        await this.dagScheduler.blockTaskForHumanDecision(taskId);
+        this.options.onUserEscalation(
+          `任务 ${taskId} 阻塞待人工处理：${outcome.blockReason}`,
+        );
+        return { status: "blocked", reason: outcome.blockReason };
       case "permission-ask":
         /**
          * 记录"被打断的写类工具"（2026-10-02，T07D-R2-04 正向闭环修复）：

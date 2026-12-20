@@ -151,7 +151,7 @@ describe("V3-#1：processExecution 参数协议与授权恢复", () => {
       isInstallationEnabled: async () => false,
       getAuthorizationRevision: () => 1,
     });
-    const operation = { operationKind: "process-execution", targetPath: "." };
+    const operation = { operationKind: "process-execution" as const, targetPath: "." };
     const reasonA = JSON.stringify({ ...START_ARGUMENTS, reason: "甲" });
     const reasonB = JSON.stringify({ ...START_ARGUMENTS, reason: "乙（换个措辞）" });
     await (
@@ -253,7 +253,7 @@ describe("V3-#1：processExecution 参数协议与授权恢复", () => {
       processExecutionOwnership: buildOwnership(),
     });
     const gatedPort = new ScopeGatedToolPort(wrapper, gate);
-    const operation = { operationKind: "process-execution", targetPath: "." };
+    const operation = { operationKind: "process-execution" as const, targetPath: "." };
 
     /** 用户批准的原始调用带了一个工具不认识的参数（V3 的 reason 场景）。 */
     const invalidArguments = JSON.stringify({

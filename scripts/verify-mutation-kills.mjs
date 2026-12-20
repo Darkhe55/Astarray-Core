@@ -377,7 +377,7 @@ export const MUTATIONS = [
   {
     mutationIdentifier: "lesson-review-miscounts-outcome",
     targetFile: "packages/core/src/orchestration/mission-orchestrator.ts",
-    find: '          outcome: outcome.outcome === "success" ? "success" : outcome.outcome === "ambiguous" ? "ambiguous" : "failure",',
+    find: '          outcome: outcome.outcome === "success" ? "success" : outcome.outcome === "ambiguous" || outcome.outcome === "blocked" ? "ambiguous" : "failure",',
     replace: '          outcome: "success",',
     testFiles: ["tests/core/integration/lesson01-receive-review-wiring.test.ts"],
     expectedFailingTestNames: ["③ 审查端口看到 failure"],

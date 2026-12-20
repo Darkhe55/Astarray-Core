@@ -230,8 +230,15 @@ describe("E2E-01-02 能力探针：assist 默认权限下的项目写入", () =>
     await application.shutdown();
 
     expect(accepted.missionIdentifier).toMatch(/^mission-/);
-    // 未取得破坏性写权限 → 不得声称完成
-    expect(status).toBe("blocked");
+    /**
+     * 未取得破坏性写权限 → 不得声称完成（fail-closed 不变量）。
+     *
+     * V3-#2（ebd1d690）起：任务链全部终态且含 failed、summary blocked ⇒
+     * 对外映射为终态 **failed**（否则监视器永不到终态、指令槽位不释放）。
+     * 该用例正是「写被拒 ⇒ 门禁判负」场景，故期望 failed；
+     * 关键不变量不变——绝不 done、产物未被伪造。
+     */
+    expect(status).toBe("failed");
     // 目标文件保持桩实现（没有产物被伪造或被静默写入）
     expect(await fs.readFile(stubPath, "utf8")).toBe(stubContent);
   });
