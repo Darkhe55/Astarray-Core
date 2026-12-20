@@ -473,6 +473,8 @@ export interface MainControllerOptions {
     missionIdentifier?: string,
     /** ADR-0205：稳定会话标识（会话级权限覆盖）。 */
     conversationIdentifier?: string,
+    /** 2026-12-21（V6 P0-3）：本任务的分配文件清单（缺省不收紧）。 */
+    assignedFileList?: ReadonlyArray<string>,
   ) => ToolPort;
   /**
    * E2E-01-03 S2b：把**恢复检查点装饰器**套在 worker 工具端口**最外层**。
@@ -1056,6 +1058,8 @@ export class MainController {
     return true;
   }
   private readonly missionWorkspaceRootPaths = new Map<string, string>();
+  /** 2026-12-21（V6 P0-3）：mission → 分配文件清单（委派链路声明；缺省不收紧）。 */
+  private readonly missionAssignedFileLists = new Map<string, string[]>();
   /** mission → 所属项目（文件夹授权按项目查询）。 */
   private readonly missionProjectIdentifiers = new Map<string, string>();
   private readonly missionSessionIdentifiers = new Map<string, string>();
@@ -1529,6 +1533,17 @@ export class MainController {
        * 让「确认用户发起」与「旧记录未知来源」可区分（不伪造旧记录）。
        */
       readonly origin?: MissionOrigin;
+      /**
+       * 2026-12-21（V6 验收 P0-2）：委派链路指定的**真实责任次级**（持久 L2）。
+       * 给出时直接登记为 mission 责任次级，`ensureResponsibleSecondaryAgentInstance`
+       * 不再生成 `secondary:mission-*` 虚拟身份。
+       */
+      readonly responsibleSecondaryAgentInstanceId?: string;
+      /**
+       * 2026-12-21（V6 验收 P0-3）：次级规划为三级执行者划定的分配文件清单
+       * （项目相对路径）。随中心任务种子落盘，读写边界门禁据此 fail-closed。
+       */
+      readonly assignedFileList?: ReadonlyArray<string>;
     },
   ): Promise<string> {
     /**
@@ -1838,6 +1853,25 @@ export class MainController {
       requestedWorkspaceRootPath !== ""
     ) {
       this.missionWorkspaceRootPaths.set(missionId, requestedWorkspaceRootPath);
+    }
+    /**
+     * 2026-12-21（V6 P0-2）：委派链路带来的真实责任次级优先登记，
+     * 下游 ensureResponsibleSecondaryAgentInstance 直接采用，不造虚拟身份。
+     */
+    const requestedResponsibleSecondary =
+      options?.responsibleSecondaryAgentInstanceId?.trim();
+    if (
+      requestedResponsibleSecondary !== undefined &&
+      requestedResponsibleSecondary !== ""
+    ) {
+      this.missionResponsibleSecondaryAgentIdentifiers.set(
+        missionId,
+        requestedResponsibleSecondary,
+      );
+    }
+    /** 2026-12-21（V6 P0-3）：任务级分配文件清单（未声明不收紧）。 */
+    if (options?.assignedFileList !== undefined && options.assignedFileList.length > 0) {
+      this.missionAssignedFileLists.set(missionId, [...options.assignedFileList]);
     }
     if (projectIdentifier !== undefined) {
       this.missionProjectIdentifiers.set(missionId, projectIdentifier);
@@ -7011,6 +7045,7 @@ export class MainController {
       this.missionProjectIdentifiers.get(missionId),
       missionId,
       this.missionConversationIdentifiers.get(missionId),
+      this.missionAssignedFileLists.get(missionId),
     );
     const buildCheckpointingPort = this.options.buildRecoveryCheckpointingToolPort;
     const portWithCheckpointing =

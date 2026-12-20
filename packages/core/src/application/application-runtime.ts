@@ -4382,6 +4382,8 @@ export async function createApplicationRuntime(
       readonly publisherId: string;
       readonly priorityTier: number;
       readonly dependsOn: ReadonlyArray<string>;
+      /** 2026-12-21（V6 P0-3）：分配文件清单（项目相对路径；缺省未声明不收紧）。 */
+      readonly assignedFileList?: ReadonlyArray<string>;
     };
     /** REPAIR（T07E-04）：任务链累计读取预算与其链标识（可选；不传则不生效）。 */
     taskChainCumulativeBudget?: {
@@ -4594,11 +4596,21 @@ export async function createApplicationRuntime(
       /**
        * 二级详略 P1（2026-12-20）：缩略档服务 + 调用者层级解析 + 下探留痕。
        * 层级只读名册档案，不做任何假设；查不到 ⇒ null ⇒ 默认 original（安全侧）。
+       *
+       * 2026-12-21（V6 验收 P1-6）：mission 级持久 Worker
+       * （`worker:mission-*`）在设计上是三级执行者（UTLA），但不在 Agent
+       * 名册里，此前恒解析为 null ⇒ read-view 事件全部无层级、
+       * 边界门禁（>=3 才生效）从不激活。按 UTLA 事实映射为 3 级：
+       * 默认视图仍是 original（与 null 相同，不改变注入量），
+       * 但事件留痕有真实层级、声明了 assignedFileList 的任务边界门禁生效。
        */
       fileViewService: new FileViewService({ stateDirectory }),
       resolveCallerHierarchyLevel: async (agentInstanceId: string) => {
         const profile = await new AgentProfileRegistry({ stateDirectory }).get(agentInstanceId);
-        return profile?.hierarchyLevel ?? null;
+        if (profile !== null) {
+          return profile.hierarchyLevel;
+        }
+        return agentInstanceId.startsWith("worker:") ? 3 : null;
       },
       recordReadViewEvent: (event) =>
         new ReadViewEventLedger({ stateDirectory }).record(event),
@@ -6476,6 +6488,7 @@ const controller = new MainController({
       projectIdentifier?: string,
       missionIdentifier?: string,
       conversationIdentifier?: string,
+      assignedFileList?: ReadonlyArray<string>,
     ) => {
       /**
        * AUDIT-REPAIR-01（2026-11-06）：**不再对 proposeGoal 走旁路**。
@@ -6526,6 +6539,8 @@ const controller = new MainController({
             publisherId: task.publishedByRecipientId ?? "unknown-publisher",
             priorityTier: task.priorityTier ?? 0,
             dependsOn: task.dependsOn,
+            /** 2026-12-21（V6 P0-3）：委派链路声明的分配文件清单随种子落盘。 */
+            ...(assignedFileList === undefined ? {} : { assignedFileList }),
           },
           /**
            * REPAIR（T07E-04）：读取预算按**任务链**（mission）累计，不按单个任务。

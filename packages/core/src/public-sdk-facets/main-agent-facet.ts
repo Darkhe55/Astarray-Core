@@ -80,6 +80,10 @@ async planSecondaryTasks(input: {
       readonly targetTertiaryAgentInstanceIdentifier?: string;
       readonly allowedToolNames?: ReadonlyArray<string>;
       readonly thinkingIntensity?: DelegatedThinkingIntensity;
+      /** 2026-12-21（V6 P0-3）：该子任务的执行路径（项目相对目录，边界声明）。 */
+      readonly executionPath?: string;
+      /** 2026-12-21（V6 P0-3）：该子任务可操作的文件清单（项目相对路径）。 */
+      readonly assignedFileList?: ReadonlyArray<string>;
     }>
   > {
     this.host.assertOpen();
@@ -88,8 +92,9 @@ async planSecondaryTasks(input: {
       agentInstanceId: input.agentInstanceId,
       systemPrompt:
         "你是次级 Agent。把上级任务细化成可执行子任务，不要自己执行。" +
-        "只输出一行 JSON：{\"tasks\":[{\"description\":\"子任务说明\",\"targetTertiaryAgentInstanceIdentifier\":\"三级标识或空\",\"allowedToolNames\":[\"工具名\"],\"thinkingIntensity\":\"quick|standard|deep\"}]}。" +
+        "只输出一行 JSON：{\"tasks\":[{\"description\":\"子任务说明\",\"targetTertiaryAgentInstanceIdentifier\":\"三级标识或空\",\"allowedToolNames\":[\"工具名\"],\"thinkingIntensity\":\"quick|standard|deep\",\"executionPath\":\"子任务可写入的项目相对目录\",\"assignedFileList\":[\"子任务可读写的项目相对文件/目录\"]}]}。" +
         "工具名必须来自你已知的工具目录；不要编造。" +
+        "executionPath 与 assignedFileList 是你为三级执行者划定的边界：executionPath 圈定写入目录，assignedFileList 列出允许读写的具体文件或目录（前缀覆盖子树）；必须按子任务实际需要给出，不得省略——没有把握时把上级给的范围如实收窄转写。" +
         "thinkingIntensity 按子任务难度自分配：简单检索用 quick、常规用 standard、复杂攻坚用 deep；拿不准就写 standard。",
       userPrompt: input.description,
       /** COMM-ENVELOPE P2：来源透传（派发 ⇒ 提供方消息加来源头）。 */
@@ -117,6 +122,25 @@ async planSecondaryTasks(input: {
         )
         .map((task) => {
           const thinkingIntensity = parseDelegatedThinkingIntensity(task.thinkingIntensity);
+          const parsedTask = task as {
+            description: string;
+            targetTertiaryAgentInstanceIdentifier?: string;
+            allowedToolNames?: ReadonlyArray<string>;
+            thinkingIntensity?: unknown;
+            executionPath?: unknown;
+            assignedFileList?: unknown;
+          };
+          const executionPath =
+            typeof parsedTask.executionPath === "string" &&
+            parsedTask.executionPath.trim() !== ""
+              ? parsedTask.executionPath.trim()
+              : undefined;
+          const assignedFileList = Array.isArray(parsedTask.assignedFileList)
+            ? parsedTask.assignedFileList.filter(
+                (member): member is string =>
+                  typeof member === "string" && member.trim() !== "",
+              )
+            : undefined;
           return {
             description: task.description,
             ...(typeof task.targetTertiaryAgentInstanceIdentifier === "string" &&
@@ -134,6 +158,10 @@ async planSecondaryTasks(input: {
                 }
               : {}),
             ...(thinkingIntensity === undefined ? {} : { thinkingIntensity }),
+            ...(executionPath === undefined ? {} : { executionPath }),
+            ...(assignedFileList === undefined || assignedFileList.length === 0
+              ? {}
+              : { assignedFileList }),
           };
         });
     } catch {

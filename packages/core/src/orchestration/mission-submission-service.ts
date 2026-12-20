@@ -71,6 +71,18 @@ export interface MissionSubmissionInputData {
    * `agent-delegation`；真实用户通道缺省（控制器按 user 落盘）。
    */
   origin?: MissionOrigin;
+  /**
+   * 2026-12-21（V6 验收 P0-2）：委派链路指定的**责任次级**（真实持久 L2）。
+   * 给出时 mission 登记该个体为责任次级，不再生成 `secondary:mission-*`
+   * 虚拟身份；缺省保持旧行为。
+   */
+  responsibleSecondaryAgentInstanceId?: string;
+  /**
+   * 2026-12-21（V6 验收 P0-3）：次级规划时为三级执行者划定的**分配文件清单**
+   * （项目相对路径）。随中心任务种子落盘，readFile/writeFile 边界门禁据此
+   * fail-closed；缺省 ⇒ 未声明（不收紧）。
+   */
+  assignedFileList?: ReadonlyArray<string>;
 }
 
 export type MissionInstructionAdmission =
@@ -107,6 +119,10 @@ export interface MissionSubmissionServicePorts {
     goalIdentifier?: string;
     /** COMM-ENVELOPE P0：来源透传（缺省由控制器按 user 落盘）。 */
     origin?: MissionOrigin;
+    /** 2026-12-21（V6 P0-2）：真实责任次级（持久 L2）；缺省生成虚拟身份。 */
+    responsibleSecondaryAgentInstanceId?: string;
+    /** 2026-12-21（V6 P0-3）：三级执行者的分配文件清单（项目相对路径）。 */
+    assignedFileList?: ReadonlyArray<string>;
   }): Promise<string>;
   registerTaskRecord(taskIdentifier: string, record: MissionTaskRecordData): void;
   markTaskQueued(taskIdentifier: string): void;
@@ -299,6 +315,15 @@ export class MissionSubmissionService {
       ...(input.goalIdentifier === undefined ? {} : { goalIdentifier: input.goalIdentifier }),
       /** COMM-ENVELOPE P0：来源透传（委派路径显式 agent-delegation）。 */
       ...(input.origin === undefined ? {} : { origin: input.origin }),
+      ...(input.responsibleSecondaryAgentInstanceId === undefined
+        ? {}
+        : {
+            responsibleSecondaryAgentInstanceId:
+              input.responsibleSecondaryAgentInstanceId,
+          }),
+      ...(input.assignedFileList === undefined
+        ? {}
+        : { assignedFileList: input.assignedFileList }),
     });
     ports.assertOpen();
     if (instructionLink !== null) {

@@ -17,6 +17,12 @@ export interface CentralTaskSeedInput {
     readonly publisherId: string;
     readonly priorityTier: number;
     readonly dependsOn: ReadonlyArray<string>;
+    /**
+     * 2026-12-21（V6 P0-3）：分配文件清单（项目相对路径）。
+     * 随任务节点落盘；readFile/writeFile 边界门禁（L3+）据此 fail-closed。
+     * 缺省 ⇒ 未声明（不收紧）。
+     */
+    readonly assignedFileList?: ReadonlyArray<string>;
   };
   readonly nowIso: string;
 }
@@ -45,6 +51,9 @@ export async function ensureCentralTaskSeeded(input: CentralTaskSeedInput): Prom
           dependsOn: seed.dependsOn,
           createdAtIso: nowIso,
           externalReference: null,
+          ...(seed.assignedFileList === undefined
+            ? {}
+            : { assignedFileList: [...seed.assignedFileList] }),
         },
       });
     } catch {

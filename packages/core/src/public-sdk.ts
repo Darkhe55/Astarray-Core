@@ -4659,6 +4659,15 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
                 : { goalIdentifier: input.goalIdentifier }),
               /** COMM-ENVELOPE P0：来源透传给控制器（委派路径显式 agent-delegation）。 */
               ...(input.origin === undefined ? {} : { origin: input.origin }),
+              ...(input.responsibleSecondaryAgentInstanceId === undefined
+                ? {}
+                : {
+                    responsibleSecondaryAgentInstanceId:
+                      input.responsibleSecondaryAgentInstanceId,
+                  }),
+              ...(input.assignedFileList === undefined
+                ? {}
+                : { assignedFileList: input.assignedFileList }),
               ...(agentIdentityProfile === undefined ? {} : { agentIdentityProfile }),
             });
           } catch (error) {
@@ -6699,6 +6708,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       readonly targetTertiaryAgentInstanceIdentifier?: string;
       readonly allowedToolNames?: ReadonlyArray<string>;
       readonly thinkingIntensity?: DelegatedThinkingIntensity;
+      /** 2026-12-21（V6 P0-3）：子任务执行路径（项目相对目录，边界声明）。 */
+      readonly executionPath?: string;
+      /** 2026-12-21（V6 P0-3）：子任务可操作文件清单（项目相对路径）。 */
+      readonly assignedFileList?: ReadonlyArray<string>;
     }>
   > {
     return await this.createMainAgentFacet().planSecondaryTasks(input);
@@ -7117,11 +7130,16 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      * COMM-ENVELOPE P0（2026-12-17）：这里创建的子 mission 全部来自主 Agent 的
      * 决策 JSON 派发 —— prompt 是上级扩充后的指令，绝不是用户本人输入，
      * 来源必须如实落盘（否则呈现层渲染成「用户发送」）。
+     *
+     * 2026-12-21（V6 P0-2）：来源个体必须是**真实派发者**（持久 L1 实例），
+     * 此前硬编码 mainAgentInstanceId，记录里的派发方与真实主 Agent 脱节。
      */
     const delegationOrigin: MissionOrigin = {
       kind: "agent-delegation",
-      agentInstanceId: this.runtime.mainAgentInstanceId,
+      agentInstanceId: delegatorIdentifier,
     };
+    /** V6 P0-2：次级规划失败必须可见，不静默降级为直达 Worker。 */
+    let planningFailureNote: string | null = null;
     for (const group of groups) {
       const groupPrompt =
         (typeof group.description === "string" && group.description.trim() !== ""
@@ -7147,9 +7165,15 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           /** COMM-ENVELOPE P2：本说明来自主 Agent 决策派发，来源如实标注。 */
           promptOrigin: {
             kind: "agent",
-            label: this.runtime.mainAgentInstanceId,
+            label: delegatorIdentifier,
           },
-        }).catch(() => []);
+        }).catch((error: unknown) => {
+          planningFailureNote =
+            "次级 Agent「" + targetSecondary + "」规划失败（" +
+            (error instanceof Error ? error.message : String(error)) +
+            "），其任务组已按原始说明直接下派；请检查该次级 Agent 的模型可用性。";
+          return [];
+        });
         if (planned.length > 0) {
           for (const plannedTask of planned) {
             const plannedChild = await this.submitTask({
@@ -7182,6 +7206,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
                     targetAgentInstanceIdentifier:
                       plannedTask.targetTertiaryAgentInstanceIdentifier,
                   }),
+              /** V6 P0-2：子任务的责任次级登记为真实持久 L2，不造虚拟身份。 */
+              responsibleSecondaryAgentInstanceId: targetSecondary,
+              /** V6 P0-3：次级划定的执行边界随任务落盘，读写门禁据此生效。 */
+              ...(plannedTask.assignedFileList === undefined
+                ? {}
+                : { assignedFileList: plannedTask.assignedFileList }),
               origin: delegationOrigin,
             });
             if (plannedChild.missionIdentifier) {
@@ -7206,6 +7236,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(input.workspaceRootPath === undefined
           ? {}
           : { workspaceRootPath: input.workspaceRootPath }),
+        /** V6 P0-2：直达兜底同样登记真实责任次级（若该组指定了次级）。 */
+        ...(targetSecondary === null
+          ? {}
+          : { responsibleSecondaryAgentInstanceId: targetSecondary }),
       });
       if (child.missionIdentifier) childMissionIdentifiers.push(child.missionIdentifier);
     }
@@ -7226,6 +7260,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           String(invalidSelfDelegationCount) +
           " 个任务组的委派目标无效（不能把任务委派给自己），未予执行；请让我先创建次级 Agent 承接。\n"
         : "") +
+      (planningFailureNote === null ? "" : planningFailureNote + "\n") +
       "完成后我会汇报结果和需要你决定的问题。";
     return { summaryText, childMissionIdentifiers };
   }
@@ -7650,6 +7685,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      * 真实用户通道缺省（控制器按 user 落盘）。
      */
     origin?: MissionOrigin;
+    /** 2026-12-21（V6 P0-2）：真实责任次级（持久 L2）；缺省生成虚拟身份。 */
+    responsibleSecondaryAgentInstanceId?: string;
+    /** 2026-12-21（V6 P0-3）：三级执行者的分配文件清单（项目相对路径）。 */
+    assignedFileList?: ReadonlyArray<string>;
   }): Promise<PublicTaskResult> {
     /** MISSION-WRITE-01 切片 3/4：编排已迁到 MissionSubmissionService（状态经端口注入）。 */
     let resolvedInput = input;
