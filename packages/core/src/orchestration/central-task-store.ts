@@ -57,6 +57,11 @@ export interface CentralTaskNode {
   readonly centerEntryCount: number;
   readonly lastCenterEntryAtIso: string | null;
   readonly externalReference?: string | null;
+  /**
+   * 二级详略 P2（R4 扩界链路）：任务分配文件清单（项目相对路径）。
+   * 仅 adjust 替代任务可携带；缺失 ⇒ 未声明（读取边界不收紧）。
+   */
+  readonly assignedFileList?: ReadonlyArray<string>;
   readonly retryState?: RetryState;
   /** 顺延次数（defer 闭合时 +1；缺省/缺失按 0）。 */
   readonly deferCount?: number;
@@ -800,6 +805,9 @@ export class CentralTaskStore {
       centerEntryCount: 0,
       lastCenterEntryAtIso: null,
       externalReference: "adjusted-from:" + original.taskId,
+      ...(adjusted.assignedFileList === undefined
+        ? {}
+        : { assignedFileList: [...adjusted.assignedFileList] }),
     };
     const rewired = current.nodes.map((node) => {
       const base =

@@ -74,6 +74,13 @@ export interface BuiltinToolExecutionContext {
   resolveCallerHierarchyLevel?: ((agentInstanceId: string) => Promise<number | null>) | null;
   /** 二级详略 P1：下探留痕；未装配 ⇒ 不记录（读取行为本身不受影响）。 */
   recordReadViewEvent?: ((event: ReadViewEvent) => Promise<void>) | null;
+  /**
+   * 二级详略 P2（R4）：解析调用者当前任务的分配文件清单
+   * （ContextPack 中 sourceKind:"file" 的成员标识，项目相对路径）。
+   * 返回 null = 未声明清单（不收紧）；返回数组（含空数组）= 已声明清单。
+   * 未装配 ⇒ 不收紧（旧行为不变）。
+   */
+  resolveAssignedFileList?: ((agentInstanceId: string) => Promise<ReadonlyArray<string> | null>) | null;
   /** ADR-0209：为当前中心任务登记发布者答复（owner/sequence 由 harness 注入）。 */
   replyToTaskPublisher?: (input: {
     readonly taskId: string;
@@ -97,6 +104,8 @@ export interface BuiltinToolExecutionContext {
       readonly content: string;
       readonly acceptanceCriteria?: ReadonlyArray<string>;
       readonly reason: string;
+      /** 二级详略 P2（R4 扩界链路）：调整任务的分配文件清单（项目相对路径）。 */
+      readonly assignedFileList?: ReadonlyArray<string>;
     };
   }) => Promise<unknown>;
   submitTieredAuthorizationRequest?: (input: {
@@ -789,6 +798,64 @@ export async function executeBuiltinTool(
       // 双层校验（AR-01）：预检 + 紧邻 IO 的复检，拦截"预检后目标被替换为链接"的 TOCTOU
       await resolveAndAssertAccess(executionContext, filePath, "read");
       const resolvedPath = await resolveAndAssertAccess(executionContext, filePath, "read");
+      /**
+       * 二级详略 P2（R4 边界门禁）：L3+ 调用者的任务包声明了文件清单时，
+       * 目标必须在清单内（归一化相对路径比对；清单成员按前缀覆盖其子树），
+       * 否则 fail-closed 拒绝并给出扩界指引。未声明清单（null）不收紧。
+       * 门禁先于一切内容出口（缩略档与原文同样受约束），且留 boundary-denied 事件。
+       */
+      if (
+        callerHierarchyLevel !== null &&
+        callerHierarchyLevel >= 3 &&
+        executionContext.resolveAssignedFileList !== undefined &&
+        executionContext.resolveAssignedFileList !== null
+      ) {
+        const assignedFileList = await executionContext.resolveAssignedFileList(
+          executionContext.requestingAgentInstanceId,
+        );
+        if (assignedFileList !== null) {
+          const workspaceRoot = executionContext.workspaceBoundary.getWorkspaceRoot();
+          const relativeTarget = path
+            .relative(workspaceRoot, resolvedPath)
+            .split(path.sep)
+            .join("/");
+          const isInsideWorkspace =
+            relativeTarget !== "" &&
+            relativeTarget !== ".." &&
+            !relativeTarget.startsWith("../") &&
+            !path.isAbsolute(relativeTarget);
+          const isAssigned =
+            isInsideWorkspace &&
+            assignedFileList.some((declared) => {
+              const normalizedMember = declared
+                .replace(/\\/g, "/")
+                .replace(/^\.\//, "")
+                .replace(/\/+$/, "");
+              return (
+                normalizedMember !== "" &&
+                (relativeTarget === normalizedMember ||
+                  relativeTarget.startsWith(normalizedMember + "/"))
+              );
+            });
+          if (!isAssigned) {
+            if (executionContext.recordReadViewEvent != null) {
+              await executionContext.recordReadViewEvent({
+                kind: "boundary-denied",
+                agentInstanceId: executionContext.requestingAgentInstanceId,
+                hierarchyLevel: callerHierarchyLevel,
+                realPath: resolvedPath,
+                view: effectiveView,
+                atIso: new Date().toISOString(),
+              });
+            }
+            throw new Error(
+              "readFile 越出任务分配文件清单：" + relativeTarget +
+                " 不在本任务的 ContextPack 文件清单内。须上级通过任务调整" +
+                "（closeCentralTask adjust / 任务包修订）追加清单条目后才能读取。",
+            );
+          }
+        }
+      }
       // T06C：全模式敏感内容禁读（读取前 + 内容 DLP 双检）——优先于时间锁与视图
       /**
        * SENSITIVE-VIEW-01：装配了打码保险库 ⇒ 路径级命中不再提前拒绝（稍后整文件打码）；
@@ -1330,7 +1397,13 @@ export async function executeBuiltinTool(
       const blockReason = args["blockReason"];
       const adjustedTaskRaw = args["adjustedTask"];
       let adjustedTask:
-        | { title: string; content: string; acceptanceCriteria?: string[]; reason: string }
+        | {
+            title: string;
+            content: string;
+            acceptanceCriteria?: string[];
+            reason: string;
+            assignedFileList?: string[];
+          }
         | undefined;
       if (adjustedTaskRaw !== undefined) {
         if (adjustedTaskRaw === null || typeof adjustedTaskRaw !== "object" || Array.isArray(adjustedTaskRaw)) {
@@ -1338,12 +1411,18 @@ export async function executeBuiltinTool(
         }
         const adjusted = adjustedTaskRaw as Record<string, unknown>;
         const criteria = adjusted["acceptanceCriteria"];
+        const assignedFileListRaw = adjusted["assignedFileList"];
         if (
           typeof adjusted["title"] !== "string" ||
           typeof adjusted["content"] !== "string" ||
           typeof adjusted["reason"] !== "string" ||
           (criteria !== undefined &&
-            (!Array.isArray(criteria) || criteria.some((item) => typeof item !== "string")))
+            (!Array.isArray(criteria) || criteria.some((item) => typeof item !== "string"))) ||
+          (assignedFileListRaw !== undefined &&
+            (!Array.isArray(assignedFileListRaw) ||
+              assignedFileListRaw.some(
+                (item) => typeof item !== "string" || item.trim() === "",
+              )))
         ) {
           throw new Error("closeCentralTask adjustedTask 字段非法");
         }
@@ -1352,6 +1431,9 @@ export async function executeBuiltinTool(
           content: adjusted["content"],
           reason: adjusted["reason"],
           ...(criteria === undefined ? {} : { acceptanceCriteria: criteria as string[] }),
+          ...(assignedFileListRaw === undefined
+            ? {}
+            : { assignedFileList: assignedFileListRaw as string[] }),
         };
       }
       const closeResult = await closePort({

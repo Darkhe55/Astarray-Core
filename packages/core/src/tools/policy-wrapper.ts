@@ -149,6 +149,8 @@ export interface PolicyWrapperOptions {
   fileViewService?: BuiltinToolExecutionContext["fileViewService"];
   resolveCallerHierarchyLevel?: BuiltinToolExecutionContext["resolveCallerHierarchyLevel"];
   recordReadViewEvent?: BuiltinToolExecutionContext["recordReadViewEvent"];
+  /** 二级详略 P2（R4）：L3+ 任务分配文件清单解析；未装配 ⇒ 不收紧。 */
+  resolveAssignedFileList?: BuiltinToolExecutionContext["resolveAssignedFileList"];
   runInstalledEnvironmentCommand?: (input: {
     readonly proposalIdentifier: string;
     readonly command: string;
@@ -584,6 +586,7 @@ export class PolicyWrapper implements ToolPort {
           fileViewService: this.options.fileViewService ?? null,
           resolveCallerHierarchyLevel: this.options.resolveCallerHierarchyLevel ?? null,
           recordReadViewEvent: this.options.recordReadViewEvent ?? null,
+          resolveAssignedFileList: this.options.resolveAssignedFileList ?? null,
       ...(this.options.submitTieredAuthorizationRequest === undefined
         ? {}
         : { submitTieredAuthorizationRequest: this.options.submitTieredAuthorizationRequest }),

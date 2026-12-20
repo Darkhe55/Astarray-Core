@@ -262,7 +262,12 @@ export function renderFileViewOutline(document: FileViewDocument): string {
  * 只记事实（谁、哪层、读了哪个文件的哪个档位），不记文件内容。
  */
 export interface ReadViewEvent {
-  readonly kind: "drill-down-original" | "tier-view-read";
+  /**
+   * - drill-down-original：L1/L2 下探原文；
+   * - tier-view-read：读取缩略/大纲档；
+   * - boundary-denied（P2/R4）：L3+ 读取越出任务分配文件清单被拒。
+   */
+  readonly kind: "drill-down-original" | "tier-view-read" | "boundary-denied";
   readonly agentInstanceId: string;
   readonly hierarchyLevel: number | null;
   readonly realPath: string;

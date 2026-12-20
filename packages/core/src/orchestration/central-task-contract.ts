@@ -58,6 +58,12 @@ export const adjustedTaskSchema = z.object({
   content: z.string().min(1),
   acceptanceCriteria: z.array(z.string().min(1)).optional(),
   reason: z.string().min(1),
+  /**
+   * 二级详略 P2（R4 扩界链路，2026-12-20）：调整后的任务可携带
+   * 扩界后的分配文件清单（项目相对路径）。随替代任务节点落盘并留
+   * revision 痕迹；缺省 ⇒ 未声明（读取边界不因此收紧）。
+   */
+  assignedFileList: z.array(z.string().min(1)).optional(),
 });
 
 export type AdjustedTask = z.infer<typeof adjustedTaskSchema>;

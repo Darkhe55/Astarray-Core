@@ -4602,6 +4602,49 @@ export async function createApplicationRuntime(
       },
       recordReadViewEvent: (event) =>
         new ReadViewEventLedger({ stateDirectory }).record(event),
+      /**
+       * 二级详略 P2（R4 边界门禁）：解析 L3+ 调用者当前任务的分配文件清单。
+       * 语义边界（如实、不猜）：
+       * - 无 taskIdentifier / 找不到节点 / 节点无 contextPack ⇒ null（未声明，不收紧）；
+       * - 包内无 file 成员 ⇒ null（清单未声明，不收紧——避免把只携带
+       *   user/agent 成员的包误判为"空清单全禁"）；
+       * - 包内有 file 成员 ⇒ 返回清单（fail-closed 比对在 readFile 侧）。
+       */
+      resolveAssignedFileList: async (agentInstanceId: string) => {
+        const taskIdentifier = input.taskIdentifier ?? null;
+        if (taskIdentifier === null) {
+          return null;
+        }
+        const ownedSequences = await agentTaskSequenceStore.listAllSequences();
+        for (const entry of ownedSequences) {
+          if (entry.ownerAgentInstanceId !== agentInstanceId) {
+            continue;
+          }
+          const node = entry.sequence.nodes.find(
+            (candidate) => candidate.taskId === taskIdentifier,
+          );
+          if (node?.contextPack === undefined) {
+            continue;
+          }
+          const fileMembers = node.contextPack.members
+            .filter((member) => member.sourceKind === "file")
+            .map((member) => member.memberIdentifier);
+          return fileMembers.length > 0 ? fileMembers : null;
+        }
+        /**
+         * 扩界链路回退：closeCentralTask adjust 的替代任务节点携带的
+         * assignedFileList 落在**中心序列**（central-<owner>）上，
+         * 与 agent-memory 序列是同一任务在两个文档族的投影，一并查询。
+         */
+        const centralDocument = await centralTaskStore.read(
+          agentInstanceId,
+          "central-" + agentInstanceId,
+        );
+        const centralNode = centralDocument?.nodes.find(
+          (candidate) => candidate.taskId === taskIdentifier,
+        );
+        return centralNode?.assignedFileList ?? null;
+      },
       submitTieredAuthorizationRequest: async (tieredInput: {
         authorizationIdentifier: string;
         capability: string;
@@ -4674,6 +4717,13 @@ export async function createApplicationRuntime(
                       : {
                           acceptanceCriteria: [
                             ...closureInput.adjustedTask.acceptanceCriteria,
+                          ],
+                        }),
+                    ...(closureInput.adjustedTask.assignedFileList === undefined
+                      ? {}
+                      : {
+                          assignedFileList: [
+                            ...closureInput.adjustedTask.assignedFileList,
                           ],
                         }),
                   },
