@@ -30,6 +30,17 @@ describe("主 Agent 显式命令通道", () => {
     });
     try {
       facade.createSession({ sessionId: "session-command", mode: "assist" });
+      /**
+       * 2026-12-22（13.3）：创建次级必须挂在**已登记**的直属上级名下；
+       * 先把主 Agent 档案登记为 L1，命令通道的创建才有合法父级。
+       */
+      await facade.registerAgentProfile({
+        agentInstanceIdentifier: "agent-main",
+        projectIdentifier: "project-a",
+        displayName: "主 Agent",
+        hierarchyLevel: 1,
+        parentAgentInstanceIdentifier: null,
+      });
 
       const created = await facade.submitConversationTurn({
         sessionId: "session-command",

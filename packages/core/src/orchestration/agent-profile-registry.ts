@@ -52,6 +52,43 @@ export interface AgentProfileRegistryOptions {
   readonly stateDirectory: string;
 }
 
+/**
+ * 2026-12-22（用户决策 13.3）：Agent 创建层级/归属强制校验的拒绝码。
+ *
+ * - 主 Agent（1 级）只能由用户手动创建或秘书创建，**不得挂任何上级**；
+ * - 2–4 级必须挂在自己直属上级名下：上级存在、在工作流中（未移出）、
+ *   同项目、层级恰好比本级高一级（只能创建自己的下一级）；
+ * - 层级范围 1–4（四级不能再创建第五级）。
+ */
+export type AgentHierarchyViolationCode =
+  | "hierarchy-level-out-of-range"
+  | "main-agent-parent-forbidden"
+  | "parent-required"
+  | "parent-not-found"
+  | "parent-removed"
+  | "parent-project-mismatch"
+  | "parent-level-not-immediate";
+
+export class AgentHierarchyViolationError extends Error {
+  readonly code = "agent-hierarchy-violation";
+  constructor(
+    readonly violationCode: AgentHierarchyViolationCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "AgentHierarchyViolationError";
+  }
+}
+
+export interface AgentHierarchyValidationOptions {
+  /**
+   * 缺省 `"enforce"`（新建/覆盖都校验）。
+   * `"skip"` 仅供**历史数据导入**（旧存储里的记录可能带着当时规则下合法、
+   * 现行规则下越界的父子关系）；运行期任何创建路径不得使用。
+   */
+  readonly hierarchyValidation?: "enforce" | "skip";
+}
+
 export class AgentProfileRegistry {
   private readonly filePath: string;
   private readonly backupPath: string;
@@ -173,9 +210,13 @@ export class AgentProfileRegistry {
    */
   async register(
     input: Omit<AgentProfileRecord, "registeredAtIso"> & { readonly registeredAtIso?: string },
+    options?: AgentHierarchyValidationOptions,
   ): Promise<AgentProfileRecord> {
     return await enqueueRegistryMutation(this.filePath, async () => {
       const profiles = [...(await this.readAll())];
+      if (options?.hierarchyValidation !== "skip") {
+        validateAgentHierarchyRegistration(input, profiles);
+      }
       const record: AgentProfileRecord = {
         ...input,
         registeredAtIso: input.registeredAtIso ?? new Date().toISOString(),
@@ -191,5 +232,81 @@ export class AgentProfileRegistry {
       });
       return record;
     });
+  }
+}
+
+/**
+ * 2026-12-22（用户决策 13.3）：层级/归属纯校验（注册关口，所有创建路径共用）。
+ * 判定只看档案事实，不猜、不自动补挂上级。
+ */
+export function validateAgentHierarchyRegistration(
+  input: {
+    readonly agentInstanceIdentifier: string;
+    readonly projectIdentifier: string | null;
+    readonly hierarchyLevel: number;
+    readonly parentAgentInstanceIdentifier: string | null;
+  },
+  existingProfiles: ReadonlyArray<AgentProfileRecord>,
+): void {
+  if (
+    !Number.isInteger(input.hierarchyLevel) ||
+    input.hierarchyLevel < 1 ||
+    input.hierarchyLevel > 4
+  ) {
+    throw new AgentHierarchyViolationError(
+      "hierarchy-level-out-of-range",
+      "Agent 层级只能是 1–4（四级不能再创建第五级）。",
+    );
+  }
+  if (input.hierarchyLevel === 1) {
+    if (input.parentAgentInstanceIdentifier !== null) {
+      throw new AgentHierarchyViolationError(
+        "main-agent-parent-forbidden",
+        "主 Agent（1 级）只能由用户手动创建或秘书创建，不得挂在任何上级名下。",
+      );
+    }
+    return;
+  }
+  const parentIdentifier = input.parentAgentInstanceIdentifier;
+  if (parentIdentifier === null || parentIdentifier.trim() === "") {
+    throw new AgentHierarchyViolationError(
+      "parent-required",
+      "2–4 级 Agent 必须挂在直属上级名下（只能创建自己的下一级）。",
+    );
+  }
+  const parent = existingProfiles.find(
+    (profile) => profile.agentInstanceIdentifier === parentIdentifier,
+  );
+  if (parent === undefined) {
+    throw new AgentHierarchyViolationError(
+      "parent-not-found",
+      "上级 Agent 不存在：" + parentIdentifier,
+    );
+  }
+  if (parent.removedAtIso != null) {
+    throw new AgentHierarchyViolationError(
+      "parent-removed",
+      "上级 Agent 已移出工作流，不能作为新 Agent 的上级：" + parentIdentifier,
+    );
+  }
+  if (
+    input.projectIdentifier !== null &&
+    parent.projectIdentifier !== null &&
+    parent.projectIdentifier !== input.projectIdentifier
+  ) {
+    throw new AgentHierarchyViolationError(
+      "parent-project-mismatch",
+      "上级 Agent 属于其他项目，必须挂在自己项目内的直属上级名下。",
+    );
+  }
+  if (parent.hierarchyLevel !== input.hierarchyLevel - 1) {
+    throw new AgentHierarchyViolationError(
+      "parent-level-not-immediate",
+      "上级层级必须恰好比本级高一级（只能创建自己的下一级）：上级 L" +
+        String(parent.hierarchyLevel) +
+        "，本级 L" +
+        String(input.hierarchyLevel) +
+        "。",
+    );
   }
 }

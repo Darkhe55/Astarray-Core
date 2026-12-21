@@ -86,14 +86,21 @@ describe("用途策略接入任务执行（第 4 轮）", () => {
     });
     try {
       await application.registerAgentProfile({
-        agentInstanceIdentifier: "agent-l3",
-        displayName: "执行 Agent",
-        hierarchyLevel: 3,
-      });
-      await application.registerAgentProfile({
         agentInstanceIdentifier: "agent-l1",
         displayName: "主 Agent",
         hierarchyLevel: 1,
+      });
+      await application.registerAgentProfile({
+        agentInstanceIdentifier: "agent-l2",
+        displayName: "次级 Agent",
+        hierarchyLevel: 2,
+        parentAgentInstanceIdentifier: "agent-l1",
+      });
+      await application.registerAgentProfile({
+        agentInstanceIdentifier: "agent-l3",
+        displayName: "执行 Agent",
+        hierarchyLevel: 3,
+        parentAgentInstanceIdentifier: "agent-l2",
       });
       /** 目标 Agent 校验读的是创建登记表（AgentCreationRegistry），不只是档案。 */
       const creationRegistry = new AgentCreationRegistry({ stateDirectory });

@@ -96,9 +96,21 @@ describe("有序 fallback 与切换审计（第 10 轮）", () => {
     });
     try {
       await application.registerAgentProfile({
+        agentInstanceIdentifier: "agent-l1",
+        displayName: "主 Agent",
+        hierarchyLevel: 1,
+      });
+      await application.registerAgentProfile({
+        agentInstanceIdentifier: "agent-l2",
+        displayName: "次级 Agent",
+        hierarchyLevel: 2,
+        parentAgentInstanceIdentifier: "agent-l1",
+      });
+      await application.registerAgentProfile({
         agentInstanceIdentifier: "agent-l3",
         displayName: "执行 Agent",
         hierarchyLevel: 3,
+        parentAgentInstanceIdentifier: "agent-l2",
       });
       const creationRegistry = new AgentCreationRegistry({ stateDirectory });
       await creationRegistry.registerCreatedAgent({

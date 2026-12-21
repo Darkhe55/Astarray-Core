@@ -156,20 +156,26 @@ export class AgentWorkflowRoster {
    * 登记一个 Agent（创建）。标识缺省时由核心生成 `agent-<uuid8>`，
    * 与核心主 Agent 工具创建的次级 Agent 同一格式。
    */
-  async register(input: AgentRosterRegistrationInput): Promise<AgentRosterEntry> {
+  async register(
+    input: AgentRosterRegistrationInput,
+    options?: { readonly hierarchyValidation?: "enforce" | "skip" },
+  ): Promise<AgentRosterEntry> {
     const agentInstanceIdentifier =
       input.agentInstanceIdentifier ?? "agent-" + randomUUID().slice(0, 8);
     const parentAgentInstanceIdentifier = input.parentAgentInstanceIdentifier ?? null;
-    await this.profiles.register({
-      agentInstanceIdentifier,
-      projectIdentifier: input.projectIdentifier,
-      displayName: input.displayName,
-      hierarchyLevel: input.hierarchyLevel,
-      parentAgentInstanceIdentifier,
-      modelIdentifier: input.modelIdentifier ?? null,
-      removedAtIso: input.removedAtIso ?? null,
-      ...(input.registeredAtIso === undefined ? {} : { registeredAtIso: input.registeredAtIso }),
-    });
+    await this.profiles.register(
+      {
+        agentInstanceIdentifier,
+        projectIdentifier: input.projectIdentifier,
+        displayName: input.displayName,
+        hierarchyLevel: input.hierarchyLevel,
+        parentAgentInstanceIdentifier,
+        modelIdentifier: input.modelIdentifier ?? null,
+        removedAtIso: input.removedAtIso ?? null,
+        ...(input.registeredAtIso === undefined ? {} : { registeredAtIso: input.registeredAtIso }),
+      },
+      ...(options === undefined ? [] : [options]),
+    );
     await this.creations.registerCreatedAgent({
       agentInstanceId: agentInstanceIdentifier,
       createdByAgentInstanceId: parentAgentInstanceIdentifier,
@@ -188,10 +194,14 @@ export class AgentWorkflowRoster {
    */
   async registerIfAbsent(
     input: AgentRosterRegistrationInput & { readonly agentInstanceIdentifier: string },
+    options?: { readonly hierarchyValidation?: "enforce" | "skip" },
   ): Promise<AgentRosterEntry> {
     const existing = await this.get(input.agentInstanceIdentifier);
     if (existing !== null) return existing;
-    return this.register(input);
+    return this.register(
+      input,
+      ...(options === undefined ? [] : [options]),
+    );
   }
 
   /** 移出工作流（可恢复）：档案标记 + 投递地址回收。 */

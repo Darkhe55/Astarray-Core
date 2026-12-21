@@ -353,6 +353,22 @@ describe("多级会话端到端", () => {
   it("三级 Worker 获得委托三件套且保留授予工具，四级不再下发", async () => {
     const registry = new AgentProfileRegistry({ stateDirectory });
     await registry.register({
+      agentInstanceIdentifier: "agent-main",
+      projectIdentifier: null,
+      displayName: "主 Agent",
+      hierarchyLevel: 1,
+      parentAgentInstanceIdentifier: null,
+      modelIdentifier: null,
+    });
+    await registry.register({
+      agentInstanceIdentifier: "agent-secondary",
+      projectIdentifier: null,
+      displayName: "次级",
+      hierarchyLevel: 2,
+      parentAgentInstanceIdentifier: "agent-main",
+      modelIdentifier: null,
+    });
+    await registry.register({
       agentInstanceIdentifier: "agent-l3",
       projectIdentifier: null,
       displayName: "三级甲",

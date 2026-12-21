@@ -123,11 +123,18 @@ describe("agent.manage 工具", () => {
         createdByAgentInstanceId: null,
       });
       await facade.registerAgentProfile({
+        agentInstanceIdentifier: "agent-main",
+        projectIdentifier: "project-a",
+        displayName: "主 Agent",
+        hierarchyLevel: 1,
+        parentAgentInstanceIdentifier: null,
+      });
+      await facade.registerAgentProfile({
         agentInstanceIdentifier: "agent-secondary",
         projectIdentifier: "project-a",
         displayName: "次级",
         hierarchyLevel: 2,
-        parentAgentInstanceIdentifier: null,
+        parentAgentInstanceIdentifier: "agent-main",
       });
       const submitted = await facade.submitTask({
         sessionId: "session-manage",

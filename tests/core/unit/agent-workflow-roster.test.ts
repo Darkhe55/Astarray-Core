@@ -125,10 +125,18 @@ describe("核心 Agent 工作流名册", () => {
   it("⑤ 历史导入不覆盖核心已有档案（核心是权威）", async () => {
     const roster = new AgentWorkflowRoster({ stateDirectory });
     await roster.register({
+      agentInstanceIdentifier: "agent-main",
+      projectIdentifier: "project-a",
+      displayName: "主 Agent",
+      hierarchyLevel: 1,
+      modelIdentifier: null,
+    });
+    await roster.register({
       agentInstanceIdentifier: "agent-legacy01",
       projectIdentifier: "project-a",
       displayName: "核心里的名字",
       hierarchyLevel: 2,
+      parentAgentInstanceIdentifier: "agent-main",
       modelIdentifier: "model-core",
     });
     const imported = await roster.registerIfAbsent({
@@ -140,19 +148,26 @@ describe("核心 Agent 工作流名册", () => {
     });
     expect(imported.displayName).toBe("核心里的名字");
     expect(imported.hierarchyLevel).toBe(2);
-    expect((await roster.list("project-a")).length).toBe(1);
+    expect((await roster.list("project-a")).length).toBe(2);
   });
 
   it("⑥ 导入保留原始创建时间与已移出状态", async () => {
     const roster = new AgentWorkflowRoster({ stateDirectory });
-    const imported = await roster.registerIfAbsent({
-      agentInstanceIdentifier: "agent-legacy02",
-      projectIdentifier: "project-a",
-      displayName: "待命的老 Agent",
-      hierarchyLevel: 2,
-      registeredAtIso: "2026-01-02T03:04:05.000Z",
-      removedAtIso: "2026-02-03T04:05:06.000Z",
-    });
+    /**
+     * 2026-12-22（13.3）：本用例模拟旧存储记录（当时规则下合法、现行规则下
+     * 没有上级）；历史导入路径显式跳过层级校验，运行期创建不走这里。
+     */
+    const imported = await roster.registerIfAbsent(
+      {
+        agentInstanceIdentifier: "agent-legacy02",
+        projectIdentifier: "project-a",
+        displayName: "待命的老 Agent",
+        hierarchyLevel: 2,
+        registeredAtIso: "2026-01-02T03:04:05.000Z",
+        removedAtIso: "2026-02-03T04:05:06.000Z",
+      },
+      { hierarchyValidation: "skip" },
+    );
     expect(imported.registeredAtIso).toBe("2026-01-02T03:04:05.000Z");
     expect(imported.removedAtIso).toBe("2026-02-03T04:05:06.000Z");
     expect(await addressGuard().isDeliverableRecipient("agent-legacy02")).toBe(false);
