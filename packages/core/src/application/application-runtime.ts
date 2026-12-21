@@ -904,6 +904,14 @@ export interface ApplicationRuntimeOptions {
    */
   webSearchApiKeyResolver?: () => Promise<string | null>;
   /**
+   * 2026-12-21（用户决策 13.5，多路径做实）：项目全部文件夹根解析端口（宿主注入）。
+   * 返回该项目**所有**文件夹的绝对路径；未提供 ⇒ 边界只含任务工作区根 +
+   * FolderGrant 扩展（既有行为）。
+   */
+  projectWorkspaceRootsProvider?: (
+    projectIdentifier: string,
+  ) => Promise<ReadonlyArray<string>>;
+  /**
    * AXIOMATIC-DESIGN P5：**分组选项入口**（可选；旧平铺字段继续有效）。
    *
    * 同一语义字段同时以分组与平铺给出且值不同 ⇒ 显式报错（见 runtime-option-groups.ts）。
@@ -4418,17 +4426,34 @@ export async function createApplicationRuntime(
             // 用户口径 A：本项目已授权的文件夹**扩展**本任务的工具边界。
             additionalRootsProvider: async () => {
               if (input.projectIdentifier === undefined) return [];
+              const roots: string[] = [];
+              /**
+               * 2026-12-21（用户决策 13.5，多路径做实）：项目的**所有**文件夹
+               * 都是工作区边界根（此前只有 folders[0] 一个根，其余文件夹
+               * 名义在项目中、实际任何 agent 都进不去）。
+               */
+              if (options.projectWorkspaceRootsProvider !== undefined) {
+                const projectRoots = await options
+                  .projectWorkspaceRootsProvider(input.projectIdentifier)
+                  .catch(() => [] as ReadonlyArray<string>);
+                for (const root of projectRoots) {
+                  if (typeof root === "string" && root.trim() !== "") roots.push(root);
+                }
+              }
               const outcome = await folderGrantStore.read(input.projectIdentifier);
-              if (outcome.kind !== "valid") return [];
+              if (outcome.kind !== "valid") return roots;
               const nowIso = new Date().toISOString();
-              return outcome.collection.grants
-                .filter((grant) => !grant.isRevoked)
-                .filter(
-                  (grant) =>
-                    grant.expiresAtIso === null ||
-                    Date.parse(grant.expiresAtIso) > Date.parse(nowIso),
-                )
-                .map((grant) => grant.normalizedRootPath);
+              for (const grant of outcome.collection.grants) {
+                if (grant.isRevoked) continue;
+                if (
+                  grant.expiresAtIso !== null &&
+                  Date.parse(grant.expiresAtIso) <= Date.parse(nowIso)
+                ) {
+                  continue;
+                }
+                roots.push(grant.normalizedRootPath);
+              }
+              return roots;
             },
           });
     const scopedPermission = resolveScopedPermissionOverride({

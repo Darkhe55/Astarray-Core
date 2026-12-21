@@ -601,6 +601,15 @@ export interface PublicApplicationOptions {
    */
   webSearchApiKeyResolver?: () => Promise<string | null>;
   /**
+   * 2026-12-21（用户决策 13.5，多路径做实）：项目全部文件夹根解析端口（宿主注入，
+   * 如 GUI 的 ManagedProjectStore）。返回该项目的**所有**文件夹绝对路径
+   * （含第一个）；未提供 ⇒ 仅任务工作区根 + FolderGrant 扩展（既有行为）。
+   * 核心不读 GUI 存储，只消费该端口。
+   */
+  projectWorkspaceRootsProvider?: (
+    projectIdentifier: string,
+  ) => Promise<ReadonlyArray<string>>;
+  /**
    * EVENT-01（2026-10-24）：生产事件源默认开启；传 `false` 关闭。
    */
   isEventControlEnabled?: boolean;

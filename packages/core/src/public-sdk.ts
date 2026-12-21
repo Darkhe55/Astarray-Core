@@ -2462,6 +2462,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(options.webSearchApiKeyResolver === undefined
         ? {}
         : { webSearchApiKeyResolver: options.webSearchApiKeyResolver }),
+      /** 2026-12-21（13.5 多路径做实）：项目全部文件夹根由宿主端口给出，核心不读 GUI 存储。 */
+      ...(options.projectWorkspaceRootsProvider === undefined
+        ? {}
+        : { projectWorkspaceRootsProvider: options.projectWorkspaceRootsProvider }),
       monitoringAgentDeliveryBridge: async (input) => {
         if (monitoringDeliveryFacade === null) {
           throw new DomainError("temp-tool-delivery-unavailable", "监控投递桥尚未绑定门面");
