@@ -12,6 +12,30 @@ import { readJsonWithBackupRecovery, writeAtomicJson } from "../infra/atomic-jso
 
 export const AGENT_PROFILE_REGISTRY_SCHEMA_VERSION = 1;
 
+/**
+ * 2026-12-21（V7 复测）：进程内按文件串行化写操作。
+ *
+ * 缺陷实录：主 Agent 在同一回合并行调用三次 createSecondaryAgent，
+ * register 的「读全部 → 追加 → 原子写」互相交错，后写覆盖先写，
+ * ReportAgentA 从 agent-profiles.json 丢失（creation registry 是追加写
+ * 不受影响，两本账对不上）。
+ *
+ * 每个调用点各自 new Registry（无共享实例），因此锁必须是模块级、
+ * 以文件路径为键的 Promise 链；只串行写操作，读取不阻塞。
+ */
+const mutationQueues = new Map<string, Promise<unknown>>();
+
+function enqueueRegistryMutation<T>(
+  filePath: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const previous = mutationQueues.get(filePath) ?? Promise.resolve();
+  const next = previous.then(operation, operation);
+  /** 链上常驻不允许拒绝态，避免一次失败毒化后续所有写。 */
+  mutationQueues.set(filePath, next.catch(() => undefined));
+  return next;
+}
+
 export interface AgentProfileRecord {
   readonly agentInstanceIdentifier: string;
   readonly projectIdentifier: string | null;
@@ -86,35 +110,39 @@ export class AgentProfileRegistry {
    * 找不到该实例 ⇒ 返回 `false`（不伪造存在性）。
    */
   async restore(agentInstanceIdentifier: string): Promise<boolean> {
-    const profiles = [...(await this.readAll())];
-    const index = profiles.findIndex(
-      (profile) => profile.agentInstanceIdentifier === agentInstanceIdentifier,
-    );
-    if (index < 0) return false;
-    profiles[index] = {
-      ...profiles[index]!,
-      removedAtIso: null,
-    };
-    await writeAtomicJson(this.filePath, {
-      schemaVersion: AGENT_PROFILE_REGISTRY_SCHEMA_VERSION,
-      profiles,
+    return await enqueueRegistryMutation(this.filePath, async () => {
+      const profiles = [...(await this.readAll())];
+      const index = profiles.findIndex(
+        (profile) => profile.agentInstanceIdentifier === agentInstanceIdentifier,
+      );
+      if (index < 0) return false;
+      profiles[index] = {
+        ...profiles[index]!,
+        removedAtIso: null,
+      };
+      await writeAtomicJson(this.filePath, {
+        schemaVersion: AGENT_PROFILE_REGISTRY_SCHEMA_VERSION,
+        profiles,
+      });
+      return true;
     });
-    return true;
   }
 
   async remove(agentInstanceIdentifier: string): Promise<void> {
-    const profiles = [...(await this.readAll())];
-    const index = profiles.findIndex(
-      (profile) => profile.agentInstanceIdentifier === agentInstanceIdentifier,
-    );
-    if (index < 0) return;
-    profiles[index] = {
-      ...profiles[index]!,
-      removedAtIso: new Date().toISOString(),
-    };
-    await writeAtomicJson(this.filePath, {
-      schemaVersion: AGENT_PROFILE_REGISTRY_SCHEMA_VERSION,
-      profiles,
+    await enqueueRegistryMutation(this.filePath, async () => {
+      const profiles = [...(await this.readAll())];
+      const index = profiles.findIndex(
+        (profile) => profile.agentInstanceIdentifier === agentInstanceIdentifier,
+      );
+      if (index < 0) return;
+      profiles[index] = {
+        ...profiles[index]!,
+        removedAtIso: new Date().toISOString(),
+      };
+      await writeAtomicJson(this.filePath, {
+        schemaVersion: AGENT_PROFILE_REGISTRY_SCHEMA_VERSION,
+        profiles,
+      });
     });
   }
 
@@ -124,17 +152,19 @@ export class AgentProfileRegistry {
    * 与 `remove`（软移出、保留历史）语义不同，调用方必须是清理路径。
    */
   async purgeByProject(projectIdentifier: string): Promise<ReadonlyArray<string>> {
-    const profiles = [...(await this.readAll())];
-    const removed = profiles
-      .filter((profile) => profile.projectIdentifier === projectIdentifier)
-      .map((profile) => profile.agentInstanceIdentifier);
-    if (removed.length === 0) return [];
-    const kept = profiles.filter((profile) => profile.projectIdentifier !== projectIdentifier);
-    await writeAtomicJson(this.filePath, {
-      schemaVersion: AGENT_PROFILE_REGISTRY_SCHEMA_VERSION,
-      profiles: kept,
+    return await enqueueRegistryMutation(this.filePath, async () => {
+      const profiles = [...(await this.readAll())];
+      const removed = profiles
+        .filter((profile) => profile.projectIdentifier === projectIdentifier)
+        .map((profile) => profile.agentInstanceIdentifier);
+      if (removed.length === 0) return [];
+      const kept = profiles.filter((profile) => profile.projectIdentifier !== projectIdentifier);
+      await writeAtomicJson(this.filePath, {
+        schemaVersion: AGENT_PROFILE_REGISTRY_SCHEMA_VERSION,
+        profiles: kept,
+      });
+      return removed;
     });
-    return removed;
   }
 
   /**
@@ -144,20 +174,22 @@ export class AgentProfileRegistry {
   async register(
     input: Omit<AgentProfileRecord, "registeredAtIso"> & { readonly registeredAtIso?: string },
   ): Promise<AgentProfileRecord> {
-    const profiles = [...(await this.readAll())];
-    const record: AgentProfileRecord = {
-      ...input,
-      registeredAtIso: input.registeredAtIso ?? new Date().toISOString(),
-    };
-    const index = profiles.findIndex(
-      (profile) => profile.agentInstanceIdentifier === record.agentInstanceIdentifier,
-    );
-    if (index >= 0) profiles[index] = record;
-    else profiles.push(record);
-    await writeAtomicJson(this.filePath, {
-      schemaVersion: AGENT_PROFILE_REGISTRY_SCHEMA_VERSION,
-      profiles,
+    return await enqueueRegistryMutation(this.filePath, async () => {
+      const profiles = [...(await this.readAll())];
+      const record: AgentProfileRecord = {
+        ...input,
+        registeredAtIso: input.registeredAtIso ?? new Date().toISOString(),
+      };
+      const index = profiles.findIndex(
+        (profile) => profile.agentInstanceIdentifier === record.agentInstanceIdentifier,
+      );
+      if (index >= 0) profiles[index] = record;
+      else profiles.push(record);
+      await writeAtomicJson(this.filePath, {
+        schemaVersion: AGENT_PROFILE_REGISTRY_SCHEMA_VERSION,
+        profiles,
+      });
+      return record;
     });
-    return record;
   }
 }

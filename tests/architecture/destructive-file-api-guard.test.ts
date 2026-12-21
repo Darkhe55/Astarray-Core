@@ -91,6 +91,17 @@ const ALLOWED_MODULES: Record<string, { tokens: AllowedTokens; reason: string }>
   },  "core/src/bridge/mcp-egress-authorization-store.ts": {
     tokens: ["writeFile"],
     reason: "MCP 连接授权绑定与撤销状态的元数据写入（状态目录，不含项目内容）",
+  },
+  /**
+   * purgeProjectRuntimeState（9e882000）：项目运行态级联清理。
+   * 理由：rm 只作用于**软件自有状态目录内该项目自己的运行态路径**
+   * （missions/central-tasks/会话索引等，见 removeIfExists 的显式目标枚举），
+   * 不触碰项目工作区与用户文件；删除前逐一 stat 确认存在。
+   */
+  "core/src/orchestration/project-state-purge.ts": {
+    tokens: ["rm"],
+    reason:
+      "项目运行态级联清理：rm 仅删除软件自有状态目录内该项目自身的运行态路径，不触碰项目工作区",
   },  "core/src/infra/atomic-json.ts": {
     tokens: ["writeFile", "rm", "rename", "copyFile"],
     reason: "底层原子写/备份/陈旧临时文件清理白名单模块（atomic temp→rename、.bak copy、.tmp rm）",

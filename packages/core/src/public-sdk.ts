@@ -7070,6 +7070,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     title?: unknown;
     description?: unknown;
     targetSecondary?: unknown;
+    executionPath?: unknown;
+    assignedFileList?: unknown;
   }> {
     try {
       const start = raw.indexOf("{");
@@ -7088,6 +7090,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             title?: unknown;
             description?: unknown;
             targetSecondary?: unknown;
+            executionPath?: unknown;
+            assignedFileList?: unknown;
           }>;
         }
       }
@@ -7113,6 +7117,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       title?: unknown;
       description?: unknown;
       targetSecondary?: unknown;
+      executionPath?: unknown;
+      assignedFileList?: unknown;
     }>,
   ): Promise<{
     readonly summaryText: string;
@@ -7152,6 +7158,16 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         typeof group.targetSecondary === "string" && group.targetSecondary.trim() !== ""
           ? group.targetSecondary.trim()
           : null;
+      /**
+       * 2026-12-21（V7-4）：组级可选边界声明（主 Agent 粗粒度划定）。
+       * 正式边界由次级规划产出；这里只作为规划失败直达兜底时的下限。
+       */
+      const groupAssignedFileList = Array.isArray(group.assignedFileList)
+        ? group.assignedFileList.filter(
+            (member): member is string =>
+              typeof member === "string" && member.trim() !== "",
+          )
+        : undefined;
       if (targetSecondary !== null) {
         if (targetSecondary === delegatorIdentifier) {
           /** 自我委派：不投递、不静默改为直接执行，如实汇总告知用户。 */
@@ -7240,6 +7256,20 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(targetSecondary === null
           ? {}
           : { responsibleSecondaryAgentInstanceId: targetSecondary }),
+        /**
+         * 2026-12-21（V7-3）：指定了次级的任务组必须**以该次级身份执行**，
+         * 而不是落成无身份的 legacy L3 Worker。目标为持久 L2 时 Worker 带
+         * L2 身份档案（hierarchyLevel=2），自动获得 agent.delegate/spawn/manage
+         * 委托三件套 + 只读工具面（isDelegatingLayer），
+         * 由它亲自拆解并向三级派发 —— 这正是「次级不亲自执行」的设计路径。
+         */
+        ...(targetSecondary === null
+          ? {}
+          : { targetAgentInstanceIdentifier: targetSecondary }),
+        /** V7-4：组级边界声明作为兜底下限（次级规划成功时以规划为准）。 */
+        ...(groupAssignedFileList === undefined || groupAssignedFileList.length === 0
+          ? {}
+          : { assignedFileList: groupAssignedFileList }),
       });
       if (child.missionIdentifier) childMissionIdentifiers.push(child.missionIdentifier);
     }
