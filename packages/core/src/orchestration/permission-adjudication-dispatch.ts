@@ -84,6 +84,62 @@ export interface PermissionAdjudicationDispatchDeps {
   ) => void | Promise<void>;
 }
 
+export interface AdjudicationProfileLike {
+  readonly agentInstanceIdentifier: string;
+  readonly parentAgentInstanceIdentifier: string | null;
+  readonly allowedToolNames?: ReadonlyArray<string>;
+}
+
+/**
+ * 组合"内存档案 → 创建登记表 → legacy worker 回落"的三级解析器。
+ * 持久 worker 会在档案或登记表命中，绝不落到 legacy 回落（防止把自身解析为自己的上级）。
+ */
+export function createMissionScopedAdjudicationResolvers(input: {
+  readonly requesterAgentInstanceId: string;
+  /** 本次 mission 的责任 agent（worker 的直接上级）；未知传 null。 */
+  readonly missionRunnerAgentInstanceId: string | null;
+  /** controller 内存档案。 */
+  readonly profiles: ReadonlyArray<AdjudicationProfileLike>;
+  /** 运行时创建登记表查询：命中返回 creator，未命中返回 null。 */
+  readonly registryResolveParentOf: (agentInstanceId: string) => string | null;
+  /** 运行时授予范围查询兜底；无来源传 () => null。 */
+  readonly registryResolveGrantedToolNames: (
+    agentInstanceId: string,
+  ) => ReadonlyArray<string> | null;
+}): {
+  resolveParentOf: (agentInstanceId: string) => string | null;
+  resolveGrantedToolNames: (agentInstanceId: string) => ReadonlyArray<string> | null;
+} {
+  const findProfile = (agentInstanceId: string) =>
+    input.profiles.find(
+      (profile) => profile.agentInstanceIdentifier === agentInstanceId,
+    );
+
+  return {
+    resolveParentOf: (agentInstanceId) => {
+      const profile = findProfile(agentInstanceId);
+      if (profile !== undefined) {
+        return profile.parentAgentInstanceIdentifier;
+      }
+      const registryParent = input.registryResolveParentOf(agentInstanceId);
+      if (registryParent !== null) {
+        return registryParent;
+      }
+      if (agentInstanceId === input.requesterAgentInstanceId) {
+        return input.missionRunnerAgentInstanceId;
+      }
+      return null;
+    },
+    resolveGrantedToolNames: (agentInstanceId) => {
+      const profile = findProfile(agentInstanceId);
+      if (profile !== undefined && profile.allowedToolNames !== undefined) {
+        return profile.allowedToolNames;
+      }
+      return input.registryResolveGrantedToolNames(agentInstanceId) ?? null;
+    },
+  };
+}
+
 const GUIDANCE_CONTEXT_MAX_ENTRIES = 8;
 
 async function escalateToUser(

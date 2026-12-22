@@ -141,6 +141,8 @@ import {
   buildPlannerTaskPlaceholder,
   createModelBackedTaskDecompositionProvider,
 } from "../orchestration/model-task-decomposition-planner.js";
+import { PermissionGuidanceStore } from "../orchestration/permission-guidance-store.js";
+import { createModelBackedPermissionAdjudicationProvider } from "../orchestration/model-permission-adjudication-provider.js";
 import type { ToolPublicDocumentationRegistryEntry } from "../tools/tool-public-documentation-registry.js";
 import {
   ToolDocumentationRecallInjector,
@@ -1036,6 +1038,11 @@ export interface ApplicationRuntimeOptions {
    * 因此默认保持旧行为（摘要标 `legacy-single-node`）。
    */
   isModelTaskPlanningEnabled?: boolean;
+  /**
+   * §13.2 逐级授权：是否启用上级模型裁决（缺省启用）。
+   * 仅在装配了 workerRuntimeFactory 时生效；关闭或缺运行时工厂时回退既有用户通道。
+   */
+  isSuperiorPermissionAdjudicationEnabled?: boolean;
   /**
    * ALIGN-03-03（2026-10-28）：是否要求 **Worker 完成收据** 才判 `done`（缺省 false）。
    *
@@ -5414,6 +5421,22 @@ export async function createApplicationRuntime(
         })
       : undefined;
 
+  const permissionGuidanceStore = new PermissionGuidanceStore({
+    stateDirectory,
+  });
+  const adjudicationWorkerRuntimeFactory = options.workerRuntimeFactory;
+  const permissionAdjudicationProvider =
+    adjudicationWorkerRuntimeFactory !== undefined &&
+    options.isSuperiorPermissionAdjudicationEnabled !== false
+      ? createModelBackedPermissionAdjudicationProvider({
+          runtimeFactory: (adjudicatorAgentInstanceIdentifier) =>
+            adjudicationWorkerRuntimeFactory(
+              adjudicatorAgentInstanceIdentifier,
+              buildPlannerTaskPlaceholder(),
+            ),
+        })
+      : null;
+
   /**
    * ALIGN-04-01（2026-10-28）：mission 关系索引（显式关联落盘 + 重启恢复映射）。
    *
@@ -6865,6 +6888,10 @@ const controller = new MainController({
     ...(options.onPermissionAskWithIdentity === undefined
       ? {}
       : { onPermissionAskWithIdentity: options.onPermissionAskWithIdentity }),
+    permissionGuidanceStore,
+    permissionAdjudicationProvider,
+    permissionAdjudicationResolveParentOf: (agentInstanceId) =>
+      agentCreationCreators.get(agentInstanceId) ?? null,
     ...(options.onPermissionAsk === undefined
       ? {}
       : { onPermissionAsk: options.onPermissionAsk }),

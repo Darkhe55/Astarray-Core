@@ -99,6 +99,7 @@ import type { PermissionProfileReference } from "../tools/permission-profile-sto
 import type { PermissionGuidanceStore } from "./permission-guidance-store.js";
 import { buildPermissionAskFromEscalation } from "./permission-ask-contract.js";
 import {
+  createMissionScopedAdjudicationResolvers,
   dispatchPermissionAdjudication,
   type PermissionAdjudicationProviderInput,
 } from "./permission-adjudication-dispatch.js";
@@ -2381,25 +2382,43 @@ export class MainController {
     message: string;
     missionId: string;
   }): Promise<void> {
-    await dispatchPermissionAdjudication(input, {
-      parseAsk: buildPermissionAskFromEscalation,
-      guidanceStore: this.options.permissionGuidanceStore ?? null,
-      resolveProjectIdentifier: async (missionId) =>
-        this.options.permissionAdjudicationResolveProjectIdentifier ===
-        undefined
-          ? null
-          : this.options.permissionAdjudicationResolveProjectIdentifier(
-              missionId,
-            ),
-      resolvePermissionProfileRevision: () =>
-        this.resolveCurrentPermissionProfileRevisionForAdjudication(),
-      resolveParentOf: (agentInstanceId) =>
+    const missionRunnerAgentInstanceId =
+      this.missionTargetAgentIdentifiers.get(input.missionId) ??
+      this.missionAgentIdentityProfiles.get(input.missionId)
+        ?.agentInstanceIdentifier ??
+      null;
+    const adjudicationResolvers = createMissionScopedAdjudicationResolvers({
+      requesterAgentInstanceId: input.ownerAgentInstanceId,
+      missionRunnerAgentInstanceId,
+      profiles: [...this.missionAgentIdentityProfiles.values()],
+      registryResolveParentOf: (agentInstanceId) =>
         this.options.permissionAdjudicationResolveParentOf?.(agentInstanceId) ??
         null,
-      resolveGrantedToolNames: (agentInstanceId) =>
+      registryResolveGrantedToolNames: (agentInstanceId) =>
         this.options.permissionAdjudicationResolveGrantedToolNames?.(
           agentInstanceId,
         ) ?? null,
+    });
+    await dispatchPermissionAdjudication(input, {
+      parseAsk: buildPermissionAskFromEscalation,
+      guidanceStore: this.options.permissionGuidanceStore ?? null,
+      resolveProjectIdentifier: async (missionId) => {
+        const fromMissionMap =
+          this.missionProjectIdentifiers.get(missionId) ?? null;
+        if (fromMissionMap !== null) {
+          return fromMissionMap;
+        }
+        return this.options.permissionAdjudicationResolveProjectIdentifier ===
+          undefined
+          ? null
+          : this.options.permissionAdjudicationResolveProjectIdentifier(
+              missionId,
+            );
+      },
+      resolvePermissionProfileRevision: () =>
+        this.resolveCurrentPermissionProfileRevisionForAdjudication(),
+      resolveParentOf: adjudicationResolvers.resolveParentOf,
+      resolveGrantedToolNames: adjudicationResolvers.resolveGrantedToolNames,
       adjudicationProvider: this.options.permissionAdjudicationProvider ?? null,
       grantScopeAuthorization: (grantInput) =>
         this.grantScopeAuthorizationForToolCall(grantInput),

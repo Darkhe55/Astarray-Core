@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { buildPermissionAskFromEscalation } from "../../../packages/core/src/orchestration/permission-ask-contract.js";
 import {
+  createMissionScopedAdjudicationResolvers,
   dispatchPermissionAdjudication,
   type PermissionAdjudicationDispatchDeps,
   type PermissionAdjudicationDispatchInput,
@@ -361,5 +362,125 @@ describe("dispatchPermissionAdjudication 逐级授权裁决派发", () => {
     expect(h.escalateToUser).toHaveBeenCalledTimes(1);
     expect(h.sendInstruction).not.toHaveBeenCalled();
     expect(h.grantScopeAuthorization).not.toHaveBeenCalled();
+  });
+});
+
+describe("createMissionScopedAdjudicationResolvers 组合解析器", () => {
+  it("profiles 优先命中：普通上级如实返回，主层 parent=null 如实返回 null 不再下查", () => {
+    const resolvers = createMissionScopedAdjudicationResolvers({
+      requesterAgentInstanceId: "worker-1",
+      missionRunnerAgentInstanceId: "runner-1",
+      profiles: [
+        { agentInstanceIdentifier: "leader-1", parentAgentInstanceIdentifier: "main-1" },
+        { agentInstanceIdentifier: "main-1", parentAgentInstanceIdentifier: null },
+      ],
+      registryResolveParentOf: () => "registry-parent-should-not-win",
+      registryResolveGrantedToolNames: () => null,
+    });
+
+    expect(resolvers.resolveParentOf("leader-1")).toBe("main-1");
+    expect(resolvers.resolveParentOf("main-1")).toBeNull();
+  });
+
+  it("profile 未命中时 registry 命中 ⇒ 返回 registry 的 creator", () => {
+    const resolvers = createMissionScopedAdjudicationResolvers({
+      requesterAgentInstanceId: "worker-1",
+      missionRunnerAgentInstanceId: "runner-1",
+      profiles: [],
+      registryResolveParentOf: (id) => (id === "worker-1" ? "creator-from-registry" : null),
+      registryResolveGrantedToolNames: () => null,
+    });
+
+    expect(resolvers.resolveParentOf("worker-1")).toBe("creator-from-registry");
+  });
+
+  it("legacy worker（不在 profile 与 registry）⇒ 回落 missionRunnerAgentInstanceId", () => {
+    const resolvers = createMissionScopedAdjudicationResolvers({
+      requesterAgentInstanceId: "legacy-worker",
+      missionRunnerAgentInstanceId: "runner-1",
+      profiles: [],
+      registryResolveParentOf: () => null,
+      registryResolveGrantedToolNames: () => null,
+    });
+
+    expect(resolvers.resolveParentOf("legacy-worker")).toBe("runner-1");
+  });
+
+  it("持久 worker 在 registry 中 ⇒ 不回落 missionRunner（避免把自身解析为自己成环）", () => {
+    const resolvers = createMissionScopedAdjudicationResolvers({
+      requesterAgentInstanceId: "persistent-worker",
+      missionRunnerAgentInstanceId: "persistent-worker",
+      profiles: [],
+      registryResolveParentOf: (id) => (id === "persistent-worker" ? "real-creator" : null),
+      registryResolveGrantedToolNames: () => null,
+    });
+
+    const parent = resolvers.resolveParentOf("persistent-worker");
+    expect(parent).toBe("real-creator");
+    expect(parent).not.toBe("persistent-worker");
+  });
+
+  it("profile 命中但 parent=null 的 legacy worker 不回落 missionRunner", () => {
+    const resolvers = createMissionScopedAdjudicationResolvers({
+      requesterAgentInstanceId: "worker-1",
+      missionRunnerAgentInstanceId: "runner-1",
+      profiles: [
+        { agentInstanceIdentifier: "worker-1", parentAgentInstanceIdentifier: null },
+      ],
+      registryResolveParentOf: () => null,
+      registryResolveGrantedToolNames: () => null,
+    });
+
+    expect(resolvers.resolveParentOf("worker-1")).toBeNull();
+  });
+
+  it("未知身份（非请求方、不在 profile/registry）⇒ resolveParentOf 返回 null", () => {
+    const resolvers = createMissionScopedAdjudicationResolvers({
+      requesterAgentInstanceId: "worker-1",
+      missionRunnerAgentInstanceId: "runner-1",
+      profiles: [],
+      registryResolveParentOf: () => null,
+      registryResolveGrantedToolNames: () => null,
+    });
+
+    expect(resolvers.resolveParentOf("stranger")).toBeNull();
+  });
+
+  it("resolveGrantedToolNames：profile allowedToolNames 优先（含空数组）→ registry 兜底 → null", () => {
+    const resolvers = createMissionScopedAdjudicationResolvers({
+      requesterAgentInstanceId: "worker-1",
+      missionRunnerAgentInstanceId: "runner-1",
+      profiles: [
+        {
+          agentInstanceIdentifier: "a-with-tools",
+          parentAgentInstanceIdentifier: null,
+          allowedToolNames: ["write_file"],
+        },
+        {
+          agentInstanceIdentifier: "a-empty-tools",
+          parentAgentInstanceIdentifier: null,
+          allowedToolNames: [],
+        },
+        {
+          agentInstanceIdentifier: "a-no-tools-field",
+          parentAgentInstanceIdentifier: null,
+        },
+      ],
+      registryResolveParentOf: () => null,
+      registryResolveGrantedToolNames: (id) =>
+        id === "a-no-tools-field" || id === "in-registry"
+          ? ["registry_tool"]
+          : null,
+    });
+
+    expect(resolvers.resolveGrantedToolNames("a-with-tools")).toEqual(["write_file"]);
+    expect(resolvers.resolveGrantedToolNames("a-empty-tools")).toEqual([]);
+    expect(resolvers.resolveGrantedToolNames("a-no-tools-field")).toEqual([
+      "registry_tool",
+    ]);
+    expect(resolvers.resolveGrantedToolNames("in-registry")).toEqual([
+      "registry_tool",
+    ]);
+    expect(resolvers.resolveGrantedToolNames("unknown")).toBeNull();
   });
 });
