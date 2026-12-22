@@ -266,7 +266,7 @@ describe("OpenAiCompatibleRuntime", () => {
     });
   });
 
-  it("finish_reason=stop 正常完成；异常 finish_reason 报 provider-timeout", async () => {
+  it("finish_reason=stop 正常完成；length 发截断 error 信号；其它异常 finish_reason 报 provider-timeout", async () => {
     const successRuntime = new OpenAiCompatibleRuntime({
       baseUrl: "https://provider.example/v1/chat/completions",
       apiKey: "sk-test-key-1234567890",
@@ -296,8 +296,27 @@ describe("OpenAiCompatibleRuntime", () => {
           { choices: [{ delta: {}, finish_reason: "length" }] },
         ])) as unknown as typeof fetch,
     });
+    const truncatedEvents = await collectEvents(
+      abnormalRuntime.run(makeRunInput(), new AbortController().signal),
+    );
+    expect(truncatedEvents.at(-1)).toMatchObject({
+      kind: "runFinished",
+      reason: "error",
+      detail: expect.stringContaining("provider-output-truncated") as unknown as string,
+    });
+
+    const otherAbnormalRuntime = new OpenAiCompatibleRuntime({
+      baseUrl: "https://provider.example/v1/chat/completions",
+      apiKey: "sk-test-key-1234567890",
+      model: "test-model",
+      requestTimeoutMilliseconds: 5_000,
+      fetchImpl: (() =>
+        buildSseResponse([
+          { choices: [{ delta: {}, finish_reason: "content_filter" }] },
+        ])) as unknown as typeof fetch,
+    });
     await expect(
-      collectEvents(abnormalRuntime.run(makeRunInput(), new AbortController().signal)),
+      collectEvents(otherAbnormalRuntime.run(makeRunInput(), new AbortController().signal)),
     ).rejects.toMatchObject({ errorCode: "provider-timeout" });
   });
 

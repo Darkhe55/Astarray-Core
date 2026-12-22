@@ -2019,6 +2019,11 @@ export class MissionOrchestrator {
 
   /** G5（第 233 轮）：每任务的**已续跑次数**（下一增量写入；上限 2，防止无限重试）。 */
   private readonly resumeAttemptsByTask = new Map<string, number>();
+  /**
+   * 早停续跑时给下一轮 Worker 的任务级纠偏指令（由上一轮早停观测生成，下轮终结后清除），
+   * 避免 releaseTaskBackToPending 后把原任务原样重放。
+   */
+  private readonly resumeCorrectionDirectivesByTask = new Map<string, string>();
   /** R115：完成控制协议缺失的重试次数（每任务，上限 1）。 */
   private readonly completionProtocolRetriesByTask = new Map<string, number>();
 
@@ -2292,6 +2297,12 @@ export class MissionOrchestrator {
         this.earlyStopObservationsByTask.set(options.task.id, observation);
         options.onEarlyStopDetected?.(observation);
       },
+      ...(this.resumeCorrectionDirectivesByTask.has(options.task.id)
+        ? {
+            resumeCorrectionDirective:
+              this.resumeCorrectionDirectivesByTask.get(options.task.id) as string,
+          }
+        : {}),
       task: {
         ...options.task,
         publishedByRecipientId: resolvePublisherRecipientIdForTask({
@@ -2408,13 +2419,23 @@ export class MissionOrchestrator {
       this.resumeAttemptsByTask.set(taskId, nextResumeAttempt);
       /** R61：早停续跑同样是"返工"（同一任务被再次执行）。 */
       this.reworkedTaskIdentifiers.add(taskId);
+      const observation = this.earlyStopObservationsByTask.get(taskId) ?? null;
+      const directive = buildEarlyStopResumeDirective(observation);
+      this.resumeCorrectionDirectivesByTask.set(taskId, directive);
       this.earlyStopObservationsByTask.delete(taskId);
       await this.dagScheduler.releaseTaskBackToPending(taskId).catch(() => null);
+      const diagnosisText =
+        observation === null
+          ? "输出提前结束"
+          : observation.outcomeDetail.slice(0, 120);
       this.options.onUserEscalation(
-        `任务 ${taskId} 输出提前结束，正在从检查点续跑（第 ${nextResumeAttempt}/2 次）`,
+        `任务 ${taskId} ${diagnosisText}，正在纠偏续跑（第 ${nextResumeAttempt}/2 次）`,
       );
+      this.wake();
       return { status: "requeue" };
     }
+    // 非早停续跑结局（成功或最终失败/阻塞）清除一次性纠偏指令，避免污染后续无关重派。
+    this.resumeCorrectionDirectivesByTask.delete(taskId);
     switch (outcome.outcome) {
       case "success": {
         /**
@@ -2856,3 +2877,21 @@ export function buildWorkerGuidanceSafePointPort(input: {
 
 
 
+/**
+ * 由上一轮早停观测生成下一轮 Worker 的纠偏指令（让续跑不是原样重放）：
+ * 推理-only 空输出与 length 截断分别给出针对性行动要求。
+ */
+export function buildEarlyStopResumeDirective(
+  observation: { producedTextLength: number; iterationCount: number; outcomeDetail: string } | null,
+): string {
+  const detail = observation?.outcomeDetail ?? "";
+  if (detail.includes("推理-only 空输出") || detail.includes("模型只输出思考内容")) {
+    return "上一轮你只输出了思考内容、没有任何可见输出或工具调用，本轮请直接以可见文本或工具调用行动；不要只在思考里推理，完成实质行动后在最终回复最后一行按要求输出完成控制事件。";
+  }
+  if (detail.includes("输出被长度截断")) {
+    return "上一轮输出被长度截断，请精简思考、直接行动：压缩冗长推理过程，直接给出可见文本或工具调用推进任务，并在最终回复最后一行按要求输出完成控制事件。";
+  }
+  return "上一轮输出提前结束（" +
+    (detail === "" ? "缺少完成事件" : detail.slice(0, 120)) +
+    "），本轮请直接产出可见结果或工具调用，并在最终回复最后一行按要求输出完成控制事件。";
+}

@@ -100,6 +100,9 @@ function readNonNegativeTokenCount(value: unknown): number | null {
   return Math.trunc(value);
 }
 
+/** `finish_reason="length"` 截断终态 detail 的稳定标记（ToolLoop/Worker 据此识别截断早停）。 */
+export const PROVIDER_OUTPUT_TRUNCATED_DETAIL_MARKER = "provider-output-truncated";
+
 export class OpenAiCompatibleRuntime implements AgentRuntime {
   private readonly fetchImpl: typeof fetch;
   /** 出口扫描选项（缺省 record：命中记录但不拦截）。 */
@@ -426,6 +429,21 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
           agentId: agentRunInput.agentId,
           reason: "success",
           detail: "Provider 输出完成",
+        };
+        return;
+      }
+      if (finalFinishReason === "length") {
+        /**
+         * 输出被长度截断不是网络/Provider 超时：发结构化 error 终态信号（带稳定 marker），
+         * 由 ToolLoop/Worker 走有界早停续跑与纠偏提示，而不是抛 provider-timeout。
+         */
+        yield {
+          kind: "runFinished",
+          agentId: agentRunInput.agentId,
+          reason: "error",
+          detail:
+            PROVIDER_OUTPUT_TRUNCATED_DETAIL_MARKER +
+            ": 输出被长度截断（finish_reason=length），未形成完整结论",
         };
         return;
       }

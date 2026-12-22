@@ -7328,6 +7328,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ? {}
         : { agentInstanceId: input.targetAgentInstanceIdentifier }),
     });
+    // 子 mission 在父摘要之前创建，拿到父 mission id 后补登关系并核对一次全终态（含 blocked/failed/cancelled）。
+    await this.runtime.controller.registerDelegatedChildrenAndCheckSummary(
+      summary.missionIdentifier,
+      dispatched.childMissionIdentifiers,
+    );
     return {
       kind: "delegated",
       ...summary,
@@ -7917,12 +7922,16 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         );
       }
       const groups = raw === "" ? [] : this.parseMainAgentDelegationGroups(raw);
+      const dispatched =
+        raw === "" || groups.length === 0
+          ? null
+          : await this.dispatchMainAgentGroups(input, groups);
       const replyText =
         raw === ""
           ? "已完成工具调用，详见执行过程。"
-          : groups.length === 0
+          : dispatched === null
             ? raw
-            : (await this.dispatchMainAgentGroups(input, groups)).summaryText;
+            : dispatched.summaryText;
       if (abortController.signal.aborted) {
         await this.interruptMainAgentTurnMission(missionIdentifier);
         return;
@@ -7932,6 +7941,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         replyText,
         toolEvents: decision.toolEvents,
       });
+      if (dispatched !== null) {
+        // 委派子任务全部终态（含 blocked/failed/cancelled）后唤醒主 Agent 汇总；先落父 done 再核对。
+        await this.runtime.controller.registerDelegatedChildrenAndCheckSummary(
+          missionIdentifier,
+          dispatched.childMissionIdentifiers,
+        );
+      }
     } catch (error) {
       if (abortController.signal.aborted) {
         await this.interruptMainAgentTurnMission(missionIdentifier).catch(() => undefined);

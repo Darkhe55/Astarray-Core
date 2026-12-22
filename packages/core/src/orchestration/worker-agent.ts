@@ -48,6 +48,7 @@ import { buildFullDocumentation } from "../tools/tool-documentation-recall.js";
 import { renderToolGroupDocumentation } from "../tools/tool-documentation-renderer.js";
 import { runToolLoop } from "../runtime/tool-loop.js";
 import { isProviderContextOverflowError } from "../runtime/provider-failure.js";
+import { PROVIDER_OUTPUT_TRUNCATED_DETAIL_MARKER } from "../runtime/openai-compatible-runtime.js";
 import type { RunHistoryStore } from "./run-history-store.js";
 import type {
   GuidanceSafePointPort,
@@ -226,6 +227,8 @@ export interface WorkerAgentOptions {
   isConversationMode?: boolean;
   /** 2026-12-02：对话提示词使用的真实身份（缺省不注入身份细节）。 */
   agentIdentityProfile?: AgentIdentityProfile;
+  /** 早停续跑时附在任务提示末尾的上一轮诊断与纠偏指令（缺省 ⇒ 原任务提示不变）。 */
+  resumeCorrectionDirective?: string;
   /** 完成门禁失败回调（orchestrator 据此把 mission 如实置 blocked）。 */
   onCompletionGateFailure?: (failureReason: string) => void;
   /**
@@ -771,6 +774,13 @@ export class WorkerAgent {
       }
     };
     /** WIRING-04-02：本次请求实际携带内容的指纹（简报 + 协调区块 + 任务正文）。 */
+    const taskPromptForUser =
+      this.options.resumeCorrectionDirective === undefined ||
+      this.options.resumeCorrectionDirective.trim() === ""
+        ? this.options.task.description
+        : this.options.task.description +
+          "\n\n【上一轮诊断与本轮纠偏要求】\n" +
+          this.options.resumeCorrectionDirective;
     let coordinationPayloadFingerprint: string | null = null;
     /**
      * WIRING-04-02：**按迭代**记录已确认的请求（同一运行会发起多次请求）。
@@ -786,7 +796,7 @@ export class WorkerAgent {
         missionId: this.options.missionId,
         agentId: this.options.agentInstanceId,
         systemPrompt,
-        userPrompt: this.options.task.description,
+        userPrompt: taskPromptForUser,
         /** COMM-ENVELOPE P2：来源透传（委派 ⇒ 提供方消息加来源头）。 */
         ...(this.options.promptOrigin === undefined
           ? {}
@@ -1015,13 +1025,28 @@ export class WorkerAgent {
               completionGateVerdict.kind === "blocked" &&
               this.attemptedMutatingTools.size > 0 &&
               this.successfullyExecutedMutatingTools.size === 0;
-            const completionGateFailure =
+            let completionGateFailure =
               completionGateVerdict.kind === "gate-failure"
                 ? completionGateVerdict.reason
                 : completionGateVerdict.kind === "blocked" && !isBlockedWithEvidence
                   ? "模型声明任务阻塞但缺少本地受阻证据，不予采信（按完成门禁失败处理）: " +
                     completionGateVerdict.reason
                   : null;
+            /**
+             * 推理-only 空输出诊断（V10 实测）：推理模型只吐 reasoning_content、可见文本为空且
+             * 0 工具调用时，笼统报「缺少完成事件」会让排查误判为格式问题；单独给出明确原因，
+             * 供升级消息、run-history 与续跑纠偏指令区分。
+             */
+            if (
+              completionGateFailure !== null &&
+              completionGateVerdict.kind === "gate-failure" &&
+              this.outputTextChunks.join("").trim() === "" &&
+              this.toolCallsByCallId.size === 0 &&
+              this.reasoningTextChunks.join("").trim() !== ""
+            ) {
+              completionGateFailure =
+                "模型只输出思考内容，没有可见输出或工具调用（推理-only 空输出早停）";
+            }
             const unresolvedMutatingTools = [
               ...this.unresolvedMutatingToolFailures,
             ];
@@ -1113,6 +1138,35 @@ export class WorkerAgent {
               failureReason: `工具 ${thresholdToolName} 连续失败达到阈值`,
               stateSummary: summarize(this.outputTextChunks),
             };
+          } else if (event.detail.includes(PROVIDER_OUTPUT_TRUNCATED_DETAIL_MARKER)) {
+            /**
+             * length 截断早停：不是 Provider 连接超时，不触发 provider-failure 钩子，
+             * 直接记早停观测走有界续跑 + 精简思考的纠偏指令。
+             */
+            const truncationFailure =
+              "上一轮输出被长度截断，请精简思考、直接行动（finish_reason=length，未形成完整结论）";
+            if (this.options.onEarlyStopDetected !== undefined) {
+              try {
+                this.options.onEarlyStopDetected({
+                  producedTextLength: this.outputTextChunks.join("").length,
+                  iterationCount: 0,
+                  outcomeDetail: truncationFailure,
+                });
+              } catch {
+                // 观测失败不得阻塞收尾
+              }
+            }
+            try {
+              this.options.onCompletionGateFailure?.(truncationFailure);
+            } catch {
+              // 状态迁移失败不得阻塞收尾
+            }
+            finalReason = {
+              outcome: "failure",
+              toolName: null,
+              failureReason: truncationFailure,
+              stateSummary: summarize(this.outputTextChunks),
+            };
           } else {
             try {
               if (
@@ -1143,6 +1197,38 @@ export class WorkerAgent {
      * 此前 worker 只记录工具调用，纯文本回复不会出现在任何历史里 ⇒ GUI 聊天区
      * 只有提示词、没有 Agent 回应（用户实测）。
      */
+    /**
+     * 推理-only / 长度截断早停：正文为空时原本不会写 model-note，run-history 里只剩思考文本。
+     * 补一条 `[早停诊断]` 前缀的 model-note —— 按呈现层约定带方括号前缀的条目留在「执行过程」，
+     * 不会升格为给用户的假回复，同时让历史记录能直接查到空输出的具体原因。
+     */
+    if (
+      finalReason.outcome === "failure" &&
+      (finalReason.failureReason.includes("推理-only 空输出") ||
+        finalReason.failureReason.includes("输出被长度截断")) &&
+      this.options.runHistoryStore !== undefined &&
+      this.options.runHistoryStore !== null
+    ) {
+      void this.options.runHistoryStore
+        .appendEvent({
+          missionIdentifier: this.options.missionId,
+          event: {
+            eventIdentifier:
+              "early-stop-diagnosis:" +
+              this.options.missionId +
+              ":" +
+              this.options.task.id +
+              ":" +
+              String(Date.now()),
+            kind: "model-note",
+            recordedAtIso: new Date().toISOString(),
+            payloadJson: JSON.stringify({
+              text: "[早停诊断] " + finalReason.failureReason,
+            }),
+          },
+        })
+        .catch(() => undefined);
+    }
     const finalReasoningText = this.reasoningTextChunks.join("");
     if (
       finalReasoningText.trim() !== "" &&

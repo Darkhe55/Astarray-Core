@@ -300,6 +300,29 @@ export class CentralTaskStore {
     });
   }
 
+  /**
+   * 为已存在但尚未声明 assignedFileList 的节点补登文件清单（幂等；已声明的节点不覆盖）。
+   * 用途：centralTaskContextProvider 会先播种无清单节点，后续带清单的工具种子在此回填。
+   */
+  async backfillAssignedFileList(input: {
+    readonly ownerAgentInstanceId: string;
+    readonly sequenceId: string;
+    readonly expectedRevision: number;
+    readonly taskId: string;
+    readonly assignedFileList: ReadonlyArray<string>;
+  }): Promise<CentralTaskSequenceDocument> {
+    return await this.update(input, (current) => {
+      let changed = false;
+      const nodes = current.nodes.map((node) => {
+        if (node.taskId !== input.taskId) return node;
+        if (node.assignedFileList !== undefined) return node;
+        changed = true;
+        return { ...node, assignedFileList: [...input.assignedFileList] };
+      });
+      return changed ? { ...current, nodes } : current;
+    });
+  }
+
   async claimNextCenterTask(input: {
     readonly ownerAgentInstanceId: string;
     readonly sequenceId: string;

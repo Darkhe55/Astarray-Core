@@ -1,8 +1,8 @@
 /**
  * ADR-0209（C7）：把 worker 当前任务播种到中心任务序列。
  *
- * 幂等：序列/任务已存在时不重复创建；pending 任务 claim 为 active；
- * 已闭合/其他 Agent 的任务不重开。
+ * 幂等：序列/任务已存在时不重复创建；已有节点缺 assignedFileList 而本次种子带了清单时回填；
+ * pending 任务 claim 为 active；已闭合/其他 Agent 的任务不重开。
  */
 import type { CentralTaskStore } from "./central-task-store.js";
 
@@ -60,6 +60,28 @@ export async function ensureCentralTaskSeeded(input: CentralTaskSeedInput): Prom
       document = await store.read(ownerAgentInstanceId, sequenceId);
     }
     node = document?.nodes.find((candidate) => candidate.taskId === seed.taskId);
+  }
+  // 先被 centralTaskContextProvider 等无清单种子抢先创建的节点：在已声明清单的种子到达时幂等回填。
+  if (
+    document !== null &&
+    node !== undefined &&
+    node.assignedFileList === undefined &&
+    seed.assignedFileList !== undefined &&
+    seed.assignedFileList.length > 0
+  ) {
+    try {
+      document = await store.backfillAssignedFileList({
+        ownerAgentInstanceId,
+        sequenceId,
+        expectedRevision: document.revision,
+        taskId: seed.taskId,
+        assignedFileList: seed.assignedFileList,
+      });
+      node = document.nodes.find((candidate) => candidate.taskId === seed.taskId);
+    } catch {
+      document = await store.read(ownerAgentInstanceId, sequenceId);
+      node = document?.nodes.find((candidate) => candidate.taskId === seed.taskId);
+    }
   }
   if (document === null || node === undefined || node.status !== "pending") return;
   try {
