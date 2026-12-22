@@ -102,6 +102,7 @@ import { buildPermissionAskFromEscalation } from "./permission-ask-contract.js";
 import {
   createMissionScopedAdjudicationResolvers,
   dispatchPermissionAdjudication,
+  type PermissionAdjudicationObservationEvent,
   type PermissionAdjudicationProviderInput,
 } from "./permission-adjudication-dispatch.js";
 import { PermissionCapabilityCatalog } from "../tools/permission-capability-catalog.js";
@@ -2427,6 +2428,40 @@ export class MainController {
         this.sendSchedulerInstruction(missionId, instructionText),
       escalateToUser: (askInput) =>
         this.options.onPermissionAskWithIdentity?.(askInput),
+      ...(() => {
+        const runHistoryStore = this.options.runHistoryStore ?? null;
+        if (runHistoryStore === null) {
+          return {};
+        }
+        return {
+          recordEvent: async (
+            event: PermissionAdjudicationObservationEvent,
+          ): Promise<void> => {
+            try {
+              await runHistoryStore.appendEvent({
+                missionIdentifier: input.missionId,
+                event: {
+                  // RunHistoryStore 按 eventIdentifier 全段去重：首条为准，重复询问不覆盖。
+                  eventIdentifier:
+                    event.kind === "routed"
+                      ? `permission-adjudication:routed:${input.taskId}`
+                      : `permission-adjudication:finished:${input.taskId}`,
+                  kind: "model-note",
+                  recordedAtIso: new Date().toISOString(),
+                  payloadJson: JSON.stringify({
+                    ...event,
+                    taskId: input.taskId,
+                    missionId: input.missionId,
+                    requesterAgentInstanceId: input.ownerAgentInstanceId,
+                  }),
+                },
+              });
+            } catch {
+              // 观测落盘失败不阻塞裁决主流程。
+            }
+          },
+        };
+      })(),
     });
   }
 

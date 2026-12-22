@@ -7,6 +7,7 @@ import {
   dispatchPermissionAdjudication,
   type PermissionAdjudicationDispatchDeps,
   type PermissionAdjudicationDispatchInput,
+  type PermissionAdjudicationObservationEvent,
   type PermissionGuidanceStorePort,
 } from "../../../packages/core/src/orchestration/permission-adjudication-dispatch.js";
 import type { PermissionGuidanceEntry } from "../../../packages/core/src/orchestration/permission-guidance-store.js";
@@ -482,5 +483,198 @@ describe("createMissionScopedAdjudicationResolvers 组合解析器", () => {
       "registry_tool",
     ]);
     expect(resolvers.resolveGrantedToolNames("unknown")).toBeNull();
+  });
+});
+
+describe("dispatchPermissionAdjudication 观测事件 recordEvent", () => {
+  it("路由 agent：先发 routed(agent)，裁决后按 approve 发 finished（adjudicator=上级 id）", async () => {
+    const events: PermissionAdjudicationObservationEvent[] = [];
+    const h = createHarness();
+    h.provider.mockResolvedValueOnce({ decision: "approve", reason: "职责范围内" });
+    const deps: PermissionAdjudicationDispatchDeps = {
+      ...h.deps,
+      recordEvent: (event) => {
+        events.push(event);
+      },
+    };
+
+    const result = await dispatchPermissionAdjudication(makeInput(), deps);
+
+    expect(result).toBe("adjudicated-approve");
+    expect(events).toEqual([
+      {
+        kind: "routed",
+        routeKind: "agent",
+        chain: ["leader-1"],
+        superiorAgentInstanceId: "leader-1",
+        refusedReason: null,
+      },
+      {
+        kind: "finished",
+        disposition: "adjudicated-approve",
+        adjudicator: "leader-1",
+        reason: "职责范围内",
+      },
+    ]);
+  });
+
+  it("reject 终态：finished(adjudicated-reject) 携带裁决人与理由", async () => {
+    const events: PermissionAdjudicationObservationEvent[] = [];
+    const h = createHarness();
+    h.provider.mockResolvedValueOnce({ decision: "reject", reason: "越权写入" });
+
+    const result = await dispatchPermissionAdjudication(makeInput(), {
+      ...h.deps,
+      recordEvent: async (event) => {
+        events.push(event);
+      },
+    });
+
+    expect(result).toBe("adjudicated-reject");
+    expect(events[1]).toEqual({
+      kind: "finished",
+      disposition: "adjudicated-reject",
+      adjudicator: "leader-1",
+      reason: "越权写入",
+    });
+  });
+
+  it("路由 user：routed(user, superior=null) + finished(escalated-to-user, adjudicator='user')", async () => {
+    const events: PermissionAdjudicationObservationEvent[] = [];
+    const h = createHarness({
+      agents: {
+        "worker-1": { parent: "leader-1", granted: [] },
+        "leader-1": { parent: null, granted: ["read_file"] },
+      },
+    });
+
+    const result = await dispatchPermissionAdjudication(makeInput(), {
+      ...h.deps,
+      recordEvent: (event) => {
+        events.push(event);
+      },
+    });
+
+    expect(result).toBe("escalated-to-user");
+    expect(events[0]).toEqual({
+      kind: "routed",
+      routeKind: "user",
+      chain: ["leader-1"],
+      superiorAgentInstanceId: null,
+      refusedReason: null,
+    });
+    expect(events[1]).toMatchObject({
+      kind: "finished",
+      disposition: "escalated-to-user",
+      adjudicator: "user",
+    });
+  });
+
+  it("路由 refused：routed(refused, chain=[], refusedReason 非空) + finished 回退", async () => {
+    const events: PermissionAdjudicationObservationEvent[] = [];
+    const h = createHarness({
+      agents: {
+        "worker-1": { parent: "leader-1", granted: [] },
+        "leader-1": { parent: "worker-1", granted: [] },
+      },
+    });
+
+    const result = await dispatchPermissionAdjudication(makeInput(), {
+      ...h.deps,
+      recordEvent: (event) => {
+        events.push(event);
+      },
+    });
+
+    expect(result).toBe("escalated-to-user");
+    expect(events[0]).toMatchObject({
+      kind: "routed",
+      routeKind: "refused",
+      chain: [],
+      superiorAgentInstanceId: null,
+    });
+    expect(
+      (events[0] as Extract<PermissionAdjudicationObservationEvent, { kind: "routed" }>)
+        .refusedReason,
+    ).toBeTruthy();
+    expect(events[1]).toMatchObject({
+      kind: "finished",
+      disposition: "escalated-to-user",
+      adjudicator: "user",
+    });
+  });
+
+  it("惯例短路命中：不经过路由只发 finished(guidance)，reason 含先例 id", async () => {
+    const events: PermissionAdjudicationObservationEvent[] = [];
+    const h = createHarness({ precedent: makePrecedent({ entryIdentifier: "pg-guid" }) });
+
+    const result = await dispatchPermissionAdjudication(makeInput(), {
+      ...h.deps,
+      recordEvent: (event) => {
+        events.push(event);
+      },
+    });
+
+    expect(result).toBe("auto-approved-by-guidance");
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({
+      kind: "finished",
+      disposition: "auto-approved-by-guidance",
+      adjudicator: "guidance",
+      reason: "命中授权惯例先例 pg-guid",
+    });
+  });
+
+  it("解析失败回退用户：只发 finished(escalated-to-user, adjudicator=null)", async () => {
+    const events: PermissionAdjudicationObservationEvent[] = [];
+    const h = createHarness();
+
+    const result = await dispatchPermissionAdjudication(
+      makeInput({ message: "非升级文本" }),
+      {
+        ...h.deps,
+        recordEvent: (event) => {
+          events.push(event);
+        },
+      },
+    );
+
+    expect(result).toBe("escalated-to-user");
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      kind: "finished",
+      disposition: "escalated-to-user",
+      adjudicator: null,
+    });
+  });
+
+  it("recordEvent 同步或异步抛错均不影响裁决 disposition 与指令下发", async () => {
+    const hSync = createHarness();
+    hSync.provider.mockResolvedValueOnce({ decision: "approve", reason: "ok" });
+    const syncResult = await dispatchPermissionAdjudication(makeInput(), {
+      ...hSync.deps,
+      recordEvent: () => {
+        throw new Error("sync observation failure");
+      },
+    });
+    expect(syncResult).toBe("adjudicated-approve");
+    expect(hSync.sendInstruction).toHaveBeenCalledTimes(1);
+
+    const hAsync = createHarness();
+    const asyncResult = await dispatchPermissionAdjudication(makeInput(), {
+      ...hAsync.deps,
+      recordEvent: async () => {
+        throw new Error("async observation failure");
+      },
+    });
+    expect(asyncResult).toBe("escalated-to-user");
+    expect(hAsync.escalateToUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("未注入 recordEvent ⇒ 流程照常执行", async () => {
+    const h = createHarness();
+    const result = await dispatchPermissionAdjudication(makeInput(), h.deps);
+    expect(result).toBe("escalated-to-user");
+    expect(h.escalateToUser).toHaveBeenCalledTimes(1);
   });
 });

@@ -90,3 +90,24 @@
   - **B 闭环模式（proactive）**：同一主 Agent 回合派生的全部子任务到达终态（done/blocked/cancelled）时，以高优先级唤醒主 Agent 做一次汇总回复，向用户报告结果与需要决定的问题。同一父任务最多唤醒一次，汇报回合自身不得再触发唤醒（防循环）。
   - **重启连续性（方案1+2）**：委派父子关系与汇总标记双写进 mission 关系索引（`parentMissionIdentifier` / `completionSummaryDeliveredAtIso`），重启后由 hydrate 恢复；门面桥绑定完成后做一次**启动补扫**——重启窗口期已到齐终态但未汇总的父回合补一次汇总唤醒，提示词如实标注「软件重启前结束的任务组」。唤醒端口成功才登记汇总标记，失败不登记、后续终态或补扫重试，不静默漏报。
 - **13.9 委派任务执行模式**：委派子任务（origin=agent-delegation）是执行任务，不得继承对话模式的完成门禁豁免；一律走执行模式与严格完成门禁（修复 V8 实测的 0 工具空转 done）。
+
+### 13.2 补充：逐级授权裁决链（2026-12-22 落地）
+
+以下为本条 13.2 在核心裁决派发与观测层的已实现口径；**逐级会话请求/答复气泡本身的逐条生成未在本链路内实现**，当前持久化观测落在 run-history `model-note` 事件上，不以此冒充气泡已落地。
+
+- **路由**：worker 权限请求（`buildPermissionAskFromEscalation` 解析升级文本；解析失败直接回退用户通道）沿创建链逐级上探（上级来源优先级：controller 内存身份档案 `parentAgentInstanceIdentifier` → 运行时创建登记表 `AgentCreationRegistry` 对应的 creator 映射 → 仅 legacy 未注册 worker 回落本次 mission 责任 agent）。第一个"自身被授予工具名覆盖请求工具"的上级为裁决人；上级授予范围未知（`null`）按不覆盖处理；到主层仍无人覆盖 ⇒ 用户通道；请求方未登记、创建链成环或超深 ⇒ `refused`（fail-closed 回退用户通道，不回退放行）。覆盖工具范围为 `allowedToolNames` 或注入的授予工具名查询结果。
+- **惯例短路**：进入创建链路由之前先查项目授权惯例库（要求项目标识与当前权限组版本均非 null）。同指纹批准先例、无同指纹拒绝、权限组版本一致 ⇒ 不发起模型调用，直接登记作用域授权并下发 `{"action":"unblock","taskId":...}` 指令；登记抛错（如无认证身份）或版本/项目标识未知 ⇒ 不短路，继续路由或回退用户。
+- **上级裁决**：路由到覆盖上级且已装配裁决 provider 时，调用一次性窄模型裁决（默认 60 秒预算、单轮 `maxLoopIterations: 1`、无可用工具描述符）。输入只含请求方、裁决人、上报链路、工具名、参数 JSON、用途说明与隔离过滤后的惯例条目（≤8 条；项目标识或权限组版本不可得时传空数组）。`approve` ⇒ 登记作用域授权（失败回退用户）+ 下发 unblock + 以 `origin="superior-decision"` 写入惯例库；`reject` ⇒ 下发 `{"action":"fail","taskId":...}` 结案 + 以 `origin="superior-decision"` 写入惯例库。provider 未装配、返回 `null`、抛异常或输出非法 JSON ⇒ 一律回退用户通道（fail-visible，不静默放行）。装配层默认在提供 `workerRuntimeFactory` 时启用该 provider（可用 `isSuperiorPermissionAdjudicationEnabled: false` 关闭）。
+- **用户裁决回写**：GUI 与 Lite 共用的 `decidePermissionAskRequest` 在本地裁决成功后，以 best-effort 钩子按 `ownerAgentInstanceId` 解析 mission 并查询其项目标识，回写惯例库（`origin="user-decision"`、`adjudicatorAgentInstanceId=null`）；项目标识不可得或记账失败不影响已生效裁决的返回。
+- **观测**：非短路路径在路由解析后写一条 `routed` 观测，各终态写一条 `finished` 观测（短路命中只写 `finished`），由 controller 以 `model-note` 追加进该 mission 的 `RunHistoryStore`（事件去重键 `permission-adjudication:routed|finished:<taskId>`，`RunHistoryStore` 按 `eventIdentifier` 去重——**首条为准，同一 taskId 重复询问不覆盖旧观测**）。观测写入 best-effort，失败不影响裁决。
+- **导出**：惯例库位于 `<stateDirectory>/permission-guidance/`，属状态目录内普通文件，随 ADR-0211 `relocateProjectTraces` 在 `sourceStateDirectory` 内整体搬迁/导出（服务仅默认排除 `envs/`，相对目录布局不变，无需额外接线）。
+
+### 13.10 项目授权惯例库（2026-12-22 落地）
+
+- **数据结构**：按项目存储于 `PermissionGuidanceStore`（`permission-guidance-store.ts`）。v1 指纹为 `sha256(toolName + "\n" + argumentsJson)`（工具名、换行、原始参数 JSON 逐字参与哈希，精确匹配，不猜"相似"）。条目字段：`entryIdentifier`、`projectIdentifier`、`requesterAgentInstanceId`（null=项目内通配请求方）、`adjudicatorAgentInstanceId`（null=通配裁决人，用户裁决写入即为 null）、`toolName`、`argumentsFingerprint`、`disposition`（`"approve"|"reject"`）、`reason`、`origin`、`evidenceQuote`、`permissionProfileRevision`（null=版本未知，不参与自动批准）、`createdAtIso`、`lastUsedAtIso`、`useCount`。
+- **来源 `origin` 三值**：`"user-decision"`（真实用户裁决）、`"superior-decision"`（上级模型裁决）、`"user-instruction"`（用户明确授意；此时 `evidenceQuote` 必须非空，否则拒绝写入，保证来源诚实）。模型不得自行归纳生成条目。
+- **去重**：同一项目内，若已存在 `requesterAgentInstanceId` + `adjudicatorAgentInstanceId` + `toolName` + `argumentsFingerprint` + `disposition` 全部相同的条目，只刷新其 `reason`、非空 `permissionProfileRevision` 与 `lastUsedAtIso`，不堆叠重复条目。
+- **自动批准三条件**（`findAutoApprovePrecedent`）：① 存在同项目、工具名相同、请求方等于该请求方或为 `null` 通配、参数指纹相同的批准条目；② 同指纹匹配集合中**不存在**拒绝条目（拒绝先例优先：防止旧批准在权限组切换后突破拒绝）；③ 该批准条目的 `permissionProfileRevision` 非 null 且等于当前权限组版本（任一侧未知即不命中）。
+- **权限组版本绑定**：切换权限组后，旧批准先例因版本不一致不再命中自动批准（回退模型/用户裁决）；拒绝先例不依赖版本匹配，仍继续压制同指纹自动批准。
+- **隔离过滤**（`listRelevantForAdjudication`）：仅返回同一项目内满足以下条件的条目——`adjudicatorAgentInstanceId` 等于本裁决人或为 `null`、`requesterAgentInstanceId` 等于本请求方或为 `null`、`toolName` 等于本工具名或为 `"*"`；按 `lastUsedAtIso ?? createdAtIso` 倒序排序并截取 `maxEntries`（裁决链路传 8）。绝不返回绑定到其他具体裁决人或请求方的条目。
+- **持久化与搬迁**：落盘于 `<stateDirectory>/permission-guidance/<sanitizePathSegment(projectIdentifier)>.json`（schemaVersion=1），经临时文件 rename 原子写入；`.bak` 备份在 `writeAtomicJson` 的 `beforeCommit` 钩子里完成——**先把旧主文件复制为 `.bak`，再 rename 提交新内容**（主文件损坏时可由 `.bak` 恢复上一版；读取端在主文件不可读时尝试 `.bak` 恢复，坏档/schema 不符抛 `journal-corrupted`）。随 ADR-0211 `relocateProjectTraces` 搬迁/导出。

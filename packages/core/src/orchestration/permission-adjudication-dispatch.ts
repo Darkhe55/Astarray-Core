@@ -51,6 +51,22 @@ export type PermissionGuidanceStorePort = Pick<
   | "markUsed"
 >;
 
+export type PermissionAdjudicationObservationEvent =
+  | {
+      readonly kind: "routed";
+      readonly routeKind: "agent" | "user" | "refused";
+      readonly chain: ReadonlyArray<string>;
+      readonly superiorAgentInstanceId: string | null;
+      readonly refusedReason: string | null;
+    }
+  | {
+      readonly kind: "finished";
+      readonly disposition: PermissionAdjudicationDisposition;
+      /** 裁决方：上级 agent id / "user" / "guidance" / null（解析失败等无裁决方）。 */
+      readonly adjudicator: string | null;
+      readonly reason: string;
+    };
+
 export interface PermissionAdjudicationDispatchDeps {
   readonly parseAsk: (message: string) => {
     taskIdentifier: string;
@@ -81,6 +97,10 @@ export interface PermissionAdjudicationDispatchDeps {
   ) => void | Promise<void>;
   readonly escalateToUser: (
     input: PermissionAdjudicationDispatchInput,
+  ) => void | Promise<void>;
+  /** 裁决链观测事件（可选；best-effort，模块内部亦吞掉回调异常）。 */
+  readonly recordEvent?: (
+    event: PermissionAdjudicationObservationEvent,
   ) => void | Promise<void>;
 }
 
@@ -142,11 +162,32 @@ export function createMissionScopedAdjudicationResolvers(input: {
 
 const GUIDANCE_CONTEXT_MAX_ENTRIES = 8;
 
+async function emitObservation(
+  deps: PermissionAdjudicationDispatchDeps,
+  event: PermissionAdjudicationObservationEvent,
+): Promise<void> {
+  if (deps.recordEvent === undefined) {
+    return;
+  }
+  try {
+    await deps.recordEvent(event);
+  } catch {
+    // 观测记录失败不阻塞裁决与指令下发。
+  }
+}
+
 async function escalateToUser(
   input: PermissionAdjudicationDispatchInput,
   deps: PermissionAdjudicationDispatchDeps,
+  detail: { adjudicator: string | null; reason: string },
 ): Promise<PermissionAdjudicationDisposition> {
   await deps.escalateToUser(input);
+  await emitObservation(deps, {
+    kind: "finished",
+    disposition: "escalated-to-user",
+    adjudicator: detail.adjudicator,
+    reason: detail.reason,
+  });
   return "escalated-to-user";
 }
 
@@ -217,7 +258,10 @@ export async function dispatchPermissionAdjudication(
 ): Promise<PermissionAdjudicationDisposition> {
   const ask = deps.parseAsk(input.message);
   if (ask === null) {
-    return escalateToUser(input, deps);
+    return escalateToUser(input, deps, {
+      adjudicator: null,
+      reason: "升级文本无法解析，回退用户通道",
+    });
   }
 
   const guidanceStore = deps.guidanceStore ?? null;
@@ -252,7 +296,10 @@ export async function dispatchPermissionAdjudication(
         });
       } catch {
         // 作用域授权登记失败（如无认证身份）不能放行，回退用户裁决。
-        return escalateToUser(input, deps);
+        return escalateToUser(input, deps, {
+          adjudicator: "user",
+          reason: "惯例命中但作用域授权登记失败，回退用户通道",
+        });
       }
       await deps.sendInstruction(
         input.missionId,
@@ -266,6 +313,13 @@ export async function dispatchPermissionAdjudication(
       } catch {
         // 使用计数是观测记账，失败不影响已下发的唤醒。
       }
+      // 惯例短路不经过创建链路由，故不发 routed 事件。
+      await emitObservation(deps, {
+        kind: "finished",
+        disposition: "auto-approved-by-guidance",
+        adjudicator: "guidance",
+        reason: `命中授权惯例先例 ${precedent.entryIdentifier}`,
+      });
       return "auto-approved-by-guidance";
     }
   }
@@ -280,13 +334,30 @@ export async function dispatchPermissionAdjudication(
       resolveGrantedToolNames: deps.resolveGrantedToolNames,
     },
   );
+  await emitObservation(deps, {
+    kind: "routed",
+    routeKind: route.kind,
+    chain: route.kind === "refused" ? [] : route.chain,
+    superiorAgentInstanceId:
+      route.kind === "agent" ? route.superiorAgentInstanceId : null,
+    refusedReason: route.kind === "refused" ? route.reason : null,
+  });
   if (route.kind !== "agent") {
-    return escalateToUser(input, deps);
+    return escalateToUser(input, deps, {
+      adjudicator: "user",
+      reason:
+        route.kind === "user"
+          ? "路由到主层无人覆盖，转用户裁决"
+          : `路由拒绝（${route.reason}），回退用户通道`,
+    });
   }
 
   const provider = deps.adjudicationProvider ?? null;
   if (provider === null) {
-    return escalateToUser(input, deps);
+    return escalateToUser(input, deps, {
+      adjudicator: "user",
+      reason: "上级裁决提供者未装配，回退用户通道",
+    });
   }
 
   let guidanceEntries: ReadonlyArray<PermissionGuidanceEntry> = [];
@@ -323,7 +394,10 @@ export async function dispatchPermissionAdjudication(
     decision = null;
   }
   if (decision === null) {
-    return escalateToUser(input, deps);
+    return escalateToUser(input, deps, {
+      adjudicator: "user",
+      reason: "上级裁决不可用或无结论，回退用户通道",
+    });
   }
 
   if (decision.decision === "approve") {
@@ -333,7 +407,10 @@ export async function dispatchPermissionAdjudication(
         argumentsJson: ask.argumentsJson,
       });
     } catch {
-      return escalateToUser(input, deps);
+      return escalateToUser(input, deps, {
+        adjudicator: "user",
+        reason: "上级批准但作用域授权登记失败，回退用户通道",
+      });
     }
     await deps.sendInstruction(
       input.missionId,
@@ -346,6 +423,12 @@ export async function dispatchPermissionAdjudication(
       toolName: ask.toolName,
       argumentsJson: ask.argumentsJson,
       disposition: "approve",
+      reason: decision.reason,
+    });
+    await emitObservation(deps, {
+      kind: "finished",
+      disposition: "adjudicated-approve",
+      adjudicator: route.superiorAgentInstanceId,
       reason: decision.reason,
     });
     return "adjudicated-approve";
@@ -362,6 +445,12 @@ export async function dispatchPermissionAdjudication(
     toolName: ask.toolName,
     argumentsJson: ask.argumentsJson,
     disposition: "reject",
+    reason: decision.reason,
+  });
+  await emitObservation(deps, {
+    kind: "finished",
+    disposition: "adjudicated-reject",
+    adjudicator: route.superiorAgentInstanceId,
     reason: decision.reason,
   });
   return "adjudicated-reject";
