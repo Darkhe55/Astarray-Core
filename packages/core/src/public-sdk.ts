@@ -770,6 +770,16 @@ export {
   buildMessagesRequestBody,
   convertPriorMessagesToAnthropicMessages,
 } from "./runtime/anthropic-messages-runtime.js";
+export {
+  GEMINI_INTERACTIONS_PROVIDER_ID,
+  createGeminiInteractionsProviderRegistration,
+} from "./runtime/gemini-interactions-provider-registration.js";
+export {
+  GEMINI_DEFAULT_MAX_OUTPUT_TOKENS,
+  GEMINI_INTERACTIONS_PROTOCOL,
+  GEMINI_INTERACTIONS_RUNTIME_PROTOCOL_VERSION,
+  GeminiInteractionsRuntime,
+} from "./runtime/gemini-interactions-runtime.js";
 
 import type { AgentMode, AgentRunPromptOrigin, AgentRuntime, TaskDependencyNode } from "./core/types.js";
 import type { PermissionProfileReference } from "./tools/permission-profile-store.js";

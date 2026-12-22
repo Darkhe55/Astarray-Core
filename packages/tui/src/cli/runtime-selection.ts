@@ -11,6 +11,10 @@ import {
   OPENAI_COMPATIBLE_PROVIDER_ID,
   createOpenAiCompatibleProviderRegistration,
 } from "../../../core/src/runtime/openai-compatible-provider-registration.js";
+import {
+  GEMINI_INTERACTIONS_PROVIDER_ID,
+  createGeminiInteractionsProviderRegistration,
+} from "../../../core/src/runtime/gemini-interactions-provider-registration.js";
 import { ProviderRuntimeRegistry } from "../../../core/src/runtime/provider-runtime-registry.js";
 import type { PublicProviderConfiguration } from "../../../core/src/public-sdk.js";
 import { FileProviderCredentialStore } from "./provider-cli.js";
@@ -21,7 +25,10 @@ import { FileProviderCredentialStore } from "./provider-cli.js";
  * **默认保持 `openai-compatible`**（不改变现有行为）；显式给出未支持的协议时 fail-closed，
  * 不静默回退——回退会让调用方以为在用 Anthropic 协议，实际发出的是 OpenAI 形态请求。
  */
-export type SelectedProviderProtocol = "openai-compatible" | "anthropic-messages";
+export type SelectedProviderProtocol =
+  | "openai-compatible"
+  | "anthropic-messages"
+  | "gemini-interactions";
 
 export function resolveProviderProtocol(
   requestedProtocol: string | undefined,
@@ -32,9 +39,12 @@ export function resolveProviderProtocol(
   if (requestedProtocol === "anthropic-messages") {
     return "anthropic-messages";
   }
+  if (requestedProtocol === "gemini-interactions") {
+    return "gemini-interactions";
+  }
   throw new RuntimeSelectionError(
     "provider-protocol-unsupported",
-    `不支持的协议: ${requestedProtocol}（可用: openai-compatible | anthropic-messages）`,
+    `不支持的协议: ${requestedProtocol}（可用: openai-compatible | anthropic-messages | gemini-interactions）`,
   );
 }
 
@@ -124,6 +134,8 @@ export async function buildRuntimeSelection(
     const selectedProtocolFromReference = resolveProviderProtocol(options.providerProtocol);
     if (selectedProtocolFromReference === "anthropic-messages") {
       registryFromReference.register(createAnthropicMessagesProviderRegistration());
+    } else if (selectedProtocolFromReference === "gemini-interactions") {
+      registryFromReference.register(createGeminiInteractionsProviderRegistration());
     } else {
       registryFromReference.register(createOpenAiCompatibleProviderRegistration());
     }
@@ -157,7 +169,9 @@ export async function buildRuntimeSelection(
         providerId:
           selectedProtocolFromReference === "anthropic-messages"
             ? ANTHROPIC_MESSAGES_PROVIDER_ID
-            : OPENAI_COMPATIBLE_PROVIDER_ID,
+            : selectedProtocolFromReference === "gemini-interactions"
+              ? GEMINI_INTERACTIONS_PROVIDER_ID
+              : OPENAI_COMPATIBLE_PROVIDER_ID,
         modelIdentifier,
         allowedModelIdentifiers: [modelIdentifier],
         requiredCapabilities: ["streaming", "tool-calling"],
@@ -199,6 +213,8 @@ export async function buildRuntimeSelection(
   const selectedProtocol = resolveProviderProtocol(options.providerProtocol);
   if (selectedProtocol === "anthropic-messages") {
     registry.register(createAnthropicMessagesProviderRegistration());
+  } else if (selectedProtocol === "gemini-interactions") {
+    registry.register(createGeminiInteractionsProviderRegistration());
   } else {
     registry.register(createOpenAiCompatibleProviderRegistration());
   }
@@ -209,7 +225,9 @@ export async function buildRuntimeSelection(
       providerId:
         selectedProtocol === "anthropic-messages"
           ? ANTHROPIC_MESSAGES_PROVIDER_ID
-          : OPENAI_COMPATIBLE_PROVIDER_ID,
+          : selectedProtocol === "gemini-interactions"
+            ? GEMINI_INTERACTIONS_PROVIDER_ID
+            : OPENAI_COMPATIBLE_PROVIDER_ID,
       modelIdentifier,
       allowedModelIdentifiers: [modelIdentifier],
       requiredCapabilities: ["streaming", "tool-calling"],
