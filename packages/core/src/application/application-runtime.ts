@@ -1296,6 +1296,16 @@ export interface ApplicationRuntimeOptions {
     readonly prompt: string;
     readonly idempotencyKey: string;
   }) => Promise<void>;
+  /**
+   * Agent 消息投递与收件人唤醒桥（由门面侧注入）：主 Agent 的 sendAgentMessage
+   * 工具经此走「收件箱落盘 + 收件人处理 mission 入列」，与 SDK 直发同一实现。
+   * 未注入时退回仅写收件箱（供脱离门面的独立运行时单测使用）。
+   */
+  agentMessageDeliveryBridge?: (input: {
+    readonly fromAgentInstanceIdentifier: string;
+    readonly toAgentInstanceIdentifier: string;
+    readonly text: string;
+  }) => Promise<{ readonly messageIdentifier: string }>;
 }
 
 /**
@@ -6287,6 +6297,13 @@ const controller = new MainController({
         await agentCreationRegistry.markRecycled(agentInstanceIdentifier);
       },
       sendMessage: async (input) => {
+        if (options.agentMessageDeliveryBridge !== undefined) {
+          return await options.agentMessageDeliveryBridge({
+            fromAgentInstanceIdentifier: input.fromAgentInstanceIdentifier,
+            toAgentInstanceIdentifier: input.toAgentInstanceIdentifier,
+            text: input.text,
+          });
+        }
         const store = new CollaborationInboxStore({ baseDirectory: stateDirectory });
         const current = await store.read(input.toAgentInstanceIdentifier);
         if (current.kind === "invalid") {

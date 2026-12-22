@@ -2476,6 +2476,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      * 与监控投递桥同理：运行时在门面构造之前创建，holder 延迟绑定。
      */
     let completionSummaryDeliveryFacade: AstarrayApplicationFacade | null = null;
+    /** Agent 消息投递唤醒桥：运行时在门面构造前创建，holder 延迟绑定同一门面实例。 */
+    let agentMessageDeliveryFacade: AstarrayApplicationFacade | null = null;
     const runtime = await createApplicationRuntime({
       /** WEB-SEARCH-01：自定义搜索 key 由宿主解析端口给出（GUI 凭据库），核心不碰凭据库。 */
       ...(options.webSearchApiKeyResolver === undefined
@@ -2490,6 +2492,15 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           throw new DomainError("temp-tool-delivery-unavailable", "监控投递桥尚未绑定门面");
         }
         await monitoringDeliveryFacade.deliverMonitoringAgentTurn(input);
+      },
+      agentMessageDeliveryBridge: async (bridgeInput) => {
+        if (agentMessageDeliveryFacade === null) {
+          throw new DomainError("temp-tool-delivery-unavailable", "Agent 消息投递桥尚未绑定门面");
+        }
+        return await agentMessageDeliveryFacade.deliverAgentInboxMessageAndWake({
+          sessionId: "agent-inbox-wake",
+          ...bridgeInput,
+        });
       },
       /** 13.8（2026-12-22，B 模式）：子任务组全终态 ⇒ 经门面唤醒主 Agent 汇总。 */
       ...(options.mainAgentCompletionReportPolicy === undefined
@@ -2699,6 +2710,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     facade.startLongRunReportMonitor();
     monitoringDeliveryFacade = facade;
     completionSummaryDeliveryFacade = facade;
+    agentMessageDeliveryFacade = facade;
     /**
      * 13.8 方案2（2026-12-22）：门面桥已绑定 ⇒ 启动补扫一次。
      * 重启窗口期已到齐终态但未汇总的父回合，补一次汇总唤醒；失败不阻断启动。
@@ -3181,6 +3193,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private recoveryCenterController: RecoveryCenterController | null = null;
 
   private readonly sessionStates = new Map<string, PublicSessionState>();
+  /** 正在入列唤醒 mission 的收件箱 messageIdentifier（进程内并发去重，防同一消息双建）。 */
+  private readonly agentInboxWakeInFlightMessageIds = new Set<string>();
   /** MISSION-WRITE-01 切片 5：任务记录统一由注册表持有（存储从门面迁出）。 */
   private readonly missionTaskRegistry = new MissionTaskRegistry<TaskRecord>();
   /**
@@ -6274,10 +6288,36 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }): Promise<{ readonly messageIdentifier: string }> {
     this.assertOpen();
     this.requireSession(input.sessionId);
+    return await this.deliverAgentInboxMessageAndWake(input);
+  }
+
+  /**
+   * 收件箱消息落盘并唤醒收件人（GUI 直发、显式命令与主 Agent sendAgentMessage 工具共用）。
+   *
+   * 唤醒纪律：
+   * - 复用 `submitTask` 既有通道，以收件 agent 为 `targetAgentInstanceIdentifier` 建处理 mission，
+   *   origin 标为 `agent-delegation`（agent 来源，携带发件人 id）；
+   * - 三重防重：进程内 in-flight 集合 + 由 messageIdentifier 派生的确定性 taskIdentifier /
+   *   idempotencyKey（落盘幂等账本跨重启去重）+ 收件箱消息回写 missionIdentifier 关联；
+   *   当前架构没有跨 mission 的收件人串行队列，因此以「同一消息绝不重复建 mission、
+   *   每次唤醒只携带本条新消息」保证不并发重开同一条消息、不重扫历史消息；
+   * - 收件人未在创建登记处登记或已回收时不强行建任务（收件箱落盘仍保留，跨项目 profile-only
+   *   收件人历史兼容路径不受影响）；只有新建消息才触发一次唤醒，处理回信不会自动再触发空唤醒。
+   */
+  private async deliverAgentInboxMessageAndWake(input: {
+    readonly sessionId: string;
+    readonly fromAgentInstanceIdentifier: string;
+    readonly toAgentInstanceIdentifier: string;
+    readonly text: string;
+  }): Promise<{ readonly messageIdentifier: string }> {
     if (this.stateDirectory === null) {
       throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
     }
-    const store = new CollaborationInboxStore({ baseDirectory: this.stateDirectory });
+    const stateDirectory = this.stateDirectory;
+    if (!this.sessionStates.has(input.sessionId)) {
+      this.createSession({ sessionId: input.sessionId, mode: this.runtime.controller.getCurrentMode() });
+    }
+    const store = new CollaborationInboxStore({ baseDirectory: stateDirectory });
     const current = await store.read(input.toAgentInstanceIdentifier);
     if (current.kind === "invalid") {
       throw new PublicApplicationError("inbox-corrupted", "收件箱损坏：" + current.reason);
@@ -6314,6 +6354,78 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         },
       ],
     });
+
+    const creationRecord = await new AgentCreationRegistry({ stateDirectory })
+      .getRecord(input.toAgentInstanceIdentifier)
+      .catch(() => null);
+    if (creationRecord === null || creationRecord.recycledAtIso !== null) {
+      return { messageIdentifier };
+    }
+    if (this.agentInboxWakeInFlightMessageIds.has(messageIdentifier)) {
+      return { messageIdentifier };
+    }
+    this.agentInboxWakeInFlightMessageIds.add(messageIdentifier);
+    try {
+      const wakeSessionId = "agent-inbox-wake";
+      if (!this.sessionStates.has(wakeSessionId)) {
+        this.createSession({
+          sessionId: wakeSessionId,
+          mode: this.runtime.controller.getCurrentMode(),
+        });
+      }
+      const recipientProfile = await new AgentProfileRegistry({ stateDirectory })
+        .get(input.toAgentInstanceIdentifier)
+        .catch(() => null);
+      const wakePrompt = [
+        `请处理发给你的收件箱消息（消息编号 ${messageIdentifier}，发件人 ${input.fromAgentInstanceIdentifier}）：`,
+        input.text,
+        "这是本次唤醒你处理的任务内容；请据此执行与答复，不要仅复述收件动作。",
+      ].join("\n");
+      const submitted = await this.submitTask({
+        sessionId: wakeSessionId,
+        taskIdentifier: "inbox-wake-" + messageIdentifier,
+        prompt: wakePrompt,
+        idempotencyKey: "agent-inbox-wake:" + messageIdentifier,
+        origin: {
+          kind: "agent-delegation",
+          agentInstanceId: input.fromAgentInstanceIdentifier,
+        },
+        targetAgentInstanceIdentifier: input.toAgentInstanceIdentifier,
+        ...(recipientProfile?.projectIdentifier !== null &&
+        recipientProfile?.projectIdentifier !== undefined
+          ? { projectIdentifier: recipientProfile.projectIdentifier }
+          : {}),
+        ...(recipientProfile !== null &&
+        recipientProfile !== undefined &&
+        recipientProfile.hierarchyLevel >= 2
+          ? { responsibleSecondaryAgentInstanceId: input.toAgentInstanceIdentifier }
+          : {}),
+      });
+      if (submitted.missionIdentifier !== null && submitted.missionIdentifier !== undefined) {
+        const wakeMissionIdentifier = submitted.missionIdentifier;
+        // 回写关联失败不推翻已建好的 mission（只影响观察关联，不影响执行）。
+        await (async () => {
+          const latest = await store.read(input.toAgentInstanceIdentifier);
+          if (latest.kind !== "valid") return;
+          await store.save(input.toAgentInstanceIdentifier, {
+            expectedRevision: latest.snapshot.revision,
+            updatedAtIso: new Date().toISOString(),
+            messages: latest.snapshot.messages.map((message) =>
+              message.messageIdentifier === messageIdentifier
+                ? {
+                    ...message,
+                    missionIdentifier: wakeMissionIdentifier,
+                    state: "delivered",
+                    deliveredAtIso: new Date().toISOString(),
+                  }
+                : message,
+            ),
+          });
+        })().catch(() => undefined);
+      }
+    } finally {
+      this.agentInboxWakeInFlightMessageIds.delete(messageIdentifier);
+    }
     return { messageIdentifier };
   }
 
@@ -7031,7 +7143,18 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       input.prompt,
       input.projectIdentifier ?? null,
     ).catch(() => {});
-    const isMainAgentTarget = input.targetAgentHierarchyLevel === 1;
+    /**
+     * 目标层级优先以核心 AgentProfileRegistry 档案为准（GUI 可能只传目标 id 或传旧层级）；
+     * 只有目标是 L1 主 Agent 才走主回合流，L2/L3 等持久个体走 submitTask 由其本人身份执行。
+     */
+    let targetHierarchyLevel = input.targetAgentHierarchyLevel;
+    if (input.targetAgentInstanceIdentifier !== undefined && this.stateDirectory !== null) {
+      const targetProfile = await new AgentProfileRegistry({ stateDirectory: this.stateDirectory })
+        .get(input.targetAgentInstanceIdentifier)
+        .catch(() => null);
+      if (targetProfile !== null) targetHierarchyLevel = targetProfile.hierarchyLevel;
+    }
+    const isMainAgentTarget = targetHierarchyLevel === 1;
     if (!isMainAgentTarget) {
       const submitted = await this.submitTask({
         sessionId: input.sessionId,
@@ -7163,18 +7286,20 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       },
     });
     const raw = decision.answerText.trim();
-    if (raw === "") {
+    if (raw === "" && decision.toolEvents.length === 0) {
       throw new PublicApplicationError(
         "main-agent-empty-reply",
         "主 Agent 没有返回内容。请重试；若持续为空，请检查当前模型账户是否可用。",
       );
     }
-    const groups = this.parseMainAgentDelegationGroups(raw);
+    // 模型跑完工具但未给最终文本时给占位说明，不把工具结果 JSON 原样当作给用户的回复。
+    const replyTextForUser = raw === "" ? "已完成工具调用，详见执行过程。" : raw;
+    const groups = raw === "" ? [] : this.parseMainAgentDelegationGroups(raw);
     if (groups.length === 0) {
       const reply = await this.submitMainAgentReply({
         sessionId: input.sessionId,
         prompt: input.prompt,
-        replyText: raw,
+        replyText: replyTextForUser,
         ...(interimReplies.length === 0 ? {} : { interimReplies }),
         ...(decision.toolEvents.length === 0 ? {} : { toolEvents: decision.toolEvents }),
         ...(input.projectIdentifier === undefined
@@ -7785,17 +7910,19 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         return;
       }
       const raw = decision.answerText.trim();
-      if (raw === "") {
+      if (raw === "" && decision.toolEvents.length === 0) {
         throw new PublicApplicationError(
           "main-agent-empty-reply",
           "主 Agent 没有返回内容。请重试；若持续为空，请检查当前模型账户是否可用。",
         );
       }
-      const groups = this.parseMainAgentDelegationGroups(raw);
+      const groups = raw === "" ? [] : this.parseMainAgentDelegationGroups(raw);
       const replyText =
-        groups.length === 0
-          ? raw
-          : (await this.dispatchMainAgentGroups(input, groups)).summaryText;
+        raw === ""
+          ? "已完成工具调用，详见执行过程。"
+          : groups.length === 0
+            ? raw
+            : (await this.dispatchMainAgentGroups(input, groups)).summaryText;
       if (abortController.signal.aborted) {
         await this.interruptMainAgentTurnMission(missionIdentifier);
         return;
@@ -7877,6 +8004,15 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           targetAgentDisplayName: profile.displayName,
           targetAgentHierarchyLevel: profile.hierarchyLevel,
           targetAgentParentIdentifier: profile.parentAgentInstanceIdentifier,
+          /**
+           * 用户直发给持久 L2/L3（或明确指定了 L2/L3 责任者）时，责任次级默认取该真实目标 id，
+           * 避免控制器只收到 targetAgentInstanceIdentifier 而生成虚拟 `secondary:mission-*`。
+           */
+          ...(input.responsibleSecondaryAgentInstanceId === undefined &&
+          profile.hierarchyLevel >= 2 &&
+          profile.hierarchyLevel <= 3
+            ? { responsibleSecondaryAgentInstanceId: input.targetAgentInstanceIdentifier }
+            : {}),
         };
       }
     }

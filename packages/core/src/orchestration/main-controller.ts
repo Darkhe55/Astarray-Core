@@ -1734,13 +1734,26 @@ export class MainController {
      */
     const requestedResponsibleSecondary =
       options?.responsibleSecondaryAgentInstanceId?.trim();
-    if (
-      requestedResponsibleSecondary !== undefined &&
-      requestedResponsibleSecondary !== ""
-    ) {
+    /**
+     * 用户直发给持久 L2/L3 时通常只传 targetAgentInstanceIdentifier（或只带 L2/L3 身份档案）；
+     * 此时责任次级同样登记为该真实目标，不生成 `secondary:mission-*` 虚拟个体。
+     */
+    const fallbackTargetResponsibleSecondary =
+      requestedTargetAgentInstanceIdentifier !== undefined &&
+      requestedTargetAgentInstanceIdentifier !== "" &&
+      options?.agentIdentityProfile !== undefined &&
+      options.agentIdentityProfile.hierarchyLevel >= 2 &&
+      options.agentIdentityProfile.hierarchyLevel <= 3
+        ? requestedTargetAgentInstanceIdentifier
+        : undefined;
+    const effectiveResponsibleSecondary =
+      requestedResponsibleSecondary !== undefined && requestedResponsibleSecondary !== ""
+        ? requestedResponsibleSecondary
+        : fallbackTargetResponsibleSecondary;
+    if (effectiveResponsibleSecondary !== undefined) {
       this.missionResponsibleSecondaryAgentIdentifiers.set(
         missionId,
-        requestedResponsibleSecondary,
+        effectiveResponsibleSecondary,
       );
     }
     const responsibleSecondaryAgentInstanceId =
@@ -6324,7 +6337,6 @@ export class MainController {
       ...(input.cancellationSignal === undefined ? [] : [input.cancellationSignal]),
     ]);
     let answerText = "";
-    const toolResultSummaries: string[] = [];
     const toolEvents: Array<{
       toolName: string;
       result: "success" | "error";
@@ -6350,12 +6362,6 @@ export class MainController {
           answerText += event.deltaText;
         } else if (event.kind === "toolCallRequested") {
           toolNamesByCallId.set(event.callId, event.toolName);
-        } else if (
-          event.kind === "toolCallFinished" &&
-          event.result === "success" &&
-          event.outputSummary.trim() !== ""
-        ) {
-          toolResultSummaries.push(event.outputSummary);
         }
         if (event.kind === "toolCallFinished") {
           toolEvents.push({
@@ -6405,13 +6411,10 @@ export class MainController {
         }
       }
     }
-    if (answerText.trim() === "" && toolResultSummaries.length > 0) {
-      /**
-       * 2026-12-03：LongCat 工具调用后可能只返回 reasoning、content 为空。
-       * 工具已经真实执行，退化为“工具结果摘要”，不伪造模型解释。
-       */
-      return { answerText: toolResultSummaries.join("\n"), toolEvents };
-    }
+    /**
+     * answerText 只承载模型最终输出的文本：模型只输出工具调用、没有最终文本时返回空串，
+     * 绝不把 JSON 工具结果拼接成 answerText（工具事实在 toolEvents 里，给用户的占位说明由回复出口决定）。
+     */
     return { answerText, toolEvents };
   }
   async runMainAgentDecision(
