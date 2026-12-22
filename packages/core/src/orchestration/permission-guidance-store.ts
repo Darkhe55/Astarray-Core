@@ -221,12 +221,21 @@ export class PermissionGuidanceStore {
   ): Promise<void> {
     const filePath = this.documentFilePath(previous.projectIdentifier);
     await fs.mkdir(this.guidanceDirectoryPath, { recursive: true });
-    await writeAtomicJson(filePath, {
-      schemaVersion: PERMISSION_GUIDANCE_SCHEMA_VERSION,
-      projectIdentifier: previous.projectIdentifier,
-      entries,
-    });
-    await backupExistingFile(filePath, `${filePath}.bak`);
+    await writeAtomicJson(
+      filePath,
+      {
+        schemaVersion: PERMISSION_GUIDANCE_SCHEMA_VERSION,
+        projectIdentifier: previous.projectIdentifier,
+        entries,
+      },
+      {
+        // 备份必须在 rename 提交前完成：先写主文件再"备份"会让 .bak 变成新内容副本，
+        // 主文件损坏时无从恢复上一版。
+        beforeCommit: async () => {
+          await backupExistingFile(filePath, `${filePath}.bak`);
+        },
+      },
+    );
   }
 
   /**
