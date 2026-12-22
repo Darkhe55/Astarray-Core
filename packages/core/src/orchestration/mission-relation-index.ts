@@ -44,6 +44,10 @@ export interface MissionRelationRecord {
   readonly taskBundleIdentifiers: readonly string[];
   /** 参与本 mission 的个体（主/次/三级）；空数组表示未登记。 */
   readonly agentInstanceIdentifiers: readonly string[];
+  /** 13.8（2026-12-22）：委派父 mission（仅子 mission 登记；重启后恢复父子关系）。 */
+  readonly parentMissionIdentifier: string | null;
+  /** 13.8（2026-12-22）：完成汇总已投递时间（仅父 mission 登记；重启补扫的去重依据）。 */
+  readonly completionSummaryDeliveredAtIso: string | null;
   readonly recordedAtIso: string;
   readonly updatedAtIso: string;
 }
@@ -58,6 +62,8 @@ export interface MissionRelationUpsertInput {
   readonly sequenceOwnerAgentInstanceIdentifier?: string | null;
   readonly taskBundleIdentifiers?: readonly string[];
   readonly agentInstanceIdentifiers?: readonly string[];
+  readonly parentMissionIdentifier?: string | null;
+  readonly completionSummaryDeliveredAtIso?: string | null;
 }
 
 export interface MissionRelationIndexStoreOptions {
@@ -119,6 +125,9 @@ export class MissionRelationIndexStore {
         content.sequenceOwnerAgentInstanceIdentifier ?? null,
       taskBundleIdentifiers: content.taskBundleIdentifiers ?? [],
       agentInstanceIdentifiers: content.agentInstanceIdentifiers ?? [],
+      parentMissionIdentifier: content.parentMissionIdentifier ?? null,
+      completionSummaryDeliveredAtIso:
+        content.completionSummaryDeliveredAtIso ?? null,
       recordedAtIso: content.recordedAtIso ?? this.nowIso(),
       updatedAtIso: content.updatedAtIso ?? this.nowIso(),
     };
@@ -167,6 +176,14 @@ export class MissionRelationIndexStore {
           current?.agentInstanceIdentifiers ?? [],
           input.agentInstanceIdentifiers ?? [],
         ),
+        parentMissionIdentifier:
+          input.parentMissionIdentifier ??
+          current?.parentMissionIdentifier ??
+          null,
+        completionSummaryDeliveredAtIso:
+          input.completionSummaryDeliveredAtIso ??
+          current?.completionSummaryDeliveredAtIso ??
+          null,
         recordedAtIso: current?.recordedAtIso ?? nowIso,
         updatedAtIso: nowIso,
       };

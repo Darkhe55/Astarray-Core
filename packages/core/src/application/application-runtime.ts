@@ -1217,6 +1217,8 @@ export interface ApplicationRuntimeOptions {
     projectIdentifier: string | null;
     conversationIdentifier: string | null;
     mainAgentInstanceIdentifier: string | null;
+    /** 启动恢复补扫触发的汇总（重启窗口期漏报）；提示词据此如实标注来源。 */
+    isPostRestartRecovery?: boolean;
   }) => void | Promise<void>;
   /** T09A-R1-01：全局上下文预算（token，默认 4096）。 */
   globalContextBudgetTokens?: number;

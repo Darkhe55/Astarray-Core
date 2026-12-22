@@ -743,6 +743,8 @@ export interface MainControllerOptions {
     projectIdentifier: string | null;
     conversationIdentifier: string | null;
     mainAgentInstanceIdentifier: string | null;
+    /** 启动恢复补扫触发的汇总（重启窗口期漏报）；提示词据此如实标注来源。 */
+    isPostRestartRecovery?: boolean;
   }) => void | Promise<void>;
   /** B6R-09：对话任务插入控制面（主 Agent 提案；本地验证来源/优先级/锚点）。 */
   conversationTaskInsertionController?: ConversationTaskInsertionController | null;
@@ -1145,7 +1147,8 @@ export class MainController {
 
   /**
    * 2026-12-15（P2）：登记一次委派父子关系（agent.delegate 委派路径的唯一入口；
-   * 测试也经此缝口造数）。仅进程内存：重启后关系不恢复（13.8 唤醒缺口如实存在）。
+   * 测试也经此缝口造数）。13.8（2026-12-22）起**双写**：内存 Map + 关系索引落盘，
+   * 重启后由 hydratePersistedMissionRelations 恢复（持久化失败不阻断委派，如实告知）。
    */
   noteDelegatedChildMission(
     parentMissionIdentifier: string,
@@ -1166,6 +1169,21 @@ export class MainController {
       childMissionIdentifier,
       parentMissionIdentifier,
     );
+    const store = this.options.missionRelationIndexStore;
+    if (store !== null && store !== undefined) {
+      void store
+        .upsert({
+          missionIdentifier: childMissionIdentifier,
+          parentMissionIdentifier,
+        })
+        .catch((error: unknown) => {
+          this.options.streamOutput(
+            childMissionIdentifier,
+            "[13.8] 委派关系落盘失败（重启后该关系不恢复）：" +
+              (error instanceof Error ? error.message : String(error)),
+          );
+        });
+    }
   }
 
   /** ALIGN-01-05：最近一次主 Agent 轮次记账（只读；未知返回 null）。 */
@@ -2354,21 +2372,65 @@ export class MainController {
     missionId: string,
     status: "done" | "cancelled" | "blocked",
   ): Promise<void> {
-    if (this.options.completionReportPolicy === "index-only") return;
-    if (this.options.onMainAgentTurnChildrenAllTerminal === undefined) return;
     const parentMissionIdentifier = this.childToParentMissionIdentifiers.get(missionId);
     if (parentMissionIdentifier === undefined) return;
-    if (this.completionSummaryNotifiedParentMissions.has(parentMissionIdentifier)) return;
+    await this.notifyParentTurnIfAllChildrenTerminal(parentMissionIdentifier, {
+      isPostRestartRecovery: false,
+      freshTerminalChild: { missionIdentifier: missionId, status },
+    });
+  }
+
+  /**
+   * 13.8 方案2（2026-12-22）：启动补扫——重启窗口期已到齐终态但未汇总的父回合，
+   * 补一次汇总唤醒（门面桥绑定完成后由装配层调用一次）。
+   */
+  async resumeCompletionSummaryGaps(): Promise<{
+    readonly notifiedParentCount: number;
+  }> {
+    let notifiedParentCount = 0;
+    for (const parentMissionIdentifier of this.delegatedChildMissionIdentifiers.keys()) {
+      const notified = await this.notifyParentTurnIfAllChildrenTerminal(
+        parentMissionIdentifier,
+        { isPostRestartRecovery: true },
+      );
+      if (notified) notifiedParentCount += 1;
+    }
+    return { notifiedParentCount };
+  }
+
+  /**
+   * 13.8（2026-12-22，B 模式）：父回合的全部派生子任务均终态时唤醒主 Agent 汇总一次。
+   * 只有用户面向的主回合（非委派链中间层）才汇总；委派子回合的子树由上级链各自处理。
+   * **唤醒端口成功才登记汇总标记**（内存去重 + 关系索引落盘双写）：失败不登记，
+   * 下一次子任务终态或启动补扫会重试，不静默漏报。
+   */
+  private async notifyParentTurnIfAllChildrenTerminal(
+    parentMissionIdentifier: string,
+    input: {
+      readonly isPostRestartRecovery: boolean;
+      /** 触发子任务刚落盘的终态（避免读到自己未刷新的旧状态）。 */
+      readonly freshTerminalChild?: {
+        readonly missionIdentifier: string;
+        readonly status: "done" | "cancelled" | "blocked";
+      };
+    },
+  ): Promise<boolean> {
+    if (this.options.completionReportPolicy === "index-only") return false;
+    const port = this.options.onMainAgentTurnChildrenAllTerminal;
+    if (port === undefined) return false;
+    if (this.completionSummaryNotifiedParentMissions.has(parentMissionIdentifier)) {
+      return false;
+    }
     const children = this.delegatedChildMissionIdentifiers.get(parentMissionIdentifier);
-    if (children === undefined || children.size === 0) return;
+    if (children === undefined || children.size === 0) return false;
     const childOutcomes: Array<{
       missionIdentifier: string;
       status: "done" | "cancelled" | "blocked";
     }> = [];
     for (const childMissionIdentifier of children) {
       const childStatus =
-        childMissionIdentifier === missionId
-          ? status
+        input.freshTerminalChild?.missionIdentifier === childMissionIdentifier
+          ? input.freshTerminalChild.status
           : await this.options.missionManager
               .getMissionStatus(childMissionIdentifier)
               .then((s) => s.summary?.status ?? null)
@@ -2378,7 +2440,7 @@ export class MainController {
         childStatus !== "cancelled" &&
         childStatus !== "blocked"
       ) {
-        return;
+        return false;
       }
       childOutcomes.push({ missionIdentifier: childMissionIdentifier, status: childStatus });
     }
@@ -2386,11 +2448,9 @@ export class MainController {
       .getMissionStatus(parentMissionIdentifier)
       .then((s) => s.summary?.origin ?? null)
       .catch(() => null);
-    /** 只有用户面向的主回合（非委派链中间层）才汇总；委派子回合的子树由上级链各自处理。 */
-    if (parentOrigin !== null && parentOrigin.kind === "agent-delegation") return;
-    this.completionSummaryNotifiedParentMissions.add(parentMissionIdentifier);
+    if (parentOrigin !== null && parentOrigin.kind === "agent-delegation") return false;
     try {
-      await this.options.onMainAgentTurnChildrenAllTerminal({
+      await port({
         parentMissionIdentifier,
         childMissionIdentifiers: [...children],
         childOutcomes,
@@ -2399,10 +2459,25 @@ export class MainController {
         mainAgentInstanceIdentifier:
           this.missionAgentIdentityProfiles.get(parentMissionIdentifier)
             ?.agentInstanceIdentifier ?? null,
+        isPostRestartRecovery: input.isPostRestartRecovery,
       });
     } catch {
-      // 唤醒端口失败不掩盖落档事实（13.8：唤醒只是加速器）。
+      // 唤醒端口失败不掩盖落档事实（13.8：唤醒只是加速器）；未登记汇总标记，后续重试。
+      return false;
     }
+    this.completionSummaryNotifiedParentMissions.add(parentMissionIdentifier);
+    const store = this.options.missionRelationIndexStore;
+    if (store !== null && store !== undefined) {
+      void store
+        .upsert({
+          missionIdentifier: parentMissionIdentifier,
+          completionSummaryDeliveredAtIso: new Date().toISOString(),
+        })
+        .catch(() => {
+          // 标记落盘失败只影响重启去重（可能重复汇总一次），不回滚已完成的唤醒。
+        });
+    }
+    return true;
   }
 
   /**
@@ -3713,6 +3788,27 @@ export class MainController {
           sequenceIdentifier: record.taskSequenceIdentifier,
           ownerAgentInstanceIdentifier: record.sequenceOwnerAgentInstanceIdentifier,
         });
+      }
+      /** 13.8（2026-12-22）：恢复委派父子关系与完成汇总去重标记（重启补扫的依据）。 */
+      if (record.parentMissionIdentifier !== null) {
+        let children = this.delegatedChildMissionIdentifiers.get(
+          record.parentMissionIdentifier,
+        );
+        if (children === undefined) {
+          children = new Set<string>();
+          this.delegatedChildMissionIdentifiers.set(
+            record.parentMissionIdentifier,
+            children,
+          );
+        }
+        children.add(record.missionIdentifier);
+        this.childToParentMissionIdentifiers.set(
+          record.missionIdentifier,
+          record.parentMissionIdentifier,
+        );
+      }
+      if (record.completionSummaryDeliveredAtIso !== null) {
+        this.completionSummaryNotifiedParentMissions.add(record.missionIdentifier);
       }
       restoredMissionCount += 1;
     }

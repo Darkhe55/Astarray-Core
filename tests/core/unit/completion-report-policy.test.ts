@@ -25,6 +25,7 @@ import {
   MissionManager,
   type MissionOrigin,
 } from "../../../packages/core/src/orchestration/mission-manager.js";
+import { MissionRelationIndexStore } from "../../../packages/core/src/orchestration/mission-relation-index.js";
 
 let temporaryDirectory: string;
 
@@ -255,5 +256,133 @@ describe("13.8 完成汇报双模式：子任务组全终态唤醒", () => {
     await expect(controller.cancelMission("child-1")).resolves.toBeUndefined();
     const status = await missionManager.getMissionStatus("child-1");
     expect(status.summary?.status).toBe("cancelled");
+  });
+});
+
+describe("13.8 方案1+2：重启后委派关系恢复与启动补扫", () => {
+  it("方案1：父子关系仅从关系索引落盘恢复（重启场景），终态照常唤醒", async () => {
+    const events: CompletionSummaryEvent[] = [];
+    const relationStore = new MissionRelationIndexStore({
+      baseDirectory: temporaryDirectory,
+    });
+    /** 重启前：委派时登记的关系已落盘（此处直接落盘模拟，不走内存登记）。 */
+    await relationStore.upsert({
+      missionIdentifier: "child-1",
+      parentMissionIdentifier: "parent-1",
+    });
+    const { controller, missionManager } = buildController({
+      missionRelationIndexStore: relationStore,
+      onMainAgentTurnChildrenAllTerminal: (event: CompletionSummaryEvent) => {
+        events.push(event);
+      },
+    });
+    await seedMission(missionManager, "parent-1", { kind: "user" });
+    await seedMission(missionManager, "child-1", {
+      kind: "agent-delegation",
+      agentInstanceId: "agent-main-1",
+    });
+    await controller.hydratePersistedMissionRelations();
+
+    await controller.cancelMission("child-1");
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      parentMissionIdentifier: "parent-1",
+      isPostRestartRecovery: false,
+    });
+    /** 唤醒成功后：汇总标记双写落盘（重启去重依据）。 */
+    const parentRecord = await relationStore.read("parent-1");
+    expect(parentRecord?.completionSummaryDeliveredAtIso).not.toBeNull();
+  });
+
+  it("方案2：启动补扫补唤醒重启窗口期漏报的父回合；已汇总的不重复", async () => {
+    const events: CompletionSummaryEvent[] = [];
+    const relationStore = new MissionRelationIndexStore({
+      baseDirectory: temporaryDirectory,
+    });
+    await relationStore.upsert({
+      missionIdentifier: "child-1",
+      parentMissionIdentifier: "parent-gap",
+    });
+    await relationStore.upsert({
+      missionIdentifier: "child-2",
+      parentMissionIdentifier: "parent-done",
+    });
+    /** parent-done 重启前已汇总过 ⇒ 补扫不得重复。 */
+    await relationStore.upsert({
+      missionIdentifier: "parent-done",
+      completionSummaryDeliveredAtIso: new Date().toISOString(),
+    });
+    const { controller, missionManager } = buildController({
+      missionRelationIndexStore: relationStore,
+      onMainAgentTurnChildrenAllTerminal: (event: CompletionSummaryEvent) => {
+        events.push(event);
+      },
+    });
+    await seedMission(missionManager, "parent-gap", { kind: "user" });
+    await seedMission(missionManager, "child-1", {
+      kind: "agent-delegation",
+      agentInstanceId: "agent-main-1",
+    });
+    await seedMission(missionManager, "parent-done", { kind: "user" });
+    await seedMission(missionManager, "child-2", {
+      kind: "agent-delegation",
+      agentInstanceId: "agent-main-1",
+    });
+    /** 重启窗口期：两个父回合的子任务都已到终态。 */
+    await missionManager.updateMissionStatus("child-1", "done");
+    await missionManager.updateMissionStatus("child-2", "cancelled");
+    await controller.hydratePersistedMissionRelations();
+
+    const first = await controller.resumeCompletionSummaryGaps();
+    expect(first.notifiedParentCount).toBe(1);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      parentMissionIdentifier: "parent-gap",
+      isPostRestartRecovery: true,
+    });
+
+    /** 幂等：再扫不重复唤醒。 */
+    const second = await controller.resumeCompletionSummaryGaps();
+    expect(second.notifiedParentCount).toBe(0);
+    expect(events).toHaveLength(1);
+  });
+
+  it("唤醒端口失败：不登记汇总标记，下一次（重启后）补扫重试", async () => {
+    const relationStore = new MissionRelationIndexStore({
+      baseDirectory: temporaryDirectory,
+    });
+    const failing = buildController({
+      missionRelationIndexStore: relationStore,
+      onMainAgentTurnChildrenAllTerminal: () => {
+        throw new Error("唤醒通道不可用");
+      },
+    });
+    await seedMission(failing.missionManager, "parent-1", { kind: "user" });
+    await seedMission(failing.missionManager, "child-1", {
+      kind: "agent-delegation",
+      agentInstanceId: "agent-main-1",
+    });
+    failing.controller.noteDelegatedChildMission("parent-1", "child-1");
+    await failing.controller.cancelMission("child-1");
+    expect(
+      (await relationStore.read("parent-1"))?.completionSummaryDeliveredAtIso ??
+        null,
+    ).toBeNull();
+
+    /** 模拟重启：新进程从同一磁盘状态恢复，换可用端口 ⇒ 补扫重试成功。 */
+    const events: CompletionSummaryEvent[] = [];
+    const recovered = buildController({
+      missionRelationIndexStore: relationStore,
+      onMainAgentTurnChildrenAllTerminal: (event: CompletionSummaryEvent) => {
+        events.push(event);
+      },
+    });
+    await recovered.controller.hydratePersistedMissionRelations();
+    const result = await recovered.controller.resumeCompletionSummaryGaps();
+    expect(result.notifiedParentCount).toBe(1);
+    expect(events[0]).toMatchObject({
+      parentMissionIdentifier: "parent-1",
+      isPostRestartRecovery: true,
+    });
   });
 });

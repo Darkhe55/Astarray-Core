@@ -2685,6 +2685,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     facade.startLongRunReportMonitor();
     monitoringDeliveryFacade = facade;
     completionSummaryDeliveryFacade = facade;
+    /**
+     * 13.8 方案2（2026-12-22）：门面桥已绑定 ⇒ 启动补扫一次。
+     * 重启窗口期已到齐终态但未汇总的父回合，补一次汇总唤醒；失败不阻断启动。
+     */
+    void runtime.controller.resumeCompletionSummaryGaps().catch(() => {});
     return facade;
   }
 
@@ -7801,6 +7806,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly projectIdentifier: string | null;
     readonly conversationIdentifier: string | null;
     readonly mainAgentInstanceIdentifier: string | null;
+    /** 启动恢复补扫触发的汇总（重启窗口期漏报）；提示词据此如实标注来源。 */
+    readonly isPostRestartRecovery?: boolean;
   }): Promise<void> {
     const sessionId = "completion-summary";
     if (!this.sessionStates.has(sessionId)) {
@@ -7810,7 +7817,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       .map((outcome) => `- ${outcome.missionIdentifier}：${outcome.status}`)
       .join("\n");
     const prompt = [
-      `你之前派发的任务组（父回合 ${input.parentMissionIdentifier}）的全部子任务已到达终态：`,
+      input.isPostRestartRecovery === true
+        ? `你在软件重启前派发的任务组（父回合 ${input.parentMissionIdentifier}）的全部子任务已到达终态（本次为重启后的补汇报）：`
+        : `你之前派发的任务组（父回合 ${input.parentMissionIdentifier}）的全部子任务已到达终态：`,
       outcomesText,
       "请只向用户做一次汇总回复：概述各子任务的最终状态与关键结果。",
       "不要委派新任务，不要调用任何任务委派/管理工具；若用户需要后续动作，等用户明确指示。",
