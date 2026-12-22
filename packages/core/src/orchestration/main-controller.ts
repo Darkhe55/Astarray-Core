@@ -6490,7 +6490,15 @@ export class MainController {
           })
           .catch(() => {});
       },
-      ...(this.options.isConversationMode === true ? { isConversationMode: true } : {}),
+      /**
+       * 2026-12-22（V8 实测根因）：委派子任务（origin=agent-delegation）是**执行任务**，
+       * 不得继承对话模式——否则「对话式运行豁免」会在 0 次工具调用时放行
+       * 完成门禁，模型一句「我先查看…」就被标 done（V8 六个子任务 0 工具空转）。
+       * 委派任务一律走执行模式 + 严格完成门禁。
+       */
+      ...(this.options.isConversationMode === true && origin?.kind !== "agent-delegation"
+        ? { isConversationMode: true }
+        : {}),
       // DIAG-01 采集（第 113 轮接线）：使命级诊断端口，缺省 ⇒ 不采集
       ...(this.options.missionDiagnosticEventPort === undefined
         ? {}
@@ -6821,7 +6829,15 @@ export class MainController {
         void this.finalizeMissionStatus(missionId, "blocked")
           .catch(() => {});
       },
-      ...(this.options.isConversationMode === true ? { isConversationMode: true } : {}),
+      /**
+       * 2026-12-22（V8 实测根因）：委派子任务（origin=agent-delegation）是**执行任务**，
+       * 不得继承对话模式——否则「对话式运行豁免」会在 0 次工具调用时放行
+       * 完成门禁，模型一句「我先查看…」就被标 done（V8 六个子任务 0 工具空转）。
+       * 委派任务一律走执行模式 + 严格完成门禁。
+       */
+      ...(this.options.isConversationMode === true && origin?.kind !== "agent-delegation"
+        ? { isConversationMode: true }
+        : {}),
       // DIAG-01 采集（第 113 轮接线）：使命级诊断端口，缺省 ⇒ 不采集
       ...(this.options.missionDiagnosticEventPort === undefined
         ? {}
