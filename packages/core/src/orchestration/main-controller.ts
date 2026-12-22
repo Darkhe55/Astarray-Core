@@ -97,6 +97,7 @@ import type { ContextNodeLifecyclePort } from "./worker-agent.js";
 import type { PermissionProfileStore } from "../tools/permission-profile-store.js";
 import type { PermissionProfileReference } from "../tools/permission-profile-store.js";
 import type { PermissionGuidanceStore } from "./permission-guidance-store.js";
+import { buildPermissionGuidanceFingerprint } from "./permission-guidance-store.js";
 import { buildPermissionAskFromEscalation } from "./permission-ask-contract.js";
 import {
   createMissionScopedAdjudicationResolvers,
@@ -2450,6 +2451,42 @@ export class MainController {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * §13.10：用户卡片裁决回写惯例库。
+   * 未装配惯例库或项目标识缺失时如实跳过（不伪造归属、不阻塞裁决）。
+   */
+  async recordUserPermissionDecisionPrecedent(input: {
+    readonly projectIdentifier: string;
+    readonly requesterAgentInstanceId: string;
+    readonly toolName: string;
+    readonly argumentsJson: string;
+    readonly decision: "allowed-once" | "denied";
+  }): Promise<void> {
+    const store = this.options.permissionGuidanceStore;
+    if (store === null || store === undefined) {
+      return;
+    }
+    await store.appendPrecedent({
+      projectIdentifier: input.projectIdentifier,
+      requesterAgentInstanceId: input.requesterAgentInstanceId,
+      adjudicatorAgentInstanceId: null,
+      toolName: input.toolName,
+      argumentsFingerprint: buildPermissionGuidanceFingerprint({
+        toolName: input.toolName,
+        argumentsJson: input.argumentsJson,
+      }),
+      disposition: input.decision === "allowed-once" ? "approve" : "reject",
+      reason:
+        input.decision === "allowed-once"
+          ? `用户在授权卡片上批准（${input.toolName}）`
+          : `用户在授权卡片上拒绝（${input.toolName}）`,
+      origin: "user-decision",
+      evidenceQuote: null,
+      permissionProfileRevision:
+        await this.resolveCurrentPermissionProfileRevisionForAdjudication(),
+    });
   }
 
   async queryMissionStatus(missionId: string) {

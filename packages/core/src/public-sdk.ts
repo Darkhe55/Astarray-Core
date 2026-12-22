@@ -5259,6 +5259,36 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       projectIdentifier: input.projectIdentifier,
       sessionIdentifier: input.sessionIdentifier,
     });
+    // §13.10：用户卡片裁决回写惯例库（best-effort；记账失败不逆转已生效裁决，也不改变返回）。
+    try {
+      const ownerSegments = input.ownerAgentInstanceId.split(":");
+      const missionIdentifier =
+        ownerSegments[0] === "worker" &&
+        typeof ownerSegments[1] === "string" &&
+        ownerSegments[1].startsWith("mission-")
+          ? ownerSegments[1]
+          : null;
+      if (missionIdentifier !== null) {
+        let projectIdentifier: string | null = null;
+        try {
+          const status = await this.runtime.controller.queryMissionStatus(missionIdentifier);
+          projectIdentifier = status?.summary?.projectIdentifier ?? null;
+        } catch {
+          projectIdentifier = null;
+        }
+        if (projectIdentifier !== null) {
+          await this.runtime.controller.recordUserPermissionDecisionPrecedent({
+            projectIdentifier,
+            requesterAgentInstanceId: input.ownerAgentInstanceId,
+            toolName: outcome.record.toolName,
+            argumentsJson: outcome.record.argumentsJson,
+            decision: input.decision,
+          });
+        }
+      }
+    } catch {
+      // 惯例记账失败只丢一条先例，已生效的用户裁决照常返回。
+    }
     return { record: outcome.record };
   }
 
