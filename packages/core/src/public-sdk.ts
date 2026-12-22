@@ -2457,6 +2457,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      * holder 为空只能说明装配流程被破坏（fail-closed 抛错，进软件告警）。
      */
     let monitoringDeliveryFacade: AstarrayApplicationFacade | null = null;
+    /**
+     * 13.8（2026-12-22，B 模式）：主回合子任务组全终态的汇总唤醒桥。
+     * 与监控投递桥同理：运行时在门面构造之前创建，holder 延迟绑定。
+     */
+    let completionSummaryDeliveryFacade: AstarrayApplicationFacade | null = null;
     const runtime = await createApplicationRuntime({
       /** WEB-SEARCH-01：自定义搜索 key 由宿主解析端口给出（GUI 凭据库），核心不碰凭据库。 */
       ...(options.webSearchApiKeyResolver === undefined
@@ -2471,6 +2476,16 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           throw new DomainError("temp-tool-delivery-unavailable", "监控投递桥尚未绑定门面");
         }
         await monitoringDeliveryFacade.deliverMonitoringAgentTurn(input);
+      },
+      /** 13.8（2026-12-22，B 模式）：子任务组全终态 ⇒ 经门面唤醒主 Agent 汇总。 */
+      ...(options.mainAgentCompletionReportPolicy === undefined
+        ? {}
+        : { completionReportPolicy: options.mainAgentCompletionReportPolicy }),
+      onMainAgentTurnChildrenAllTerminal: async (event) => {
+        if (completionSummaryDeliveryFacade === null) {
+          throw new DomainError("temp-tool-delivery-unavailable", "汇总唤醒桥尚未绑定门面");
+        }
+        await completionSummaryDeliveryFacade.deliverMainAgentCompletionSummary(event);
       },
       ...(missionRuntimePreparer === undefined ? {} : { missionRuntimePreparer }),
       ...(options.sandboxExecutionBackend === undefined
@@ -2669,6 +2684,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     });
     facade.startLongRunReportMonitor();
     monitoringDeliveryFacade = facade;
+    completionSummaryDeliveryFacade = facade;
     return facade;
   }
 
@@ -7768,6 +7784,51 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ? {}
         : { targetAgentInstanceIdentifier: input.agentInstanceId }),
       idempotencyKey: input.idempotencyKey,
+    });
+  }
+
+  /**
+   * 13.8（2026-12-22，B 模式）：主回合子任务组全终态 ⇒ 唤醒主 Agent 做一次汇总回复。
+   * 走异步主回合（waitForReply:false）：回复经 run-history 对账升格为气泡。
+   */
+  async deliverMainAgentCompletionSummary(input: {
+    readonly parentMissionIdentifier: string;
+    readonly childMissionIdentifiers: ReadonlyArray<string>;
+    readonly childOutcomes: ReadonlyArray<{
+      missionIdentifier: string;
+      status: "done" | "cancelled" | "blocked";
+    }>;
+    readonly projectIdentifier: string | null;
+    readonly conversationIdentifier: string | null;
+    readonly mainAgentInstanceIdentifier: string | null;
+  }): Promise<void> {
+    const sessionId = "completion-summary";
+    if (!this.sessionStates.has(sessionId)) {
+      this.createSession({ sessionId, mode: this.runtime.controller.getCurrentMode() });
+    }
+    const outcomesText = input.childOutcomes
+      .map((outcome) => `- ${outcome.missionIdentifier}：${outcome.status}`)
+      .join("\n");
+    const prompt = [
+      `你之前派发的任务组（父回合 ${input.parentMissionIdentifier}）的全部子任务已到达终态：`,
+      outcomesText,
+      "请只向用户做一次汇总回复：概述各子任务的最终状态与关键结果。",
+      "不要委派新任务，不要调用任何任务委派/管理工具；若用户需要后续动作，等用户明确指示。",
+    ].join("\n");
+    await this.submitConversationTurn({
+      sessionId,
+      prompt,
+      waitForReply: false,
+      ...(input.projectIdentifier === null
+        ? {}
+        : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === null
+        ? {}
+        : { conversationIdentifier: input.conversationIdentifier }),
+      ...(input.mainAgentInstanceIdentifier === null
+        ? {}
+        : { targetAgentInstanceIdentifier: input.mainAgentInstanceIdentifier }),
+      targetAgentHierarchyLevel: 1,
     });
   }
 

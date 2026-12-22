@@ -721,6 +721,29 @@ export interface MainControllerOptions {
   onEscalationFeedback?: (
     event: EscalationFeedbackEvent,
   ) => void | Promise<void>;
+  /**
+   * 13.8（2026-12-22，完成汇报双模式）：`proactive`（默认，B 模式）= 同一主 Agent
+   * 回合派生的全部子任务到达终态时唤醒主 Agent 做一次汇总回复；
+   * `index-only`（A 模式）= 只写报告索引，用户下次交流时由主 Agent 按需转述。
+   */
+  completionReportPolicy?: "proactive" | "index-only";
+  /**
+   * 13.8（2026-12-22，B 模式）：同一主 Agent 回合派生的全部子任务到达终态时调用一次。
+   * 未装配 ⇒ 只落档不唤醒（旧行为）。端口抛错不影响终态落盘。
+   * 委派关系只存在进程内存：进程重启后不补唤醒（可接受缺口）。
+   * 同一父 mission 最多触发一次（汇总回合自身不得再触发，防循环）。
+   */
+  onMainAgentTurnChildrenAllTerminal?: (event: {
+    parentMissionIdentifier: string;
+    childMissionIdentifiers: ReadonlyArray<string>;
+    childOutcomes: ReadonlyArray<{
+      missionIdentifier: string;
+      status: "done" | "cancelled" | "blocked";
+    }>;
+    projectIdentifier: string | null;
+    conversationIdentifier: string | null;
+    mainAgentInstanceIdentifier: string | null;
+  }) => void | Promise<void>;
   /** B6R-09：对话任务插入控制面（主 Agent 提案；本地验证来源/优先级/锚点）。 */
   conversationTaskInsertionController?: ConversationTaskInsertionController | null;
   /**
@@ -1103,6 +1126,10 @@ export class MainController {
   private readonly missionDelegatedToolNames = new Map<string, ReadonlyArray<string>>();
   /** 2026-12-15（P2）：各 mission 经 agent.delegate 派生的直属子 mission（manage 权限边界）。 */
   private readonly delegatedChildMissionIdentifiers = new Map<string, Set<string>>();
+  /** 13.8（2026-12-22）：子 mission → 父 mission 反查（全终态检测用；仅进程内存）。 */
+  private readonly childToParentMissionIdentifiers = new Map<string, string>();
+  /** 13.8（2026-12-22）：已唤醒过汇总回合的父 mission（同一父最多唤醒一次，防循环）。 */
+  private readonly completionSummaryNotifiedParentMissions = new Set<string>();
   /** 2026-12-15（P4）：各 mission 的思考强度（上级自分配；缺省不记录 ⇒ standard）。 */
   private readonly missionThinkingIntensities = new Map<string, DelegatedThinkingIntensity>();
 
@@ -1114,6 +1141,31 @@ export class MainController {
   /** ALIGN-01-01：按 mission 解析其稳定会话（只读；未启用或未知返回 null）。 */
   getMissionConversationIdentifier(missionId: string): string | null {
     return this.missionConversationIdentifiers.get(missionId) ?? null;
+  }
+
+  /**
+   * 2026-12-15（P2）：登记一次委派父子关系（agent.delegate 委派路径的唯一入口；
+   * 测试也经此缝口造数）。仅进程内存：重启后关系不恢复（13.8 唤醒缺口如实存在）。
+   */
+  noteDelegatedChildMission(
+    parentMissionIdentifier: string,
+    childMissionIdentifier: string,
+  ): void {
+    let children = this.delegatedChildMissionIdentifiers.get(
+      parentMissionIdentifier,
+    );
+    if (children === undefined) {
+      children = new Set<string>();
+      this.delegatedChildMissionIdentifiers.set(
+        parentMissionIdentifier,
+        children,
+      );
+    }
+    children.add(childMissionIdentifier);
+    this.childToParentMissionIdentifiers.set(
+      childMissionIdentifier,
+      parentMissionIdentifier,
+    );
   }
 
   /** ALIGN-01-05：最近一次主 Agent 轮次记账（只读；未知返回 null）。 */
@@ -2290,6 +2342,67 @@ export class MainController {
      * 同步失败不掩盖 mission 终态，只如实告知。
      */
     await this.syncSequenceTaskTerminalStatus(missionId, status);
+    await this.maybeNotifyParentTurnAllChildrenTerminal(missionId, status);
+  }
+
+  /**
+   * 13.8（2026-12-22，B 模式）：委派子任务到达终态后，检测同一父回合的全部子任务
+   * 是否均终态；全部终态且父回合是用户面向的主 Agent 回合（非委派链中间层）时，
+   * 经唤醒端口让主 Agent 做一次汇总回复。同一父 mission 只唤醒一次。
+   */
+  private async maybeNotifyParentTurnAllChildrenTerminal(
+    missionId: string,
+    status: "done" | "cancelled" | "blocked",
+  ): Promise<void> {
+    if (this.options.completionReportPolicy === "index-only") return;
+    if (this.options.onMainAgentTurnChildrenAllTerminal === undefined) return;
+    const parentMissionIdentifier = this.childToParentMissionIdentifiers.get(missionId);
+    if (parentMissionIdentifier === undefined) return;
+    if (this.completionSummaryNotifiedParentMissions.has(parentMissionIdentifier)) return;
+    const children = this.delegatedChildMissionIdentifiers.get(parentMissionIdentifier);
+    if (children === undefined || children.size === 0) return;
+    const childOutcomes: Array<{
+      missionIdentifier: string;
+      status: "done" | "cancelled" | "blocked";
+    }> = [];
+    for (const childMissionIdentifier of children) {
+      const childStatus =
+        childMissionIdentifier === missionId
+          ? status
+          : await this.options.missionManager
+              .getMissionStatus(childMissionIdentifier)
+              .then((s) => s.summary?.status ?? null)
+              .catch(() => null);
+      if (
+        childStatus !== "done" &&
+        childStatus !== "cancelled" &&
+        childStatus !== "blocked"
+      ) {
+        return;
+      }
+      childOutcomes.push({ missionIdentifier: childMissionIdentifier, status: childStatus });
+    }
+    const parentOrigin = await this.options.missionManager
+      .getMissionStatus(parentMissionIdentifier)
+      .then((s) => s.summary?.origin ?? null)
+      .catch(() => null);
+    /** 只有用户面向的主回合（非委派链中间层）才汇总；委派子回合的子树由上级链各自处理。 */
+    if (parentOrigin !== null && parentOrigin.kind === "agent-delegation") return;
+    this.completionSummaryNotifiedParentMissions.add(parentMissionIdentifier);
+    try {
+      await this.options.onMainAgentTurnChildrenAllTerminal({
+        parentMissionIdentifier,
+        childMissionIdentifiers: [...children],
+        childOutcomes,
+        projectIdentifier: this.getMissionProjectIdentifier(parentMissionIdentifier),
+        conversationIdentifier: this.getMissionConversationIdentifier(parentMissionIdentifier),
+        mainAgentInstanceIdentifier:
+          this.missionAgentIdentityProfiles.get(parentMissionIdentifier)
+            ?.agentInstanceIdentifier ?? null,
+      });
+    } catch {
+      // 唤醒端口失败不掩盖落档事实（13.8：唤醒只是加速器）。
+    }
   }
 
   /**
@@ -6350,12 +6463,7 @@ export class MainController {
                     },
                   }),
             });
-            let children = this.delegatedChildMissionIdentifiers.get(missionId);
-            if (children === undefined) {
-              children = new Set<string>();
-              this.delegatedChildMissionIdentifiers.set(missionId, children);
-            }
-            children.add(childMissionIdentifier);
+            this.noteDelegatedChildMission(missionId, childMissionIdentifier);
             missionIdentifiers.push(childMissionIdentifier);
           }
           return { missionIdentifiers };

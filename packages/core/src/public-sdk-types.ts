@@ -610,6 +610,12 @@ export interface PublicApplicationOptions {
     projectIdentifier: string,
   ) => Promise<ReadonlyArray<string>>;
   /**
+   * 13.8（2026-12-22，完成汇报双模式）：`proactive`（默认，B 模式）= 同一主 Agent
+   * 回合派生的全部子任务到达终态时唤醒主 Agent 做一次汇总回复；
+   * `index-only`（A 模式）= 只写报告索引，用户下次交流时按需转述。
+   */
+  mainAgentCompletionReportPolicy?: "proactive" | "index-only";
+  /**
    * EVENT-01（2026-10-24）：生产事件源默认开启；传 `false` 关闭。
    */
   isEventControlEnabled?: boolean;

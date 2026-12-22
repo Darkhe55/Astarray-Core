@@ -1201,6 +1201,23 @@ export interface ApplicationRuntimeOptions {
   requireCompletionControlEvent?: boolean;
   /** 显式对话模式（GUI 聊天）：无工具/产物时不要求完成控制事件。 */
   isConversationMode?: boolean;
+  /** 13.8（2026-12-22，完成汇报双模式）：`proactive`（默认）= 子任务组全终态唤醒主 Agent 汇总；`index-only` = 只写报告索引。 */
+  completionReportPolicy?: "proactive" | "index-only";
+  /**
+   * 13.8（2026-12-22，B 模式）：同一主 Agent 回合派生的全部子任务到达终态时调用一次。
+   * 未装配 ⇒ 只落档不唤醒。委派关系仅进程内存，重启后不补唤醒。
+   */
+  onMainAgentTurnChildrenAllTerminal?: (event: {
+    parentMissionIdentifier: string;
+    childMissionIdentifiers: ReadonlyArray<string>;
+    childOutcomes: ReadonlyArray<{
+      missionIdentifier: string;
+      status: "done" | "cancelled" | "blocked";
+    }>;
+    projectIdentifier: string | null;
+    conversationIdentifier: string | null;
+    mainAgentInstanceIdentifier: string | null;
+  }) => void | Promise<void>;
   /** T09A-R1-01：全局上下文预算（token，默认 4096）。 */
   globalContextBudgetTokens?: number;
   /** P1：系统规则/当前任务/工具说明/协议/输出预留的 token 总量。 */
@@ -6818,6 +6835,15 @@ const controller = new MainController({
       });
     },
     isConversationMode: options.isConversationMode === true,
+    ...(options.completionReportPolicy === undefined
+      ? {}
+      : { completionReportPolicy: options.completionReportPolicy }),
+    ...(options.onMainAgentTurnChildrenAllTerminal === undefined
+      ? {}
+      : {
+          onMainAgentTurnChildrenAllTerminal:
+            options.onMainAgentTurnChildrenAllTerminal,
+        }),
     // 产物对账必须使用与工具写入一致的工作区根（2026-10-02）。
     artifactWorkspaceRootPath: registeredProjectRoots[0]?.rootPath ?? process.cwd(),
     contextPromptProvider,
