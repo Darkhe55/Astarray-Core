@@ -96,6 +96,12 @@ import type { GuidanceControlQueue } from "../runtime-guidance/guidance-control-
 import type { ContextNodeLifecyclePort } from "./worker-agent.js";
 import type { PermissionProfileStore } from "../tools/permission-profile-store.js";
 import type { PermissionProfileReference } from "../tools/permission-profile-store.js";
+import type { PermissionGuidanceStore } from "./permission-guidance-store.js";
+import { buildPermissionAskFromEscalation } from "./permission-ask-contract.js";
+import {
+  dispatchPermissionAdjudication,
+  type PermissionAdjudicationProviderInput,
+} from "./permission-adjudication-dispatch.js";
 import { PermissionCapabilityCatalog } from "../tools/permission-capability-catalog.js";
 import type { PermissionDecision } from "../tools/permission-capability-catalog.js";
 import type { ConfigurablePermissionPolicyEngine } from "../tools/configurable-permission-policy-engine.js";
@@ -558,6 +564,24 @@ export interface MainControllerOptions {
     /** 所属 mission（2026-12-17 补）：裁决批准后按它下发 unblock 唤醒任务。 */
     missionId: string;
   }) => void;
+  /** 逐级授权裁决：项目授权惯例库（可选，缺省跳过惯例短路）。 */
+  permissionGuidanceStore?: PermissionGuidanceStore | null;
+  /** 逐级授权裁决：创建链直属上级解析（null=已到主层）。 */
+  permissionAdjudicationResolveParentOf?: (
+    agentInstanceId: string,
+  ) => string | null;
+  /** 逐级授权裁决：某级自身被授予的工具范围（null=未知按不覆盖）。 */
+  permissionAdjudicationResolveGrantedToolNames?: (
+    agentInstanceId: string,
+  ) => ReadonlyArray<string> | null;
+  /** 逐级授权裁决：上级裁决提供者（缺省或返回 null 时回退用户通道）。 */
+  permissionAdjudicationProvider?: ((
+    input: PermissionAdjudicationProviderInput,
+  ) => Promise<{ decision: "approve" | "reject"; reason: string } | null>) | null;
+  /** 逐级授权裁决：按 mission 解析项目标识（用于绑定惯例库条目）。 */
+  permissionAdjudicationResolveProjectIdentifier?: (
+    missionId: string,
+  ) => Promise<string | null> | string | null;
   /** 权限询问弹窗回调（Assist）。 */
   onPermissionAsk?: (ask: {
     missionId: string;
@@ -2303,6 +2327,110 @@ export class MainController {
       approvedByUserId,
       argumentsJson: input.argumentsJson,
     });
+  }
+
+  /** 是否存在逐级裁决接线（不含既有用户透传口），决定是否需要走异步派发。 */
+  private hasNonUserPermissionAdjudicationWiring(): boolean {
+    return (
+      (this.options.permissionGuidanceStore !== undefined &&
+        this.options.permissionGuidanceStore !== null) ||
+      this.options.permissionAdjudicationResolveParentOf !== undefined ||
+      this.options.permissionAdjudicationResolveGrantedToolNames !== undefined ||
+      (this.options.permissionAdjudicationProvider !== undefined &&
+        this.options.permissionAdjudicationProvider !== null) ||
+      this.options.permissionAdjudicationResolveProjectIdentifier !== undefined
+    );
+  }
+
+  private hasPermissionAskIdentityDispatchWiring(): boolean {
+    return (
+      this.options.onPermissionAskWithIdentity !== undefined ||
+      this.hasNonUserPermissionAdjudicationWiring()
+    );
+  }
+
+  private buildPermissionAskWithIdentityCallback(): Partial<
+    Pick<MissionOrchestratorOptions, "onPermissionAskWithIdentity">
+  > {
+    if (!this.hasPermissionAskIdentityDispatchWiring()) {
+      return {};
+    }
+    return {
+      onPermissionAskWithIdentity: (input: {
+        ownerAgentInstanceId: string;
+        taskId: string;
+        message: string;
+        missionId: string;
+      }): void => {
+        // 仅有用户透传口时保持同步直传，与接线前行为逐字一致。
+        if (!this.hasNonUserPermissionAdjudicationWiring()) {
+          this.options.onPermissionAskWithIdentity?.(input);
+          return;
+        }
+        void this.dispatchPermissionAskWithIdentity(input).catch(() => {
+          // 派发异常不得静默丢失权限请求，兜底回退既有用户通道。
+          this.options.onPermissionAskWithIdentity?.(input);
+        });
+      },
+    };
+  }
+
+  private async dispatchPermissionAskWithIdentity(input: {
+    ownerAgentInstanceId: string;
+    taskId: string;
+    message: string;
+    missionId: string;
+  }): Promise<void> {
+    await dispatchPermissionAdjudication(input, {
+      parseAsk: buildPermissionAskFromEscalation,
+      guidanceStore: this.options.permissionGuidanceStore ?? null,
+      resolveProjectIdentifier: async (missionId) =>
+        this.options.permissionAdjudicationResolveProjectIdentifier ===
+        undefined
+          ? null
+          : this.options.permissionAdjudicationResolveProjectIdentifier(
+              missionId,
+            ),
+      resolvePermissionProfileRevision: () =>
+        this.resolveCurrentPermissionProfileRevisionForAdjudication(),
+      resolveParentOf: (agentInstanceId) =>
+        this.options.permissionAdjudicationResolveParentOf?.(agentInstanceId) ??
+        null,
+      resolveGrantedToolNames: (agentInstanceId) =>
+        this.options.permissionAdjudicationResolveGrantedToolNames?.(
+          agentInstanceId,
+        ) ?? null,
+      adjudicationProvider: this.options.permissionAdjudicationProvider ?? null,
+      grantScopeAuthorization: (grantInput) =>
+        this.grantScopeAuthorizationForToolCall(grantInput),
+      sendInstruction: (missionId, instructionText) =>
+        this.sendSchedulerInstruction(missionId, instructionText),
+      escalateToUser: (askInput) =>
+        this.options.onPermissionAskWithIdentity?.(askInput),
+    });
+  }
+
+  /** 读取当前权限组版本供惯例短路/先例记录使用；缺依赖或读取失败一律按未知（null）。 */
+  private async resolveCurrentPermissionProfileRevisionForAdjudication(): Promise<
+    number | null
+  > {
+    const profileStore = this.options.permissionProfileStore;
+    if (profileStore === null || profileStore === undefined) {
+      return null;
+    }
+    const reference = this.options.currentPermissionProfileReference ?? null;
+    if (reference === null) {
+      return null;
+    }
+    try {
+      if (reference.kind === "builtin") {
+        return profileStore.buildBuiltinProfile(reference.profileId).revision;
+      }
+      const document = await profileStore.readCustomProfile(reference.profileId);
+      return document?.revision ?? null;
+    } catch {
+      return null;
+    }
   }
 
   async queryMissionStatus(missionId: string) {
@@ -6866,19 +6994,8 @@ export class MainController {
         }
         this.options.streamOutput(missionId, `[需要用户] ${message.payload.instructionText}`);
       },
-      // GUI-02-01 片①：assist 路径同样把权限询问的**绝对身份**转发给宿主（可选）。
-      ...(this.options.onPermissionAskWithIdentity === undefined
-        ? {}
-        : {
-            onPermissionAskWithIdentity: (input: {
-              ownerAgentInstanceId: string;
-              taskId: string;
-              message: string;
-              missionId: string;
-            }) => {
-              this.options.onPermissionAskWithIdentity?.(input);
-            },
-          }),
+      // 权限询问携带绝对身份：仅有用户透传口时同步直传，有裁决接线时走逐级裁决派发。
+      ...this.buildPermissionAskWithIdentityCallback(),
       missionLeaseStore: this.options.missionLeaseStore ?? null,
       processInstanceId: this.options.processInstanceId,
     });
@@ -7118,19 +7235,8 @@ export class MainController {
       onUserEscalation: (message) => {
         this.options.streamOutput(missionId, `[需要用户] ${message}`);
       },
-      // GUI-02-01 片①：把权限询问的**绝对身份**转发给宿主（可选；未提供则不接线）。
-      ...(this.options.onPermissionAskWithIdentity === undefined
-        ? {}
-        : {
-            onPermissionAskWithIdentity: (input: {
-              ownerAgentInstanceId: string;
-              taskId: string;
-              message: string;
-              missionId: string;
-            }) => {
-              this.options.onPermissionAskWithIdentity?.(input);
-            },
-          }),
+      // 权限询问携带绝对身份：仅有用户透传口时同步直传，有裁决接线时走逐级裁决派发。
+      ...this.buildPermissionAskWithIdentityCallback(),
       missionLeaseStore: this.options.missionLeaseStore ?? null,
       processInstanceId: this.options.processInstanceId,
     });

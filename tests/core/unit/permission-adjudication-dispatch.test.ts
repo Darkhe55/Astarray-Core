@@ -1,0 +1,365 @@
+/** 13.2 逐级授权裁决派发：解析回退、惯例短路、路由分流、上级裁决与失败兜底。 */
+import { describe, expect, it, vi } from "vitest";
+
+import { buildPermissionAskFromEscalation } from "../../../packages/core/src/orchestration/permission-ask-contract.js";
+import {
+  dispatchPermissionAdjudication,
+  type PermissionAdjudicationDispatchDeps,
+  type PermissionAdjudicationDispatchInput,
+  type PermissionGuidanceStorePort,
+} from "../../../packages/core/src/orchestration/permission-adjudication-dispatch.js";
+import type { PermissionGuidanceEntry } from "../../../packages/core/src/orchestration/permission-guidance-store.js";
+
+const TASK_ID = "task-1";
+const MISSION_ID = "mission-1";
+const TOOL_NAME = "write_file";
+const ARGUMENTS_JSON = '{"path":"a.txt"}';
+
+function buildMessage(): string {
+  return `任务 ${TASK_ID} 需要权限调用 ${TOOL_NAME}（写入测试文件），参数: ${ARGUMENTS_JSON}`;
+}
+
+function makeInput(
+  overrides: Partial<PermissionAdjudicationDispatchInput> = {},
+): PermissionAdjudicationDispatchInput {
+  return {
+    ownerAgentInstanceId: "worker-1",
+    taskId: TASK_ID,
+    message: buildMessage(),
+    missionId: MISSION_ID,
+    ...overrides,
+  };
+}
+
+function makePrecedent(
+  overrides: Partial<PermissionGuidanceEntry> = {},
+): PermissionGuidanceEntry {
+  return {
+    entryIdentifier: "pg-1",
+    projectIdentifier: "project-a",
+    requesterAgentInstanceId: "worker-1",
+    adjudicatorAgentInstanceId: "leader-1",
+    toolName: TOOL_NAME,
+    argumentsFingerprint: "fp",
+    disposition: "approve",
+    reason: "此前已批准",
+    origin: "superior-decision",
+    evidenceQuote: null,
+    permissionProfileRevision: 3,
+    createdAtIso: "2026-12-22T00:00:00.000Z",
+    lastUsedAtIso: null,
+    useCount: 0,
+    ...overrides,
+  };
+}
+
+interface Harness {
+  deps: PermissionAdjudicationDispatchDeps;
+  guidanceStore: {
+    findAutoApprovePrecedent: ReturnType<typeof vi.fn>;
+    appendPrecedent: ReturnType<typeof vi.fn>;
+    listRelevantForAdjudication: ReturnType<typeof vi.fn>;
+    markUsed: ReturnType<typeof vi.fn>;
+  };
+  provider: ReturnType<typeof vi.fn>;
+  grantScopeAuthorization: ReturnType<typeof vi.fn>;
+  sendInstruction: ReturnType<typeof vi.fn>;
+  escalateToUser: ReturnType<typeof vi.fn>;
+}
+
+function createHarness(options: {
+  agents?: Record<string, { parent: string | null; granted: readonly string[] | null }>;
+  precedent?: PermissionGuidanceEntry | null;
+  projectIdentifier?: string | null;
+  profileRevision?: number | null;
+} = {}): Harness {
+  const agents = options.agents ?? {
+    "worker-1": { parent: "leader-1", granted: [] },
+    "leader-1": { parent: null, granted: [TOOL_NAME] },
+  };
+  const guidanceStore = {
+    findAutoApprovePrecedent: vi.fn(async () => options.precedent ?? null),
+    appendPrecedent: vi.fn(async (input: Record<string, unknown>) =>
+      makePrecedent(input as Partial<PermissionGuidanceEntry>),
+    ),
+    listRelevantForAdjudication: vi.fn(async () => [
+      makePrecedent({ entryIdentifier: "pg-ctx" }),
+    ]),
+    markUsed: vi.fn(async () => undefined),
+  };
+  const provider = vi.fn(async () => null);
+  const grantScopeAuthorization = vi.fn(async () => ({
+    receiptIdentifier: "rc-1",
+  }));
+  const sendInstruction = vi.fn();
+  const escalateToUser = vi.fn();
+
+  const deps: PermissionAdjudicationDispatchDeps = {
+    parseAsk: buildPermissionAskFromEscalation,
+    guidanceStore: guidanceStore as PermissionGuidanceStorePort,
+    resolveProjectIdentifier: () =>
+      options.projectIdentifier === undefined ? "project-a" : options.projectIdentifier,
+    resolvePermissionProfileRevision: () =>
+      options.profileRevision === undefined ? 3 : options.profileRevision,
+    resolveParentOf: (id) => agents[id]?.parent ?? null,
+    resolveGrantedToolNames: (id) => agents[id]?.granted ?? null,
+    adjudicationProvider: provider,
+    grantScopeAuthorization,
+    sendInstruction,
+    escalateToUser,
+  };
+
+  return {
+    deps,
+    guidanceStore,
+    provider,
+    grantScopeAuthorization,
+    sendInstruction,
+    escalateToUser,
+  };
+}
+
+describe("dispatchPermissionAdjudication 逐级授权裁决派发", () => {
+  it("升级文本解析失败 ⇒ 直接回退用户通道", async () => {
+    const h = createHarness({ precedent: makePrecedent() });
+    const result = await dispatchPermissionAdjudication(
+      makeInput({ message: "无法解析的自由文本" }),
+      h.deps,
+    );
+
+    expect(result).toBe("escalated-to-user");
+    expect(h.escalateToUser).toHaveBeenCalledTimes(1);
+    expect(h.guidanceStore.findAutoApprovePrecedent).not.toHaveBeenCalled();
+    expect(h.provider).not.toHaveBeenCalled();
+    expect(h.grantScopeAuthorization).not.toHaveBeenCalled();
+    expect(h.sendInstruction).not.toHaveBeenCalled();
+  });
+
+  it("惯例短路命中 ⇒ grant + unblock 指令 + markUsed，不调用上级裁决与用户通道", async () => {
+    const precedent = makePrecedent({ entryIdentifier: "pg-hit" });
+    const h = createHarness({ precedent });
+    const result = await dispatchPermissionAdjudication(makeInput(), h.deps);
+
+    expect(result).toBe("auto-approved-by-guidance");
+    expect(h.guidanceStore.findAutoApprovePrecedent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectIdentifier: "project-a",
+        requesterAgentInstanceId: "worker-1",
+        toolName: TOOL_NAME,
+        currentPermissionProfileRevision: 3,
+      }),
+    );
+    expect(h.grantScopeAuthorization).toHaveBeenCalledWith({
+      toolName: TOOL_NAME,
+      argumentsJson: ARGUMENTS_JSON,
+    });
+    expect(h.sendInstruction).toHaveBeenCalledTimes(1);
+    expect(h.sendInstruction).toHaveBeenCalledWith(
+      MISSION_ID,
+      JSON.stringify({ action: "unblock", taskId: TASK_ID }),
+    );
+    expect(h.sendInstruction.mock.calls[0]?.[1]).toBe(
+      '{"action":"unblock","taskId":"task-1"}',
+    );
+    expect(h.guidanceStore.markUsed).toHaveBeenCalledWith("project-a", "pg-hit");
+    expect(h.provider).not.toHaveBeenCalled();
+    expect(h.escalateToUser).not.toHaveBeenCalled();
+    expect(h.guidanceStore.appendPrecedent).not.toHaveBeenCalled();
+  });
+
+  it("惯例短路 grant 抛错 ⇒ 回退用户通道，不下发 unblock、不 markUsed", async () => {
+    const h = createHarness({ precedent: makePrecedent() });
+    h.grantScopeAuthorization.mockRejectedValueOnce(new Error("缺少认证身份"));
+
+    const result = await dispatchPermissionAdjudication(makeInput(), h.deps);
+
+    expect(result).toBe("escalated-to-user");
+    expect(h.escalateToUser).toHaveBeenCalledTimes(1);
+    expect(h.sendInstruction).not.toHaveBeenCalled();
+    expect(h.guidanceStore.markUsed).not.toHaveBeenCalled();
+    expect(h.provider).not.toHaveBeenCalled();
+  });
+
+  it("权限组 revision 为 null ⇒ 跳过短路继续逐级路由", async () => {
+    const h = createHarness({
+      precedent: makePrecedent(),
+      profileRevision: null,
+    });
+    h.provider.mockResolvedValueOnce({ decision: "approve", reason: "允许" });
+
+    const result = await dispatchPermissionAdjudication(makeInput(), h.deps);
+
+    expect(h.guidanceStore.findAutoApprovePrecedent).not.toHaveBeenCalled();
+    expect(result).toBe("adjudicated-approve");
+    expect(h.provider).toHaveBeenCalledTimes(1);
+  });
+
+  it("projectId 为 null ⇒ 跳过短路且裁决时不附惯例条目", async () => {
+    const h = createHarness({
+      precedent: makePrecedent(),
+      projectIdentifier: null,
+    });
+    h.provider.mockResolvedValueOnce({ decision: "approve", reason: "允许" });
+
+    const result = await dispatchPermissionAdjudication(makeInput(), h.deps);
+
+    expect(h.guidanceStore.findAutoApprovePrecedent).not.toHaveBeenCalled();
+    expect(h.provider.mock.calls[0]?.[0].guidanceEntries).toEqual([]);
+    expect(h.guidanceStore.listRelevantForAdjudication).not.toHaveBeenCalled();
+    expect(h.guidanceStore.appendPrecedent).not.toHaveBeenCalled();
+    expect(result).toBe("adjudicated-approve");
+  });
+
+  it("路由 kind=refused ⇒ 回退用户通道", async () => {
+    const h = createHarness({
+      agents: {
+        "worker-1": { parent: "leader-1", granted: [] },
+        "leader-1": { parent: "worker-1", granted: [] },
+      },
+    });
+
+    const result = await dispatchPermissionAdjudication(makeInput(), h.deps);
+
+    expect(result).toBe("escalated-to-user");
+    expect(h.escalateToUser).toHaveBeenCalledTimes(1);
+    expect(h.provider).not.toHaveBeenCalled();
+    expect(h.sendInstruction).not.toHaveBeenCalled();
+  });
+
+  it("路由 kind=user（无人覆盖）⇒ 回退用户通道", async () => {
+    const h = createHarness({
+      agents: {
+        "worker-1": { parent: "leader-1", granted: [] },
+        "leader-1": { parent: null, granted: ["read_file"] },
+      },
+    });
+
+    const result = await dispatchPermissionAdjudication(makeInput(), h.deps);
+
+    expect(result).toBe("escalated-to-user");
+    expect(h.escalateToUser).toHaveBeenCalledTimes(1);
+    expect(h.provider).not.toHaveBeenCalled();
+  });
+
+  it("路由到上级但 provider 为 null ⇒ 回退用户通道", async () => {
+    const h = createHarness();
+    const deps = { ...h.deps, adjudicationProvider: null };
+
+    const result = await dispatchPermissionAdjudication(makeInput(), deps);
+
+    expect(result).toBe("escalated-to-user");
+    expect(h.escalateToUser).toHaveBeenCalledTimes(1);
+    expect(h.grantScopeAuthorization).not.toHaveBeenCalled();
+  });
+
+  it("上级裁决 approve ⇒ grant + unblock + appendPrecedent(approve/superior-decision)", async () => {
+    const h = createHarness();
+    h.provider.mockResolvedValueOnce({ decision: "approve", reason: "范围合理" });
+
+    const result = await dispatchPermissionAdjudication(makeInput(), h.deps);
+
+    expect(result).toBe("adjudicated-approve");
+    expect(h.provider).toHaveBeenCalledWith({
+      requesterAgentInstanceId: "worker-1",
+      adjudicatorAgentInstanceId: "leader-1",
+      chain: ["leader-1"],
+      toolName: TOOL_NAME,
+      argumentsJson: ARGUMENTS_JSON,
+      explanation: "写入测试文件",
+      guidanceEntries: [expect.objectContaining({ entryIdentifier: "pg-ctx" })],
+    });
+    expect(h.guidanceStore.listRelevantForAdjudication).toHaveBeenCalledWith({
+      projectIdentifier: "project-a",
+      adjudicatorAgentInstanceId: "leader-1",
+      requesterAgentInstanceId: "worker-1",
+      toolName: TOOL_NAME,
+      maxEntries: 8,
+    });
+    expect(h.grantScopeAuthorization).toHaveBeenCalledWith({
+      toolName: TOOL_NAME,
+      argumentsJson: ARGUMENTS_JSON,
+    });
+    expect(h.sendInstruction).toHaveBeenCalledTimes(1);
+    expect(h.sendInstruction).toHaveBeenCalledWith(
+      MISSION_ID,
+      '{"action":"unblock","taskId":"task-1"}',
+    );
+    expect(h.guidanceStore.appendPrecedent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectIdentifier: "project-a",
+        requesterAgentInstanceId: "worker-1",
+        adjudicatorAgentInstanceId: "leader-1",
+        toolName: TOOL_NAME,
+        disposition: "approve",
+        reason: "范围合理",
+        origin: "superior-decision",
+        permissionProfileRevision: 3,
+      }),
+    );
+    expect(h.escalateToUser).not.toHaveBeenCalled();
+  });
+
+  it("上级裁决 approve 但 grant 抛错 ⇒ 回退用户通道，不下发 unblock", async () => {
+    const h = createHarness();
+    h.provider.mockResolvedValueOnce({ decision: "approve", reason: "允许" });
+    h.grantScopeAuthorization.mockRejectedValueOnce(new Error("grant failed"));
+
+    const result = await dispatchPermissionAdjudication(makeInput(), h.deps);
+
+    expect(result).toBe("escalated-to-user");
+    expect(h.escalateToUser).toHaveBeenCalledTimes(1);
+    expect(h.sendInstruction).not.toHaveBeenCalled();
+    expect(h.guidanceStore.appendPrecedent).not.toHaveBeenCalled();
+  });
+
+  it("上级裁决 reject ⇒ fail 指令 + appendPrecedent(reject)，不 grant", async () => {
+    const h = createHarness();
+    h.provider.mockResolvedValueOnce({ decision: "reject", reason: "风险过高" });
+
+    const result = await dispatchPermissionAdjudication(makeInput(), h.deps);
+
+    expect(result).toBe("adjudicated-reject");
+    expect(h.grantScopeAuthorization).not.toHaveBeenCalled();
+    expect(h.sendInstruction).toHaveBeenCalledTimes(1);
+    expect(h.sendInstruction).toHaveBeenCalledWith(
+      MISSION_ID,
+      JSON.stringify({ action: "fail", taskId: TASK_ID }),
+    );
+    expect(h.sendInstruction.mock.calls[0]?.[1]).toBe(
+      '{"action":"fail","taskId":"task-1"}',
+    );
+    expect(h.guidanceStore.appendPrecedent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        disposition: "reject",
+        reason: "风险过高",
+        origin: "superior-decision",
+        permissionProfileRevision: 3,
+      }),
+    );
+    expect(h.escalateToUser).not.toHaveBeenCalled();
+  });
+
+  it("provider 返回 null ⇒ 回退用户通道", async () => {
+    const h = createHarness();
+    h.provider.mockResolvedValueOnce(null);
+
+    const result = await dispatchPermissionAdjudication(makeInput(), h.deps);
+
+    expect(result).toBe("escalated-to-user");
+    expect(h.escalateToUser).toHaveBeenCalledTimes(1);
+    expect(h.sendInstruction).not.toHaveBeenCalled();
+    expect(h.guidanceStore.appendPrecedent).not.toHaveBeenCalled();
+  });
+
+  it("provider 抛异常 ⇒ 回退用户通道（不静默吞掉请求）", async () => {
+    const h = createHarness();
+    h.provider.mockRejectedValueOnce(new Error("model unavailable"));
+
+    const result = await dispatchPermissionAdjudication(makeInput(), h.deps);
+
+    expect(result).toBe("escalated-to-user");
+    expect(h.escalateToUser).toHaveBeenCalledTimes(1);
+    expect(h.sendInstruction).not.toHaveBeenCalled();
+    expect(h.grantScopeAuthorization).not.toHaveBeenCalled();
+  });
+});
