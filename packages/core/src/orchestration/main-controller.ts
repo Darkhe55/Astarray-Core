@@ -105,6 +105,11 @@ import {
   type PermissionAdjudicationObservationEvent,
   type PermissionAdjudicationProviderInput,
 } from "./permission-adjudication-dispatch.js";
+import type { CollaborationInboxStore } from "./collaboration-inbox-store.js";
+import {
+  appendPermissionAdjudicationBubble,
+  buildPermissionAdjudicationBubbleIdentifiers,
+} from "./permission-adjudication-bubbles.js";
 import { PermissionCapabilityCatalog } from "../tools/permission-capability-catalog.js";
 import type { PermissionDecision } from "../tools/permission-capability-catalog.js";
 import type { ConfigurablePermissionPolicyEngine } from "../tools/configurable-permission-policy-engine.js";
@@ -585,6 +590,8 @@ export interface MainControllerOptions {
   permissionAdjudicationResolveProjectIdentifier?: (
     missionId: string,
   ) => Promise<string | null> | string | null;
+  /** 逐级授权裁决气泡收件箱（可选；写入各收件人独立收件箱文件）。 */
+  collaborationInboxStore?: CollaborationInboxStore | null;
   /** 权限询问弹窗回调（Assist）。 */
   onPermissionAsk?: (ask: {
     missionId: string;
@@ -2430,34 +2437,91 @@ export class MainController {
         this.options.onPermissionAskWithIdentity?.(askInput),
       ...(() => {
         const runHistoryStore = this.options.runHistoryStore ?? null;
-        if (runHistoryStore === null) {
+        const collaborationInboxStore =
+          this.options.collaborationInboxStore ?? null;
+        if (runHistoryStore === null && collaborationInboxStore === null) {
           return {};
         }
         return {
           recordEvent: async (
             event: PermissionAdjudicationObservationEvent,
           ): Promise<void> => {
-            try {
-              await runHistoryStore.appendEvent({
-                missionIdentifier: input.missionId,
-                event: {
-                  // RunHistoryStore 按 eventIdentifier 全段去重：首条为准，重复询问不覆盖。
-                  eventIdentifier:
-                    event.kind === "routed"
-                      ? `permission-adjudication:routed:${input.taskId}`
-                      : `permission-adjudication:finished:${input.taskId}`,
-                  kind: "model-note",
-                  recordedAtIso: new Date().toISOString(),
-                  payloadJson: JSON.stringify({
-                    ...event,
-                    taskId: input.taskId,
-                    missionId: input.missionId,
-                    requesterAgentInstanceId: input.ownerAgentInstanceId,
-                  }),
-                },
-              });
-            } catch {
-              // 观测落盘失败不阻塞裁决主流程。
+            if (runHistoryStore !== null) {
+              try {
+                await runHistoryStore.appendEvent({
+                  missionIdentifier: input.missionId,
+                  event: {
+                    // RunHistoryStore 按 eventIdentifier 全段去重：首条为准，重复询问不覆盖。
+                    eventIdentifier:
+                      event.kind === "routed"
+                        ? `permission-adjudication:routed:${input.taskId}`
+                        : `permission-adjudication:finished:${input.taskId}`,
+                    kind: "model-note",
+                    recordedAtIso: new Date().toISOString(),
+                    payloadJson: JSON.stringify({
+                      ...event,
+                      taskId: input.taskId,
+                      missionId: input.missionId,
+                      requesterAgentInstanceId: input.ownerAgentInstanceId,
+                    }),
+                  },
+                });
+              } catch {
+                // 观测落盘失败不阻塞裁决主流程。
+              }
+            }
+            if (collaborationInboxStore !== null) {
+              try {
+                const ask = buildPermissionAskFromEscalation(input.message);
+                if (ask === null) {
+                  return;
+                }
+                const identifiers = buildPermissionAdjudicationBubbleIdentifiers({
+                  taskId: input.taskId,
+                  toolName: ask.toolName,
+                  argumentsJson: ask.argumentsJson,
+                });
+                if (
+                  event.kind === "routed" &&
+                  event.routeKind === "agent" &&
+                  event.superiorAgentInstanceId !== null
+                ) {
+                  await appendPermissionAdjudicationBubble(collaborationInboxStore, {
+                    messageIdentifier: identifiers.requestMessageIdentifier,
+                    correlationIdentifier: identifiers.correlationIdentifier,
+                    recipientAgentInstanceId: event.superiorAgentInstanceId,
+                    senderAgentInstanceId: input.ownerAgentInstanceId,
+                    taskIdentifier: input.taskId,
+                    missionIdentifier: input.missionId,
+                    replyToMessageIdentifier: null,
+                    summary: `权限请求：${input.ownerAgentInstanceId} 请求调用 ${ask.toolName}（${ask.explanation}），任务 ${input.taskId}`,
+                    nowIso: new Date().toISOString(),
+                  });
+                  return;
+                }
+                if (
+                  event.kind === "finished" &&
+                  (event.disposition === "adjudicated-approve" ||
+                    event.disposition === "adjudicated-reject") &&
+                  event.adjudicator !== null
+                ) {
+                  await appendPermissionAdjudicationBubble(collaborationInboxStore, {
+                    messageIdentifier: identifiers.responseMessageIdentifier,
+                    correlationIdentifier: identifiers.correlationIdentifier,
+                    recipientAgentInstanceId: input.ownerAgentInstanceId,
+                    senderAgentInstanceId: event.adjudicator,
+                    taskIdentifier: input.taskId,
+                    missionIdentifier: input.missionId,
+                    replyToMessageIdentifier: identifiers.requestMessageIdentifier,
+                    summary: `权限裁决：${event.disposition === "adjudicated-approve" ? "批准" : "拒绝"} ${ask.toolName} —— ${event.reason}`,
+                    nowIso: new Date().toISOString(),
+                  });
+                }
+                // 其余事件（含 auto-approved-by-guidance）不写气泡：不伪造"惯例库"发送者身份，
+                // 这些路径已由 run-history model-note 观测覆盖。
+              } catch {
+                // 气泡写入 best-effort：失败不影响 run-history 观测与裁决结果。
+              }
             }
           },
         };

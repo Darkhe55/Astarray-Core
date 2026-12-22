@@ -6892,6 +6892,9 @@ const controller = new MainController({
     permissionAdjudicationProvider,
     permissionAdjudicationResolveParentOf: (agentInstanceId) =>
       agentCreationCreators.get(agentInstanceId) ?? null,
+    collaborationInboxStore: new CollaborationInboxStore({
+      baseDirectory: stateDirectory,
+    }),
     ...(options.onPermissionAsk === undefined
       ? {}
       : { onPermissionAsk: options.onPermissionAsk }),
