@@ -1160,7 +1160,7 @@ export class MainController {
   private readonly missionAgentIdentityProfiles = new Map<string, AgentIdentityProfile>();
   /** 2026-12-14（P1）：上级对本 mission 的工具授权（无身份档案时兜底收窄 Worker 工具面）。 */
   private readonly missionDelegatedToolNames = new Map<string, ReadonlyArray<string>>();
-  /** 2026-12-15（P2）：各 mission 经 agent.delegate 派生的直属子 mission（manage 权限边界）。 */
+  /** 2026-12-15（P2）：各 mission 经 agent_delegate 派生的直属子 mission（manage 权限边界）。 */
   private readonly delegatedChildMissionIdentifiers = new Map<string, Set<string>>();
   /** 13.8（2026-12-22）：子 mission → 父 mission 反查（全终态检测用；仅进程内存）。 */
   private readonly childToParentMissionIdentifiers = new Map<string, string>();
@@ -1180,7 +1180,7 @@ export class MainController {
   }
 
   /**
-   * 2026-12-15（P2）：登记一次委派父子关系（agent.delegate 委派路径的唯一入口；
+   * 2026-12-15（P2）：登记一次委派父子关系（agent_delegate 委派路径的唯一入口；
    * 测试也经此缝口造数）。13.8（2026-12-22）起**双写**：内存 Map + 关系索引落盘，
    * 重启后由 hydratePersistedMissionRelations 恢复（持久化失败不阻断委派，如实告知）。
    */

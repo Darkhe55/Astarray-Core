@@ -388,7 +388,7 @@ export interface MissionOrchestratorOptions {
    * 作用于 Worker 循环迭代预算（quick×0.5 / deep×2，下限 1 次）。
    */
   thinkingIntensity?: DelegatedThinkingIntensity;
-  /** 2026-12-02（S4）：委托端口；次级/主 Agent 通过 agent.delegate 派发子任务。 */
+  /** 2026-12-02（S4）：委托端口；次级/主 Agent 通过 agent_delegate 派发子任务。 */
   delegationPort?: {
     delegate(input: {
       readonly tasks: ReadonlyArray<{
@@ -2051,7 +2051,8 @@ export class MissionOrchestrator {
     const delegationDescriptor =
       isDelegatingLayer || canSpawnQuaternary
         ? {
-            name: "agent.delegate",
+            // 工具名只用 a-zA-Z0-9_-（下划线而非点号）：OpenAI/Anthropic 函数名校验拒绝点号。
+            name: "agent_delegate",
             summary:
               "把一个或多个子任务派发给下级 Agent；主 Agent 用它分派，次级 Agent 用它创建/派发三级 Agent，三级 Agent 用它创建四级 Agent 并行加速。",
             category: "restricted" as const,
@@ -2091,12 +2092,12 @@ export class MissionOrchestrator {
             delegationDescriptor,
             {
               ...delegationDescriptor,
-              name: "agent.spawn",
-              summary: "创建/派发一个下级 Agent 执行子任务；与 agent.delegate 共用受控委托通道。",
+              name: "agent_spawn",
+              summary: "创建/派发一个下级 Agent 执行子任务；与 agent_delegate 共用受控委托通道。",
             },
             {
               ...delegationDescriptor,
-              name: "agent.manage",
+              name: "agent_manage",
               summary: "取消已派发的子任务；只接受 action=cancel 与 missionIdentifiers。",
               inputSchema: {
                 type: "object",
@@ -2119,9 +2120,9 @@ export class MissionOrchestrator {
               cancellationSignal: AbortSignal,
             ) => {
               if (
-                toolName !== "agent.delegate" &&
-                toolName !== "agent.spawn" &&
-                toolName !== "agent.manage"
+                toolName !== "agent_delegate" &&
+                toolName !== "agent_spawn" &&
+                toolName !== "agent_manage"
               ) {
                 return await options.toolPort.execute(
                   toolName,
@@ -2130,7 +2131,7 @@ export class MissionOrchestrator {
                   cancellationSignal,
                 );
               }
-              if (toolName === "agent.manage") {
+              if (toolName === "agent_manage") {
                 try {
                   const parsedManage = parseDelegationManageRequest(argumentsJson);
                   if (parsedManage === null) {
@@ -2138,7 +2139,7 @@ export class MissionOrchestrator {
                       kind: "error" as const,
                       callId,
                       errorCode: "manage-invalid",
-                      errorMessage: "agent.manage 只接受 action=cancel 与非空 missionIdentifiers。",
+                      errorMessage: "agent_manage 只接受 action=cancel 与非空 missionIdentifiers。",
                       isIdempotencyConfirmed: true,
                     };
                   }

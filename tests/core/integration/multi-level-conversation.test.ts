@@ -407,9 +407,14 @@ describe("多级会话端到端", () => {
       });
       const l3ToolNames = await waitForTertiaryRequest("三级任务正文标记");
       expect(l3ToolNames).toContain("readFile");
-      expect(l3ToolNames).toContain("agent.delegate");
-      expect(l3ToolNames).toContain("agent.spawn");
-      expect(l3ToolNames).toContain("agent.manage");
+      expect(l3ToolNames).toContain("agent_delegate");
+      expect(l3ToolNames).toContain("agent_spawn");
+      expect(l3ToolNames).toContain("agent_manage");
+      // 防回归：发给 Provider 的全部工具名必须符合 function name 字符集（OpenAI 拒绝点号）。
+      expect(l3ToolNames.length).toBeGreaterThan(0);
+      for (const toolName of l3ToolNames) {
+        expect(toolName).toMatch(/^[A-Za-z0-9_-]+$/u);
+      }
 
       await facade.submitTask({
         sessionId: "session-l3",
@@ -420,9 +425,12 @@ describe("多级会话端到端", () => {
       });
       const l4ToolNames = await waitForTertiaryRequest("四级任务正文标记");
       expect(l4ToolNames).toContain("readFile");
-      expect(l4ToolNames).not.toContain("agent.delegate");
-      expect(l4ToolNames).not.toContain("agent.spawn");
-      expect(l4ToolNames).not.toContain("agent.manage");
+      expect(l4ToolNames).not.toContain("agent_delegate");
+      expect(l4ToolNames).not.toContain("agent_spawn");
+      expect(l4ToolNames).not.toContain("agent_manage");
+      for (const toolName of l4ToolNames) {
+        expect(toolName).toMatch(/^[A-Za-z0-9_-]+$/u);
+      }
     } finally {
       await facade.shutdown().catch(() => undefined);
     }

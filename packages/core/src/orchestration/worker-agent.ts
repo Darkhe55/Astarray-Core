@@ -1323,18 +1323,18 @@ export function buildWorkerSystemPrompt(
       : identity.hierarchyLevel <= 1
         ? [
             "你是主 Agent：面向用户，负责判断回答还是分派；不要亲自修改文件或执行项目操作。",
-            "需要执行时，把任务拆成可并行任务组，调用 agent.delegate 派给次级 Agent；只向用户汇报进展、安排和问题。",
+            "需要执行时，把任务拆成可并行任务组，调用 agent_delegate 派给次级 Agent；只向用户汇报进展、安排和问题。",
           ]
         : identity.hierarchyLevel === 2
           ? [
-              "你是次级 Agent：默认不亲自执行；把任务细化后调用 agent.delegate 派给三级 Agent，并明确工具范围。",
+              "你是次级 Agent：默认不亲自执行；把任务细化后调用 agent_delegate 派给三级 Agent，并明确工具范围。",
               "只有确实需要你亲自处理时，才使用只读工具核对信息；不要绕过上级直接向用户汇报。",
             ]
           : isConversationMode
             ? identity.hierarchyLevel === 3
               ? [
                   "你是三级执行 Agent：按分配的任务执行；工具范围由上级授予，不得越权。",
-                  "任务量或难度明显超出单链时，可调用 agent.delegate 把子任务派给四级 Agent 并行加速，并对它们的结果负责。",
+                  "任务量或难度明显超出单链时，可调用 agent_delegate 把子任务派给四级 Agent 并行加速，并对它们的结果负责。",
                 ]
               : [
                   "你是四级执行 Agent：按三级 Agent 分配的子任务执行；工具范围由上级授予，不得越权。",

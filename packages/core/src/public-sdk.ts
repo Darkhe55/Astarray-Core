@@ -7404,7 +7404,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         /**
          * 2026-12-21（V7-3）：指定了次级的任务组必须**以该次级身份执行**，
          * 而不是落成无身份的 legacy L3 Worker。目标为持久 L2 时 Worker 带
-         * L2 身份档案（hierarchyLevel=2），自动获得 agent.delegate/spawn/manage
+         * L2 身份档案（hierarchyLevel=2），自动获得 agent_delegate/spawn/manage
          * 委托三件套 + 只读工具面（isDelegatingLayer），
          * 由它亲自拆解并向三级派发 —— 这正是「次级不亲自执行」的设计路径。
          */

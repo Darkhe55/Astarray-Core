@@ -47,4 +47,20 @@ describe("任务执行模式身份提示词", () => {
     const prompt = buildWorkerSystemPrompt(task(), []);
     expect(prompt.startsWith("你是三级执行 Agent（Worker）。\n")).toBe(true);
   });
+
+  it("提示词引导调用委托工具时使用与实际下发一致的合法工具名 agent_delegate", () => {
+    const l1 = buildWorkerSystemPrompt(task(), [], {
+      isConversationMode: true,
+      agentIdentityProfile: identity(1),
+    });
+    const l2 = buildWorkerSystemPrompt(task(), [], {
+      isConversationMode: true,
+      agentIdentityProfile: identity(2),
+    });
+    for (const prompt of [l1, l2]) {
+      expect(prompt).toContain("调用 agent_delegate 派给");
+      expect(prompt).not.toContain("agent.delegate");
+      expect("agent_delegate").toMatch(/^[A-Za-z0-9_-]+$/u);
+    }
+  });
 });

@@ -27,7 +27,7 @@ export function filterToolDescriptorsByAllowedNames<T extends { readonly name: s
   const allowed = new Set(allowedToolNames);
   return descriptors.filter((descriptor) => allowed.has(descriptor.name));
 }
-/** 解析 agent.manage 入参；只接受 action=cancel 与非空 mission 列表。 */
+/** 解析 agent_manage 入参；只接受 action=cancel 与非空 mission 列表。 */
 export function parseDelegationManageRequest(
   argumentsJson: string,
 ): { readonly missionIdentifiers: ReadonlyArray<string> } | null {

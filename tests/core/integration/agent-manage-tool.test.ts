@@ -1,7 +1,7 @@
 /**
- * 2026-12-02（S7）：agent.manage 真实工具调用。
+ * 2026-12-02（S7）：agent_manage 真实工具调用。
  *
- * 用假 Provider 让 2 级 Agent 调用 agent.manage，断言工具通道真实执行、
+ * 用假 Provider 让 2 级 Agent 调用 agent_manage，断言工具通道真实执行、
  * 结果写进运行历史，而不是只验证入参解析。
  */
 import http from "node:http";
@@ -46,7 +46,7 @@ beforeEach(async () => {
                         index: 0,
                         id: "call-manage-1",
                         function: {
-                          name: "agent.manage",
+                          name: "agent_manage",
                           arguments: JSON.stringify({
                             action: "cancel",
                             missionIdentifiers: [targetMissionIdentifier],
@@ -81,7 +81,7 @@ afterEach(async () => {
   await fs.rm(stateDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
-describe("agent.manage 工具", () => {
+describe("agent_manage 工具", () => {
   it("次级 Agent 可调用 manage 取消子任务并写运行历史", async () => {
     const address = server.address() as { port: number };
     const endpoint = "http://127.0.0.1:" + address.port + "/v1";
@@ -161,7 +161,7 @@ describe("agent.manage 工具", () => {
         submitted.missionIdentifier + ".json",
       );
       const history = await fs.readFile(historyPath, "utf8");
-      expect(history).toContain("agent.manage");
+      expect(history).toContain("agent_manage");
       expect(history).toContain(targetMissionIdentifier);
     } finally {
       await facade.shutdown().catch(() => undefined);

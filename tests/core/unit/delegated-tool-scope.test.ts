@@ -45,7 +45,7 @@ describe("委托工具范围", () => {
     expect(filterToolDescriptorsByAllowedNames(descriptors, null)).toHaveLength(3);
   });
 
-  it("④ agent.manage 只接受 cancel 与非空 mission 列表", () => {
+  it("④ agent_manage 只接受 cancel 与非空 mission 列表", () => {
     expect(
       parseDelegationManageRequest(
         JSON.stringify({ action: "cancel", missionIdentifiers: ["m-1", "m-2"] }),
