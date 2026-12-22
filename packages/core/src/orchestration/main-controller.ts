@@ -2588,6 +2588,45 @@ export class MainController {
     });
   }
 
+  /**
+   * §13.10：用户授意（user-instruction）惯例落库。
+   * evidenceQuote 为空时 store 会拒写，提前直接返回；projectIdentifier 为空前同样跳过。
+   */
+  async recordUserInstructionPrecedent(input: {
+    readonly projectIdentifier: string;
+    readonly toolName: string;
+    readonly argumentsJson: string;
+    readonly disposition: "approve" | "reject";
+    readonly evidenceQuote: string;
+  }): Promise<void> {
+    const store = this.options.permissionGuidanceStore;
+    if (store === null || store === undefined) {
+      return;
+    }
+    if (
+      input.evidenceQuote.trim() === "" ||
+      input.projectIdentifier.trim() === ""
+    ) {
+      return;
+    }
+    await store.appendPrecedent({
+      projectIdentifier: input.projectIdentifier,
+      requesterAgentInstanceId: null,
+      adjudicatorAgentInstanceId: null,
+      toolName: input.toolName,
+      argumentsFingerprint: buildPermissionGuidanceFingerprint({
+        toolName: input.toolName,
+        argumentsJson: input.argumentsJson,
+      }),
+      disposition: input.disposition,
+      reason: `用户授意：${input.evidenceQuote.slice(0, 80)}`,
+      origin: "user-instruction",
+      evidenceQuote: input.evidenceQuote,
+      permissionProfileRevision:
+        await this.resolveCurrentPermissionProfileRevisionForAdjudication(),
+    });
+  }
+
   async queryMissionStatus(missionId: string) {
     return this.options.missionManager.getMissionStatus(missionId);
   }

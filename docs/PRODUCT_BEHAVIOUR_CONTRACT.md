@@ -93,7 +93,7 @@
 
 ### 13.2 补充：逐级授权裁决链（2026-12-22 落地）
 
-以下为本条 13.2 在核心裁决派发与观测层的已实现口径；**逐级会话请求/答复气泡本身的逐条生成未在本链路内实现**，当前持久化观测落在 run-history `model-note` 事件上，不以此冒充气泡已落地。
+以下为本条 13.2 在核心裁决派发、收件箱请求/答复气泡持久化与 run-history 观测层的已实现口径（2026-12-22 落地）。
 
 - **路由**：worker 权限请求（`buildPermissionAskFromEscalation` 解析升级文本；解析失败直接回退用户通道）沿创建链逐级上探（上级来源优先级：controller 内存身份档案 `parentAgentInstanceIdentifier` → 运行时创建登记表 `AgentCreationRegistry` 对应的 creator 映射 → 仅 legacy 未注册 worker 回落本次 mission 责任 agent）。第一个"自身被授予工具名覆盖请求工具"的上级为裁决人；上级授予范围未知（`null`）按不覆盖处理；到主层仍无人覆盖 ⇒ 用户通道；请求方未登记、创建链成环或超深 ⇒ `refused`（fail-closed 回退用户通道，不回退放行）。覆盖工具范围为 `allowedToolNames` 或注入的授予工具名查询结果。
 - **惯例短路**：进入创建链路由之前先查项目授权惯例库（要求项目标识与当前权限组版本均非 null）。同指纹批准先例、无同指纹拒绝、权限组版本一致 ⇒ 不发起模型调用，直接登记作用域授权并下发 `{"action":"unblock","taskId":...}` 指令；登记抛错（如无认证身份）或版本/项目标识未知 ⇒ 不短路，继续路由或回退用户。
@@ -101,6 +101,7 @@
   - **知识注入口径（2026-12-22 用户裁定）**：目标是抑制 mission 内**项目无关**知识注入，而非隔离一切——与裁决**相关**的项目知识（如目标路径在项目中的性质、相关约定）应经相关性辅助判断后引入。当前一次性窄调用是 v1 保守实现：零注入保证无关知识为零，代价是相关知识也不会进入裁决上下文（仅显式传递的请求事实与过滤惯例条目可用）。后续方向：在裁决输入装配处增加相关性过滤的知识注入，不得退回全量注入。
 - **用户裁决回写**：GUI 与 Lite 共用的 `decidePermissionAskRequest` 在本地裁决成功后，以 best-effort 钩子按 `ownerAgentInstanceId` 解析 mission 并查询其项目标识，回写惯例库（`origin="user-decision"`、`adjudicatorAgentInstanceId=null`）；项目标识不可得或记账失败不影响已生效裁决的返回。
 - **观测**：非短路路径在路由解析后写一条 `routed` 观测，各终态写一条 `finished` 观测（短路命中只写 `finished`），由 controller 以 `model-note` 追加进该 mission 的 `RunHistoryStore`（事件去重键 `permission-adjudication:routed|finished:<taskId>`，`RunHistoryStore` 按 `eventIdentifier` 去重——**首条为准，同一 taskId 重复询问不覆盖旧观测**）。观测写入 best-effort，失败不影响裁决。
+- **请求/答复气泡持久化**：裁决派发过程同时向 `CollaborationInboxStore`（GUI agent 会话视图读取源）写入终态气泡（`state: "completed"`，`receivedAtIso`/`deliveredAtIso`/`processedAtIso`/`completedAtIso` 齐填）：请求气泡在路由到覆盖上级（`routed` 且 `routeKind="agent"`）时落入**上级收件箱**（`sender` 为请求方、`replyTo` 为 null）；答复气泡在上级批准/拒绝（`finished` 且 `disposition` 为 `adjudicated-approve`/`adjudicated-reject`）时落入**请求方收件箱**（`sender` 为裁决上级、`replyToMessageIdentifier` 指回请求气泡标识，供 GUI 配对展示）。气泡标识为 `permission-adjudication:request|response:<taskId>:<fp12>`（`fp12` 为参数指纹前 12 位），同一任务同一工具同一参数重复触发只保留首条气泡，参数变化则生成新标识的气泡；同一气泡共享 `correlationIdentifier`。惯例短路命中（`auto-approved-by-guidance`）与回退用户路径不写这类气泡——不伪造"惯例库"发送者身份（用户卡片仍走既有授权卡片通道），由 run-history `model-note` 观测覆盖。气泡写入 best-effort，失败不影响裁决；坏档收件箱拒绝写入。
 - **导出**：惯例库位于 `<stateDirectory>/permission-guidance/`，属状态目录内普通文件，随 ADR-0211 `relocateProjectTraces` 在 `sourceStateDirectory` 内整体搬迁/导出（服务仅默认排除 `envs/`，相对目录布局不变，无需额外接线）。
 
 ### 13.10 项目授权惯例库（2026-12-22 落地）
@@ -112,3 +113,8 @@
 - **权限组版本绑定**：切换权限组后，旧批准先例因版本不一致不再命中自动批准（回退模型/用户裁决）；拒绝先例不依赖版本匹配，仍继续压制同指纹自动批准。
 - **隔离过滤**（`listRelevantForAdjudication`）：仅返回同一项目内满足以下条件的条目——`adjudicatorAgentInstanceId` 等于本裁决人或为 `null`、`requesterAgentInstanceId` 等于本请求方或为 `null`、`toolName` 等于本工具名或为 `"*"`；按 `lastUsedAtIso ?? createdAtIso` 倒序排序并截取 `maxEntries`（裁决链路传 8）。绝不返回绑定到其他具体裁决人或请求方的条目。
 - **持久化与搬迁**：落盘于 `<stateDirectory>/permission-guidance/<sanitizePathSegment(projectIdentifier)>.json`（schemaVersion=1），经临时文件 rename 原子写入；`.bak` 备份在 `writeAtomicJson` 的 `beforeCommit` 钩子里完成——**先把旧主文件复制为 `.bak`，再 rename 提交新内容**（主文件损坏时可由 `.bak` 恢复上一版；读取端在主文件不可读时尝试 `.bak` 恢复，坏档/schema 不符抛 `journal-corrupted`）。随 ADR-0211 `relocateProjectTraces` 搬迁/导出。
+- **user-instruction 自动归纳（2026-12-22 落地）**：在用户会话消息入口（`AstarrayApplicationFacade.submitConversationTurn`）以 fire-and-forget 方式（不 await、不影响回合结果，失败静默吞错）做保守归纳，**拿不准一律不记**：
+  - **识别条件（同时满足）**：消息 trim 后非空且 ≤120 字符；含持续性标记之一（以后/今后/接下来/一律/总是/每次）；裁决词方向唯一——批准向（允许/批准/同意/放行/不用问/不必问/直接做/直接执行，匹配前剔除子串 `"不允许"`）或拒绝向（拒绝/禁止/不允许/不要再/别再/不要），双向同时命中或均无命中 ⇒ 返回 null 不识别。
+  - **10 分钟窗口唯一绑定**：扫描各 agent 存档域权限询问记录，取 `status` 为 `allowed`/`denied` 且 `decidedAtIso` 在 10 分钟内的记录（按裁决时间倒序）；候选集合按 `toolName + operationFingerprint` 去重后必须**唯一**才绑定，多指纹歧义直接放弃。
+  - **歧义与跨项目放弃**：除双向词、多操作指纹外，还要求能从绑定记录的 `ownerAgentInstanceId` 按 `worker:<mission-...>` 解析出 mission 且经 `queryMissionStatus` 取到非空 `projectIdentifier`；若本次会话自带 `projectIdentifier` 且与解析出的项目标识不一致 ⇒ 放弃（防跨项目误归类）。
+  - **落库字段与通配边界**：`origin: "user-instruction"`、`evidenceQuote` = 用户消息原文（非空强制校验通过来源诚实约束）、`disposition` 取**本次授意方向**（不沿用历史裁决方向）、`requesterAgentInstanceId: null` 与 `adjudicatorAgentInstanceId: null` 双通配。`requester` 通配的理由是 worker 身份逐 mission 临时生成，绑定具体 worker 身份的先例后续永远命不中；其安全边界在于仍要求**工具名与精确参数指纹（`sha256(toolName + "\n" + argumentsJson)`）完全一致**，且受权限组版本一致与拒绝优先约束，不因通配而扩大放行范围。

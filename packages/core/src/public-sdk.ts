@@ -108,6 +108,10 @@ import {
 import { setRawExchangeSink } from "./runtime/raw-exchange-journal.js";
 // GUI-02-02：存档域目录名是 `sanitizePathSegment` 的转义形式，列表返回时必须解码回身份。
 import { decodePathSegment } from "./orchestration/work-archive-store.js";
+import {
+  detectPermissionGuidanceInstructionIntent,
+  selectUniqueRecentlyDecidedAsk,
+} from "./orchestration/permission-guidance-user-instruction.js";
 // GUI-02-01 片②：权限询问的请求实体与公共事件（门面统一负责"登记 + 广播"）。
 import {
   PermissionAskRequestStore,
@@ -5415,6 +5419,77 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     });
   }
 
+  /**
+   * §13.10：用户授意惯例的 best-effort 归纳（不 await 阻塞回合；任何异常静默吞掉）。
+   */
+  private async recordUserInstructionGuidanceBestEffort(
+    messageText: string,
+    sessionProjectIdentifier: string | null,
+  ): Promise<void> {
+    try {
+      const intent = detectPermissionGuidanceInstructionIntent(messageText);
+      if (intent === null) {
+        return;
+      }
+      const baseDirectory = this.stateDirectory;
+      if (baseDirectory === null) {
+        return;
+      }
+      const store = new PermissionAskRequestStore({ baseDirectory });
+      const allRecords: PermissionAskRequestRecord[] = [];
+      for (const ownerDirectoryName of await this.listAgentMemoryOwners()) {
+        // listAgentMemoryOwners 返回转义目录名，须解码还原真实 agentInstanceId 再查存档域。
+        const ownerAgentInstanceId = decodePathSegment(ownerDirectoryName);
+        allRecords.push(
+          ...(await store.listRequestsForOwner(ownerAgentInstanceId)),
+        );
+      }
+      const record = selectUniqueRecentlyDecidedAsk({
+        records: allRecords,
+        nowMilliseconds: Date.now(),
+      });
+      if (record === null) {
+        return;
+      }
+      const ownerSegments = record.ownerAgentInstanceId.split(":");
+      const missionIdentifier =
+        ownerSegments[0] === "worker" &&
+        typeof ownerSegments[1] === "string" &&
+        ownerSegments[1].startsWith("mission-")
+          ? ownerSegments[1]
+          : null;
+      if (missionIdentifier === null) {
+        return;
+      }
+      let projectIdentifier: string | null = null;
+      try {
+        const status =
+          await this.runtime.controller.queryMissionStatus(missionIdentifier);
+        projectIdentifier = status?.summary?.projectIdentifier ?? null;
+      } catch {
+        projectIdentifier = null;
+      }
+      if (projectIdentifier === null) {
+        return;
+      }
+      if (
+        sessionProjectIdentifier !== null &&
+        sessionProjectIdentifier !== projectIdentifier
+      ) {
+        return;
+      }
+      await this.runtime.controller.recordUserInstructionPrecedent({
+        projectIdentifier,
+        toolName: record.toolName,
+        argumentsJson: record.argumentsJson,
+        disposition: intent,
+        evidenceQuote: messageText,
+      });
+    } catch {
+      // 惯例归纳是辅助能力：任何读写/解析失败都不影响用户消息回合。
+    }
+  }
+
   /** 本地存档中的 Agent 目录名（每 Agent 独立存档域；失败即空，不猜测）。 */
   private async listAgentMemoryOwners(): Promise<string[]> {
     if (this.stateDirectory === null) {
@@ -6941,6 +7016,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   > {
     this.assertOpen();
     this.requireSession(input.sessionId);
+    // §13.10 用户授意惯例：即发即弃，不阻塞也不改变会话回合结果。
+    void this.recordUserInstructionGuidanceBestEffort(
+      input.prompt,
+      input.projectIdentifier ?? null,
+    ).catch(() => {});
     const isMainAgentTarget = input.targetAgentHierarchyLevel === 1;
     if (!isMainAgentTarget) {
       const submitted = await this.submitTask({
