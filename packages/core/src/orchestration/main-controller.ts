@@ -2704,6 +2704,9 @@ export class MainController {
       .getMissionStatus(missionId)
       .catch(() => null);
     const currentStatus = current?.summary?.status ?? null;
+    // 终态落盘点同步发出非阻塞停循环信号（幂等置 stopping+wake，不覆写 summary）：
+    // 编排循环随即走 runWithLeaseSession 的 finally 停续租定时器、释放租约并清理 activeOrchestrators。
+    this.requestStopActiveOrchestratorLoop(missionId);
     if (
       currentStatus !== null &&
       currentStatus !== status &&
@@ -2754,6 +2757,10 @@ export class MainController {
    * 按 mission 串成 Promise 链，供非续跑收口回调 await 本次写入完成后再核对父组终态。
    */
   private recordMissionGateBlockedStatus(missionId: string, failureReason: string): void {
+    /**
+     * 注意：此处只是 R86 门禁中断写 blocked（后续可能早停续跑/协议重试），绝不在这里停循环；
+     * 真正不再续跑的终态才在 finalizeMissionStatus 或下方 onMissionExecutionSettled 收口处停循环。
+     */
     this.options.missionRuntimeRegistry?.release(missionId);
     this.options.streamOutput(missionId, `[需要用户] ${failureReason}`);
     this.interruptedBlockedMissionIds.add(missionId);
@@ -2783,9 +2790,18 @@ export class MainController {
       .catch(() => undefined)
       .then(async () => {
         this.interruptedBlockedMissionIds.delete(missionId);
+        // 自动续跑/协议重试已全部耗尽（onMissionExecutionSettled 只在非 requeue 分支触发）⇒ 停活跃循环释放租约。
+        this.requestStopActiveOrchestratorLoop(missionId);
         await this.maybeNotifyParentTurnAllChildrenTerminal(missionId, "blocked");
       })
       .catch(() => undefined);
+  }
+
+  /** 幂等地向活跃编排器发「终态后停循环」信号（不直接删 activeOrchestrators，仍由 start() Promise 收口删除）。 */
+  private requestStopActiveOrchestratorLoop(missionId: string): void {
+    const active = this.activeOrchestrators.get(missionId);
+    if (active === undefined) return;
+    active.scheduler.stopAfterTerminal();
   }
 
   /**

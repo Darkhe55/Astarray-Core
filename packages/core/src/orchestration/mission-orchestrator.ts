@@ -686,6 +686,11 @@ export class MissionOrchestrator {
   private gitIntegrationSessionStarted = false;
   private stopping = false;
   /**
+   * 终态已由控制器终态单点写盘后请求退出循环（stopAfterTerminal）：
+   * 与 cancel() 区分——cancel() 仍由循环尾部补写 cancelled，本标志下不再覆写 summary 终态。
+   */
+  private terminalLoopExitRequested = false;
+  /**
    * R87（2026-11-01）：**是否已有任务失败**（用于关闭时的终态判定）。
    *
    * `cancel()` 由宿主关闭触发；若本次 mission 已有失败任务，终态应是 `blocked`
@@ -830,6 +835,7 @@ export class MissionOrchestrator {
       return;
     }
     this.stopping = true;
+    this.wake();
     this.options.onUserEscalation(message);
   }
 
@@ -876,6 +882,18 @@ export class MissionOrchestrator {
    * **A 与 C 涉及产品可见的关停延迟与语义取舍，需用户/设计裁决** ——
    * 在裁决前**不要**单方面改这里。
    */
+  /**
+   * 终态已由控制器终态单点落盘后的幂等停循环（finalizeMissionStatus / 非续跑收口调用）：
+   * 置 stopping 并唤醒循环立即退出，不中止在途 worker、不覆写 summary 终态（区别于 cancel()）。
+   * runLoop 返回后由 runWithLeaseSession 的 finally 清续租定时器并释放租约。
+   */
+  stopAfterTerminal(): void {
+    this.terminalLoopExitRequested = true;
+    this.stopping = true;
+    void this.persistentWorkerRunner?.stop().catch(() => undefined);
+    this.wake();
+  }
+
   async cancel(): Promise<void> {
     this.stopping = true;
     /** #2A：停止持久运行器（幂等；在途激活由下方 worker 中止收敛）。 */
@@ -1275,7 +1293,7 @@ export class MissionOrchestrator {
      * 预算耗尽等治理停止会先 `finishMission("blocked")`；若无条件再写 cancelled，
      * 对外看到的终态就错了。
      */
-    if (!this.isMissionFinished) {
+    if (!this.isMissionFinished && !this.terminalLoopExitRequested) {
       await this.finishMission("cancelled");
     }
   }
@@ -2926,6 +2944,12 @@ export class MissionOrchestrator {
       }
     }
     await this.options.onMissionFinished(status);
+    /**
+     * 终态写盘完成后必须收敛 runLoop：finishMission 常被非 return 路径（handleWorkerOutcome 等）
+     * 调用，若不置 stopping + wake，循环会回到 sleepUntilWake 永久挂起、续租定时器不停。
+     */
+    this.stopping = true;
+    this.wake();
   }
 
   private sleepUntilWake(): Promise<void> {
