@@ -54,6 +54,7 @@ import { evaluateMergeReadinessWithProvider } from "./git-merge-readiness.js";
 import type { GitMergeReadinessEvidence } from "./git-merge-readiness.js";
 
 import { DomainError } from "../core/errors.js";
+import { PROVIDER_OUTPUT_TRUNCATED_DETAIL_MARKER } from "../runtime/openai-compatible-runtime.js";
 import { runToolLoop } from "../runtime/tool-loop.js";
 import type {
   InterjectionPort,
@@ -2896,6 +2897,16 @@ export class MainController {
       .catch(() => null);
     const parentOrigin = parentSummary?.origin ?? null;
     if (parentOrigin !== null && parentOrigin.kind === "agent-delegation") return false;
+    // 主回合信封不进 missionAgentIdentityProfiles：回退读父 summary 落盘的 targetAgentInstanceIdentifier。
+    const summaryTargetAgent =
+      parentSummary !== null
+        ? (parentSummary as unknown as Record<string, unknown>)["targetAgentInstanceIdentifier"]
+        : undefined;
+    const resolvedMainAgentInstanceIdentifier =
+      this.missionAgentIdentityProfiles.get(parentMissionIdentifier)?.agentInstanceIdentifier ??
+      (typeof summaryTargetAgent === "string" && summaryTargetAgent.trim() !== ""
+        ? summaryTargetAgent.trim()
+        : null);
     try {
       await port({
         parentMissionIdentifier,
@@ -2907,9 +2918,7 @@ export class MainController {
         conversationIdentifier:
           parentSummary?.conversationIdentifier ??
           this.getMissionConversationIdentifier(parentMissionIdentifier),
-        mainAgentInstanceIdentifier:
-          this.missionAgentIdentityProfiles.get(parentMissionIdentifier)
-            ?.agentInstanceIdentifier ?? null,
+        mainAgentInstanceIdentifier: resolvedMainAgentInstanceIdentifier,
         isPostRestartRecovery: input.isPostRestartRecovery,
       });
     } catch {
@@ -2923,6 +2932,9 @@ export class MainController {
       await store
         .upsert({
           missionIdentifier: parentMissionIdentifier,
+          ...(resolvedMainAgentInstanceIdentifier !== null
+            ? { mainAgentInstanceIdentifier: resolvedMainAgentInstanceIdentifier }
+            : {}),
           completionSummaryDeliveredAtIso: new Date().toISOString(),
         })
         .catch(() => {
@@ -6423,6 +6435,8 @@ export class MainController {
       readonly toolPort: ToolPort;
       readonly toolChoice?: "auto" | "required" | { readonly type: "function"; readonly function: { readonly name: string } };
     };
+    /** 每次因长度截断发起续跑前回调（用于落 model-note 诊断；回调失败不影响续跑）。 */
+    readonly onLengthContinuationNote?: (note: string) => Promise<void> | void;
   }): Promise<{
     readonly answerText: string;
     readonly toolEvents: ReadonlyArray<{
@@ -6431,6 +6445,11 @@ export class MainController {
       readonly outputSummary: string;
     }>;
   }> {
+    const isLengthTruncationText = (text: string): boolean =>
+      text.includes("finish_reason=length") ||
+      text.includes("stop_reason=max_tokens") ||
+      text.includes("finishReason=MAX_TOKENS") ||
+      text.includes(PROVIDER_OUTPUT_TRUNCATED_DETAIL_MARKER);
     const runtime = this.options.mainRuntimeFactory(input.agentInstanceId);
     const runInput = {
       missionId: null,
@@ -6460,25 +6479,30 @@ export class MainController {
       outputSummary: string;
     }> = [];
     const toolNamesByCallId = new Map<string, string>();
-    const events =
-      input.tools === undefined
-        ? runtime.run(runInput, signal)
-        : await runToolLoop(runInput, {
-            runtime,
-            toolPort: input.tools.toolPort,
-            maxLoopIterations: 5,
-            cancellationSignal: signal,
-            ...(input.interjectionSource === undefined
-              ? {}
-              : { interjectionPort: input.interjectionSource }),
-          });
     let completionError: unknown = null;
+    let lastFinishDetail: string | null = null;
+    let segmentToolCallCount = 0;
     try {
+      const events =
+        input.tools === undefined
+          ? runtime.run(runInput, signal)
+          : await runToolLoop(runInput, {
+              runtime,
+              toolPort: input.tools.toolPort,
+              maxLoopIterations: 5,
+              cancellationSignal: signal,
+              ...(input.interjectionSource === undefined
+                ? {}
+                : { interjectionPort: input.interjectionSource }),
+            });
       for await (const event of events) {
         if (event.kind === "textDelta") {
           answerText += event.deltaText;
         } else if (event.kind === "toolCallRequested") {
+          segmentToolCallCount += 1;
           toolNamesByCallId.set(event.callId, event.toolName);
+        } else if (event.kind === "runFinished") {
+          lastFinishDetail = event.detail;
         }
         if (event.kind === "toolCallFinished") {
           toolEvents.push({
@@ -6491,42 +6515,84 @@ export class MainController {
     } catch (error) {
       completionError = error;
     }
-    if (completionError !== null) {
-      const failureText =
-        completionError instanceof Error
-          ? completionError.message
-          : String(completionError);
-      /**
-       * 2026-12-21（V7-5）：无工具的规划回合被 finish_reason=length 截断时，
-       * 已产出的部分 JSON 直接丢弃太可惜（实测次级规划因此整体失败、
-       * 任务组被静默降级）。做一次**有界续跑**：把已输出内容交回模型，
-       * 请它只从断点继续；续跑再失败则抛原始错误（不无限重试）。
-       * 带工具的回合不续跑（工具循环断点无法确定性重建）。
-       */
-      const isLengthTruncation = failureText.includes("finish_reason=length");
-      if (
-        !isLengthTruncation ||
-        input.tools !== undefined ||
-        answerText.trim() === ""
-      ) {
-        throw completionError;
-      }
-      const continuationEvents = runtime.run(
-        {
-          ...runInput,
-          userPrompt:
-            input.userPrompt +
-            "\n\n（你上次的输出因长度限制被截断。已输出的部分内容如下，" +
-            "请只从断点继续输出剩余部分：不要重复已输出内容、不要加解释、不要重新开头。）\n" +
-            answerText,
-        },
-        signal,
-      );
-      for await (const event of continuationEvents) {
-        if (event.kind === "textDelta") {
-          answerText += event.deltaText;
+    /**
+     * 长度截断有界续跑（上限 2 次，共最多 3 次模型请求）：
+     * - OpenAI 系返回 runFinished(error) 且 detail 带 provider-output-truncated marker；
+     * - Anthropic / Gemini 抛 stop_reason=max_tokens / finishReason=MAX_TOKENS；
+     * - 续跑关闭工具只收文本断点拼接；已发出工具调用的段不续跑（避免副作用重放）。
+     * 超上限仍截断则抛错，由外层按回合失败落 blocked。
+     */
+    const maxLengthContinuations = 2;
+    let continuationCount = 0;
+    let isTruncated =
+      (lastFinishDetail !== null && isLengthTruncationText(lastFinishDetail)) ||
+      (completionError !== null &&
+        isLengthTruncationText(
+          completionError instanceof Error ? completionError.message : String(completionError),
+        ));
+    if (completionError !== null && !isTruncated) {
+      throw completionError;
+    }
+    while (isTruncated && segmentToolCallCount === 0 && continuationCount < maxLengthContinuations) {
+      continuationCount += 1;
+      const charsBefore = answerText.length;
+      const note =
+        `[长度续跑] 第 ${String(continuationCount)} 次续跑，截断时已产出 ${String(charsBefore)} 字符`;
+      if (input.onLengthContinuationNote !== undefined) {
+        try {
+          await input.onLengthContinuationNote(note);
+        } catch {
+          // 诊断落盘失败不阻塞续跑
         }
       }
+      const continuationPrompt =
+        input.userPrompt +
+        "\n\n（你上次的输出因长度限制被截断。已输出的部分内容如下，" +
+        "请只从断点继续输出剩余部分：不要重复已输出内容、不要加解释、不要重新开头；" +
+        "若尚未产出正文，请精简思考直接给出完整结果。）\n" +
+        answerText;
+      let piece = "";
+      let contFinishDetail: string | null = null;
+      let contToolCalls = 0;
+      let contError: unknown = null;
+      try {
+        const continuationEvents = runtime.run(
+          {
+            ...runInput,
+            availableToolDescriptors: [],
+            maxLoopIterations: 1,
+            userPrompt: continuationPrompt,
+          },
+          signal,
+        );
+        for await (const event of continuationEvents) {
+          if (event.kind === "textDelta") {
+            piece += event.deltaText;
+          } else if (event.kind === "toolCallRequested") {
+            contToolCalls += 1;
+          } else if (event.kind === "runFinished") {
+            contFinishDetail = event.detail;
+          }
+        }
+      } catch (error) {
+        contError = error;
+      }
+      answerText += piece;
+      segmentToolCallCount = contToolCalls;
+      completionError = contError;
+      isTruncated =
+        (contFinishDetail !== null && isLengthTruncationText(contFinishDetail)) ||
+        (contError !== null &&
+          isLengthTruncationText(contError instanceof Error ? contError.message : String(contError)));
+      if (contError !== null && !isTruncated) {
+        throw contError;
+      }
+    }
+    if (isTruncated) {
+      throw new DomainError(
+        "provider-protocol-error",
+        `输出因 finish_reason=length（长度上限）被截断，经 ${String(maxLengthContinuations)} 次续跑后仍未完成。`,
+      );
     }
     /**
      * answerText 只承载模型最终输出的文本：模型只输出工具调用、没有最终文本时返回空串，
@@ -6571,6 +6637,8 @@ export class MainController {
        * 否则持久主 Agent 会总览到进程 cwd（安装目录）。
        */
       readonly workspaceRootPath?: string;
+      /** 长度截断续跑诊断回调（透传给 runAgentPlanningTurn）。 */
+      readonly onLengthContinuationNote?: (note: string) => Promise<void> | void;
     } = {},
   ): Promise<{
     readonly answerText: string;
@@ -6778,6 +6846,9 @@ export class MainController {
       ...(identityInput.interjectionSource === undefined
         ? {}
         : { interjectionSource: identityInput.interjectionSource }),
+      ...(identityInput.onLengthContinuationNote === undefined
+        ? {}
+        : { onLengthContinuationNote: identityInput.onLengthContinuationNote }),
       userPrompt:
         identityInput.conversationContext === undefined
           ? message
@@ -7239,9 +7310,26 @@ export class MainController {
       artifactWorkspaceRootPath:
         this.missionWorkspaceRootPaths.get(missionId) ?? this.options.artifactWorkspaceRootPath,
       contextPromptProvider: this.options.contextPromptProvider,
+      // 包装上下文中心任务种子：把本 mission 的 assignedFileList / executionPath 一并交给种子（覆盖 0 工具任务）。
       ...(this.options.centralTaskContextProvider === undefined
         ? {}
-        : { centralTaskContextProvider: this.options.centralTaskContextProvider }),
+        : {
+            centralTaskContextProvider: async (
+              input: Parameters<
+                NonNullable<MissionOrchestratorOptions["centralTaskContextProvider"]>
+              >[0],
+            ): Promise<string | null> => {
+              const provider = this.options.centralTaskContextProvider;
+              if (provider === undefined) return null;
+              const assignedFileList = this.missionAssignedFileLists.get(missionId);
+              const executionPath = this.missionExecutionPaths.get(missionId);
+              return provider({
+                ...input,
+                ...(assignedFileList === undefined ? {} : { assignedFileList }),
+                ...(executionPath === undefined ? {} : { executionPath }),
+              });
+            },
+          }),
       ...(this.options.coordinationContextDeliveryPort === undefined
         ? {}
         : { coordinationContextDeliveryPort: this.options.coordinationContextDeliveryPort }),
@@ -7564,9 +7652,26 @@ export class MainController {
       artifactWorkspaceRootPath:
         this.missionWorkspaceRootPaths.get(missionId) ?? this.options.artifactWorkspaceRootPath,
       contextPromptProvider: this.options.contextPromptProvider,
+      // 包装上下文中心任务种子：把本 mission 的 assignedFileList / executionPath 一并交给种子（覆盖 0 工具任务）。
       ...(this.options.centralTaskContextProvider === undefined
         ? {}
-        : { centralTaskContextProvider: this.options.centralTaskContextProvider }),
+        : {
+            centralTaskContextProvider: async (
+              input: Parameters<
+                NonNullable<MissionOrchestratorOptions["centralTaskContextProvider"]>
+              >[0],
+            ): Promise<string | null> => {
+              const provider = this.options.centralTaskContextProvider;
+              if (provider === undefined) return null;
+              const assignedFileList = this.missionAssignedFileLists.get(missionId);
+              const executionPath = this.missionExecutionPaths.get(missionId);
+              return provider({
+                ...input,
+                ...(assignedFileList === undefined ? {} : { assignedFileList }),
+                ...(executionPath === undefined ? {} : { executionPath }),
+              });
+            },
+          }),
       ...(this.options.coordinationContextDeliveryPort === undefined
         ? {}
         : { coordinationContextDeliveryPort: this.options.coordinationContextDeliveryPort }),

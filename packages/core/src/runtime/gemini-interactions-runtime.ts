@@ -47,8 +47,8 @@ export const GEMINI_API_VERSION_PATH_VALUE = GEMINI_INTERACTIONS_API_VERSION;
 /** 运行时协议版本（记录到 provider 注册；与 URL 中的 API 版本区分）。 */
 export const GEMINI_INTERACTIONS_RUNTIME_PROTOCOL_VERSION =
   "generate-content/stream-tools-2026-12-22";
-/** `generationConfig.maxOutputTokens` 的保守默认上限。 */
-export const GEMINI_DEFAULT_MAX_OUTPUT_TOKENS = 4_096;
+/** `generationConfig.maxOutputTokens` 兜底默认：账户级 maxTokens 配置优先（8192 为在役 Gemini 模型安全下限）。 */
+export const GEMINI_DEFAULT_MAX_OUTPUT_TOKENS = 8_192;
 
 export interface GeminiInteractionsRuntimeOptions {
   baseUrl: string;

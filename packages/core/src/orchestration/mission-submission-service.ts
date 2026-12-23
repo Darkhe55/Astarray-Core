@@ -17,6 +17,7 @@ import {
   type MissionTaskIdempotencyEntry,
 } from "./mission-task-registry.js";
 import type { MissionOrigin } from "./mission-manager.js";
+import type { InstructionWindowQueuedSubmission } from "./instruction-window-dispatch-service.js";
 
 export type MissionSubmissionTaskStatus =
   | "accepted"
@@ -35,6 +36,7 @@ export interface MissionTaskRecordData {
   revision: number;
   instructionLink: { instructionIdentifier: string; instructionRevision: number } | null;
   queuedPrompt: string | null;
+  queuedSubmission?: InstructionWindowQueuedSubmission;
 }
 
 export interface MissionSubmissionResultData {
@@ -265,6 +267,49 @@ export class MissionSubmissionService {
 
     const admission = await ports.admitInstruction(input);
     if (admission.kind === "queued") {
+      // 排队只存 prompt 会在补位时丢全部上下文；同步保存提交快照（undefined 字段不写入）。
+      const queuedSubmission: InstructionWindowQueuedSubmission = {
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { projectIdentifier: input.projectIdentifier }),
+        ...(input.conversationIdentifier === undefined
+          ? {}
+          : { conversationIdentifier: input.conversationIdentifier }),
+        ...(input.workspaceRootPath === undefined
+          ? {}
+          : { workspaceRootPath: input.workspaceRootPath }),
+        ...(input.origin === undefined ? {} : { origin: input.origin }),
+        ...(input.responsibleSecondaryAgentInstanceId === undefined
+          ? {}
+          : { responsibleSecondaryAgentInstanceId: input.responsibleSecondaryAgentInstanceId }),
+        ...(input.assignedFileList === undefined
+          ? {}
+          : { assignedFileList: input.assignedFileList }),
+        ...(input.executionPath === undefined
+          ? {}
+          : { executionPath: input.executionPath }),
+        ...(input.targetAgentInstanceIdentifier === undefined
+          ? {}
+          : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
+        ...(input.targetAgentDisplayName === undefined
+          ? {}
+          : { targetAgentDisplayName: input.targetAgentDisplayName }),
+        ...(input.targetAgentHierarchyLevel === undefined
+          ? {}
+          : { targetAgentHierarchyLevel: input.targetAgentHierarchyLevel }),
+        ...(input.targetAgentParentIdentifier === undefined
+          ? {}
+          : { targetAgentParentIdentifier: input.targetAgentParentIdentifier }),
+        ...(input.allowedToolNames === undefined
+          ? {}
+          : { allowedToolNames: input.allowedToolNames }),
+        ...(input.thinkingIntensity === undefined
+          ? {}
+          : { thinkingIntensity: input.thinkingIntensity }),
+        ...(input.goalIdentifier === undefined
+          ? {}
+          : { goalIdentifier: input.goalIdentifier }),
+      };
       const queuedRecord: MissionTaskRecordData = {
         sessionId: input.sessionId,
         missionIdentifier: null,
@@ -273,6 +318,7 @@ export class MissionSubmissionService {
         revision: 0,
         instructionLink: admission.link,
         queuedPrompt: input.prompt,
+        queuedSubmission,
       };
       ports.registerTaskRecord(input.taskIdentifier, queuedRecord);
       ports.markTaskQueued(input.taskIdentifier);

@@ -5559,7 +5559,12 @@ const contextPromptProvider = async (input: Parameters<ContextPromptProvider>[0]
   return assembled;
 };
 const controller = new MainController({
-    centralTaskContextProvider: async ({ agentInstanceId, task }) => {
+    centralTaskContextProvider: async ({
+      agentInstanceId,
+      task,
+      assignedFileList,
+      executionPath,
+    }) => {
       try {
         const store = new CentralTaskStore({ stateDirectory });
         const ownerAgentInstanceId = agentInstanceId;
@@ -5576,6 +5581,8 @@ const controller = new MainController({
             publisherId: task.publishedByRecipientId ?? "unknown-publisher",
             priorityTier: task.priorityTier ?? 0,
             dependsOn: task.dependsOn,
+            ...(assignedFileList === undefined ? {} : { assignedFileList: [...assignedFileList] }),
+            ...(executionPath === undefined ? {} : { executionPath }),
           },
         });
         const document = await store.read(ownerAgentInstanceId, sequenceId);

@@ -42,6 +42,7 @@ export interface MainAgentFacetRuntime {
         cancellationSignal?: AbortSignal;
         interjectionSource?: InterjectionPort;
         planningLayer?: PlanningLayer;
+        onLengthContinuationNote?: (note: string) => Promise<void> | void;
       },
     ): Promise<{
       readonly answerText: string;
@@ -189,6 +190,8 @@ async runMainAgentDecision(input: {
     readonly planningLayer?: PlanningLayer;
     /** 2026-12-21（V6 验收 P0）：本回合任务级执行根（控制面工具解析用）。 */
     readonly workspaceRootPath?: string;
+    /** 长度截断续跑诊断回调。 */
+    readonly onLengthContinuationNote?: (note: string) => Promise<void> | void;
   }): Promise<{
     readonly answerText: string;
     readonly toolEvents: ReadonlyArray<{
@@ -225,6 +228,9 @@ async runMainAgentDecision(input: {
         ? {}
         : { interjectionSource: input.interjectionSource }),
       ...(input.planningLayer === undefined ? {} : { planningLayer: input.planningLayer }),
+      ...(input.onLengthContinuationNote === undefined
+        ? {}
+        : { onLengthContinuationNote: input.onLengthContinuationNote }),
     });
   }
 

@@ -10,6 +10,26 @@
  * 本服务不读盘、不联网，只用注入的存储与端口。
  */
 import { createHash } from "node:crypto";
+import type { MissionOrigin } from "./mission-manager.js";
+import type { DelegatedThinkingIntensity } from "./delegated-tool-scope.js";
+
+/** 窗口满排队时保存的完整提交上下文快照（undefined 字段不写入，出队后原样恢复给控制器）。 */
+export interface InstructionWindowQueuedSubmission {
+  readonly projectIdentifier?: string;
+  readonly conversationIdentifier?: string;
+  readonly workspaceRootPath?: string;
+  readonly origin?: MissionOrigin;
+  readonly responsibleSecondaryAgentInstanceId?: string;
+  readonly assignedFileList?: ReadonlyArray<string>;
+  readonly executionPath?: string;
+  readonly targetAgentInstanceIdentifier?: string;
+  readonly targetAgentDisplayName?: string;
+  readonly targetAgentHierarchyLevel?: number;
+  readonly targetAgentParentIdentifier?: string | null;
+  readonly allowedToolNames?: ReadonlyArray<string>;
+  readonly thinkingIntensity?: DelegatedThinkingIntensity;
+  readonly goalIdentifier?: string;
+}
 
 export interface InstructionWindowStorePort {
   admitInstruction(input: {
@@ -39,6 +59,7 @@ export interface InstructionWindowTaskRecord {
   revision: number;
   instructionLink: { instructionIdentifier: string; instructionRevision: number } | null;
   queuedPrompt: string | null;
+  queuedSubmission?: InstructionWindowQueuedSubmission;
   summaryPreview: string | null;
 }
 
@@ -59,7 +80,11 @@ export interface InstructionWindowDispatchPorts {
   emitTaskStatus(event: { taskIdentifier: string; status: string; revision: number }): void;
   emitTaskFinished(event: { taskIdentifier: string; status: string; revision: number }): void;
   startTaskMonitor(taskIdentifier: string): void;
-  submitPrompt(input: { prompt: string; sessionId: string }): Promise<string>;
+  submitPrompt(input: {
+    prompt: string;
+    sessionId: string;
+    queuedSubmission?: InstructionWindowQueuedSubmission;
+  }): Promise<string>;
   acquireDispatchLock(): boolean;
   releaseDispatchLock(): void;
 }
@@ -167,11 +192,14 @@ export class InstructionWindowDispatchService {
       const record = this.ports.findTaskRecord(nextTaskIdentifier);
       if (record === undefined || record.queuedPrompt === null) return;
       const prompt = record.queuedPrompt;
+      const queuedSubmission = record.queuedSubmission;
       record.queuedPrompt = null;
+      delete record.queuedSubmission;
       try {
         const missionIdentifier = await this.ports.submitPrompt({
           prompt,
           sessionId: record.sessionId,
+          ...(queuedSubmission === undefined ? {} : { queuedSubmission }),
         });
         record.missionIdentifier = missionIdentifier;
         if (record.instructionLink !== null) {

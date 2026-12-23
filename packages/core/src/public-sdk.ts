@@ -345,6 +345,7 @@ import {
   type InstructionWindowStorePort,
   type InstructionWindowTaskRecord,
 } from "./orchestration/instruction-window-dispatch-service.js";
+import type { InstructionWindowQueuedSubmission } from "./orchestration/instruction-window-dispatch-service.js";
 import {
   TaskStatusMonitorService,
   type TaskMonitorRecord,
@@ -1944,6 +1945,7 @@ interface TaskRecord {
   instructionLink: { instructionIdentifier: string; instructionRevision: number } | null;
   /** SMART-01：排队中的任务需要保留原始提示词，释放槽位后才派发。 */
   queuedPrompt: string | null;
+  queuedSubmission?: InstructionWindowQueuedSubmission;
 }
 
 /**
@@ -4604,10 +4606,55 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           startTaskMonitor: (taskIdentifier: string) => {
             this.startTaskMonitor(taskIdentifier);
           },
-          submitPrompt: async (input) =>
-            await this.runtime.controller.handleUserMessage(input.prompt, {
+          submitPrompt: async (input) => {
+            const snapshot = input.queuedSubmission;
+            // 与 submitPromptToController 同一展开口径：把排队快照恢复进 handleUserMessage。
+            const agentIdentityProfile =
+              snapshot?.targetAgentInstanceIdentifier === undefined
+                ? undefined
+                : {
+                    agentInstanceIdentifier: snapshot.targetAgentInstanceIdentifier,
+                    displayName: snapshot.targetAgentDisplayName ?? null,
+                    hierarchyLevel: snapshot.targetAgentHierarchyLevel ?? 1,
+                    parentAgentInstanceIdentifier: snapshot.targetAgentParentIdentifier ?? null,
+                    isUserCreated: (snapshot.targetAgentParentIdentifier ?? null) === null,
+                  };
+            return await this.runtime.controller.handleUserMessage(input.prompt, {
               sessionIdentifier: input.sessionId,
-            }),
+              ...(snapshot?.allowedToolNames === undefined
+                ? {}
+                : { requestedDelegatedToolNames: snapshot.allowedToolNames }),
+              ...(snapshot?.thinkingIntensity === undefined
+                ? {}
+                : { thinkingIntensity: snapshot.thinkingIntensity }),
+              ...(snapshot?.projectIdentifier === undefined
+                ? {}
+                : { projectIdentifier: snapshot.projectIdentifier }),
+              ...(snapshot?.conversationIdentifier === undefined
+                ? {}
+                : { conversationIdentifier: snapshot.conversationIdentifier }),
+              ...(snapshot?.workspaceRootPath === undefined
+                ? {}
+                : { workspaceRootPath: snapshot.workspaceRootPath }),
+              ...(snapshot?.targetAgentInstanceIdentifier === undefined
+                ? {}
+                : { targetAgentInstanceIdentifier: snapshot.targetAgentInstanceIdentifier }),
+              ...(snapshot?.goalIdentifier === undefined
+                ? {}
+                : { goalIdentifier: snapshot.goalIdentifier }),
+              ...(snapshot?.origin === undefined ? {} : { origin: snapshot.origin }),
+              ...(snapshot?.responsibleSecondaryAgentInstanceId === undefined
+                ? {}
+                : { responsibleSecondaryAgentInstanceId: snapshot.responsibleSecondaryAgentInstanceId }),
+              ...(snapshot?.assignedFileList === undefined
+                ? {}
+                : { assignedFileList: snapshot.assignedFileList }),
+              ...(snapshot?.executionPath === undefined
+                ? {}
+                : { executionPath: snapshot.executionPath }),
+              ...(agentIdentityProfile === undefined ? {} : { agentIdentityProfile }),
+            });
+          },
           acquireDispatchLock: () => {
             if (this.isDispatchingQueuedTask) return false;
             this.isDispatchingQueuedTask = true;
@@ -6869,6 +6916,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly planningLayer?: PlanningLayer;
     /** 2026-12-21（V6 验收 P0）：本回合任务级执行根（控制面工具解析用）。 */
     readonly workspaceRootPath?: string;
+    /** 长度截断续跑诊断回调。 */
+    readonly onLengthContinuationNote?: (note: string) => Promise<void> | void;
   }): Promise<{
     readonly answerText: string;
     readonly toolEvents: ReadonlyArray<{
@@ -7332,6 +7381,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       readonly text: string;
       readonly kind: "answer" | "progress" | "ack";
     }> = [];
+    const lengthContinuationNotes: string[] = [];
     const conversationContext = await this.loadConversationContext(
       input.conversationIdentifier,
       input.projectIdentifier,
@@ -7355,6 +7405,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       planningLayer,
       onInterimReply: async (reply) => {
         interimReplies.push(reply);
+      },
+      onLengthContinuationNote: (note) => {
+        lengthContinuationNotes.push(note);
       },
     });
     const raw = decision.answerText.trim();
@@ -7386,6 +7439,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             ? {}
             : { agentInstanceId: input.targetAgentInstanceIdentifier }),
           planningLayer,
+          onLengthContinuationNote: (note) => {
+            lengthContinuationNotes.push(note);
+          },
         }),
     });
     if (delegationOutcome.groups.length === 0) {
@@ -7417,6 +7473,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           delegationOutcome.correctionDiagnostic,
         );
       }
+      for (const note of lengthContinuationNotes) {
+        await this.appendLengthContinuationRunHistory(reply.missionIdentifier, note);
+      }
       return { kind: "reply", ...reply, replyText: plainReplyText };
     }
     const dispatched = await this.dispatchMainAgentGroups(input, delegationOutcome.groups);
@@ -7446,6 +7505,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         summary.missionIdentifier,
         delegationOutcome.correctionDiagnostic,
       );
+    }
+    for (const note of lengthContinuationNotes) {
+      await this.appendLengthContinuationRunHistory(summary.missionIdentifier, note);
     }
     // 子 mission 在父摘要之前创建，拿到父 mission id 后补登关系并核对一次全终态（含 blocked/failed/cancelled）。
     await this.runtime.controller.registerDelegatedChildrenAndCheckSummary(
@@ -7602,6 +7664,34 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           kind: "model-note",
           recordedAtIso: new Date().toISOString(),
           payloadJson: JSON.stringify({ text: diagnosticText }),
+        },
+      })
+      .catch(() => undefined);
+  }
+
+  private lengthContinuationNoteSequence = 0;
+
+  private async appendLengthContinuationRunHistory(
+    missionIdentifier: string,
+    noteText: string,
+  ): Promise<void> {
+    if (this.stateDirectory === null) return;
+    this.lengthContinuationNoteSequence += 1;
+    const nowIso = new Date().toISOString();
+    await new RunHistoryStore({ baseDirectory: this.stateDirectory })
+      .appendEvent({
+        missionIdentifier,
+        event: {
+          eventIdentifier:
+            "length-continuation:" +
+            missionIdentifier +
+            ":" +
+            nowIso +
+            ":" +
+            String(this.lengthContinuationNoteSequence),
+          kind: "model-note",
+          recordedAtIso: nowIso,
+          payloadJson: JSON.stringify({ text: noteText }),
         },
       })
       .catch(() => undefined);
@@ -7986,6 +8076,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       status: "done",
       statusUpdatedAtIso: nowIso,
     });
+    // summary 已落 done（run-history 先于 summary 落盘）后发布主回合终态事件，供订阅方触发对账。
+    this.emit({
+      eventType: "main-turn-finished",
+      missionIdentifier: input.missionIdentifier,
+      status: "done",
+      revision: 1,
+      idempotencyId: this.nextEventIdempotencyId(),
+    });
   }
 
   /**
@@ -8025,6 +8123,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...summary,
       status: "blocked",
       statusUpdatedAtIso: nowIso,
+    });
+    // 先落 run-history 与 blocked summary，再发 blocked 终态事件（与 done 收尾同一可读信号纪律）。
+    this.emit({
+      eventType: "main-turn-finished",
+      missionIdentifier,
+      status: "blocked",
+      revision: 1,
+      idempotencyId: this.nextEventIdempotencyId(),
     });
   }
 
@@ -8206,6 +8312,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           : { agentInstanceId: input.targetAgentInstanceIdentifier }),
         planningLayer,
         cancellationSignal: abortController.signal,
+        onLengthContinuationNote: (note) =>
+          this.appendLengthContinuationRunHistory(missionIdentifier, note),
         /** G4：插话源——回合进行中的用户话语在模型调用前安全点补入上下文末尾。 */
         interjectionSource: interjectionQueue,
         /**
@@ -8266,6 +8374,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               : { agentInstanceId: input.targetAgentInstanceIdentifier }),
             planningLayer,
             cancellationSignal: abortController.signal,
+            onLengthContinuationNote: (note) =>
+              this.appendLengthContinuationRunHistory(missionIdentifier, note),
           }),
       });
       const groups = delegationOutcome.groups;

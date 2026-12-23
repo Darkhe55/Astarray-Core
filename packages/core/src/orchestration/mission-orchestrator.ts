@@ -433,6 +433,9 @@ export interface MissionOrchestratorOptions {
   centralTaskContextProvider?: (input: {
     readonly agentInstanceId: string;
     readonly task: TaskDependencyNode;
+    readonly missionIdentifier: string;
+    readonly assignedFileList?: ReadonlyArray<string>;
+    readonly executionPath?: string;
   }) => Promise<string | null>;
   /** COORD-01-03 §5（审查报告 P1 第二步）：协调上下文投递端口（缺省不携带）。 */
   coordinationContextDeliveryPort?: CoordinationContextDeliveryPort;
@@ -1714,7 +1717,11 @@ export class MissionOrchestrator {
       this.options.centralTaskContextProvider === undefined
         ? null
         : await this.options
-            .centralTaskContextProvider({ agentInstanceId, task })
+            .centralTaskContextProvider({
+              agentInstanceId,
+              task,
+              missionIdentifier: missionId,
+            })
             .catch(() => null);
     const worker = this.buildWorkerAgent({
       agentInstanceId,
@@ -2523,6 +2530,35 @@ export class MissionOrchestrator {
       this.resumeCorrectionDirectivesByTask.set(taskId, directive);
       this.earlyStopObservationsByTask.delete(taskId);
       await this.dagScheduler.releaseTaskBackToPending(taskId).catch(() => null);
+      if (observation !== null && observation.outcomeDetail.includes("输出被长度截断")) {
+        const historyStore = this.options.workerFactories.runHistoryStore ?? null;
+        if (historyStore !== null) {
+          const nowIso = new Date().toISOString();
+          await historyStore
+            .appendEvent({
+              missionIdentifier: this.options.missionId,
+              event: {
+                eventIdentifier:
+                  "length-continuation:" +
+                  this.options.missionId +
+                  ":" +
+                  taskId +
+                  ":" +
+                  String(nextResumeAttempt) +
+                  ":" +
+                  nowIso,
+                kind: "model-note",
+                recordedAtIso: nowIso,
+                payloadJson: JSON.stringify({
+                  text:
+                    `[长度续跑] 第 ${String(nextResumeAttempt)} 次续跑，` +
+                    `截断时已产出 ${String(observation.producedTextLength)} 字符`,
+                }),
+              },
+            })
+            .catch(() => undefined);
+        }
+      }
       const diagnosisText =
         observation === null
           ? "输出提前结束"
@@ -2535,6 +2571,36 @@ export class MissionOrchestrator {
     }
     // 非早停续跑结局（成功或最终失败/阻塞）清除一次性纠偏指令，避免污染后续无关重派。
     this.resumeCorrectionDirectivesByTask.delete(taskId);
+    if (
+      (outcome.outcome === "failure" || outcome.outcome === "ambiguous") &&
+      this.options.isCheckpointResumeEnabled === true
+    ) {
+      const exhaustedObservation = this.earlyStopObservationsByTask.get(taskId) ?? null;
+      if (
+        exhaustedObservation !== null &&
+        exhaustedObservation.outcomeDetail.includes("输出被长度截断") &&
+        (this.resumeAttemptsByTask.get(taskId) ?? 0) >= 2
+      ) {
+        const historyStore = this.options.workerFactories.runHistoryStore ?? null;
+        if (historyStore !== null) {
+          const nowIso = new Date().toISOString();
+          await historyStore
+            .appendEvent({
+              missionIdentifier: this.options.missionId,
+              event: {
+                eventIdentifier:
+                  "length-continuation-exhausted:" + this.options.missionId + ":" + taskId,
+                kind: "model-note",
+                recordedAtIso: nowIso,
+                payloadJson: JSON.stringify({
+                  text: `[长度续跑] 已达续跑上限（2 次），本次仍截断时已产出 ${String(exhaustedObservation.producedTextLength)} 字符，任务转入失败收口`,
+                }),
+              },
+            })
+            .catch(() => undefined);
+        }
+      }
+    }
     switch (outcome.outcome) {
       case "success": {
         /**

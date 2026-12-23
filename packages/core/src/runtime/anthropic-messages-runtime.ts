@@ -47,8 +47,8 @@ export const ANTHROPIC_MESSAGES_PROTOCOL = ANTHROPIC_MESSAGES_PROTOCOL_NAME;
 export const ANTHROPIC_API_VERSION_HEADER_VALUE = ANTHROPIC_MESSAGES_API_VERSION;
 /** 运行时协议版本（记录到 provider 注册；与 API 版本区分：后者是请求头值）。 */
 export const ANTHROPIC_MESSAGES_RUNTIME_PROTOCOL_VERSION = "messages/stream-tools-2026-10-02";
-/** `max_tokens` 为 Anthropic 必填项；取一个足够完成受控改动的保守上限。 */
-export const ANTHROPIC_DEFAULT_MAX_TOKENS = 4_096;
+/** `max_tokens` 为 Anthropic 必填项：账户级 maxTokens 配置优先，协议默认仅作兜底（8192 为在役 Claude 模型安全下限）。 */
+export const ANTHROPIC_DEFAULT_MAX_TOKENS = 8_192;
 
 export interface AnthropicMessagesRuntimeOptions {
   baseUrl: string;

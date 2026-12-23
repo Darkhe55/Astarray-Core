@@ -163,7 +163,7 @@ describe("gemini-interactions 运行时：请求构造与鉴权", () => {
         ],
       },
     ]);
-    expect(call.body["generationConfig"]).toEqual({ maxOutputTokens: 4_096 });
+    expect(call.body["generationConfig"]).toEqual({ maxOutputTokens: 8_192 });
     expect(events).toContainEqual({ kind: "textDelta", deltaText: "好" });
     expect(events.at(-1)).toMatchObject({ kind: "runFinished", reason: "success" });
     expect(lifecycle.map((event) => event.kind)).toEqual(["dispatched", "acknowledged"]);

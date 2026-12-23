@@ -65,6 +65,12 @@ export type PublicAstarrayEvent = (
   | { eventType: "task-status"; taskIdentifier: string; status: PublicTaskStatus }
   | { eventType: "task-finished"; taskIdentifier: string; status: PublicTaskStatus }
   | {
+      /** 主回合（含自动汇总回合）终态通知：供 GUI 订阅触发回复对账。 */
+      eventType: "main-turn-finished";
+      missionIdentifier: string;
+      status: "done" | "blocked";
+    }
+  | {
       eventType: "budget-policy-updated";
       budgetPolicyRevision: number;
       configuredMaximumGlobalContextTokenCount: number;
