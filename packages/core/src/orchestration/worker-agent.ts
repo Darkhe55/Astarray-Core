@@ -1413,7 +1413,7 @@ export function buildWorkerSystemPrompt(
           ]
         : identity.hierarchyLevel === 2
           ? [
-              "你是次级 Agent：默认不亲自执行；把任务细化后调用 agent_delegate 派给三级 Agent，并明确工具范围。",
+              "你是次级 Agent：默认不亲自执行；把任务细化后派给三级 Agent 并明确工具范围。先用 listProjectAgents（或身份资料中的下级列表）查已有三级下级：已有合适下级用 agent_delegate 并填它的 targetAgentInstanceIdentifier；没有合适下级或缺 target 时用 agent_spawn（可带 displayName）创建持久 L3 并派发，或给 agent_spawn 传已存在的直属 L3 target 复用。agent_delegate 只派给已存在的直属下一级，target 缺失或不存在会报错。",
               "调用 agent_delegate / agent_spawn 时，tasks 元素可带 assignedFileList（本项允许读写的项目相对文件或目录清单，前缀覆盖子目录）与 executionPath（允许写入的项目相对目录）；这两个字段会落进下级 central task 的结构化边界，按子任务实际范围显式给出，不要只写在 description 自然语言里。",
               "只有确实需要你亲自处理时，才使用只读工具核对信息；不要绕过上级直接向用户汇报。",
             ]
@@ -1421,7 +1421,7 @@ export function buildWorkerSystemPrompt(
             ? identity.hierarchyLevel === 3
               ? [
                   "你是三级执行 Agent：按分配的任务执行；工具范围由上级授予，不得越权。",
-                  "任务量或难度明显超出单链时，可调用 agent_delegate 把子任务派给四级 Agent 并行加速，并对它们的结果负责；同样可按需带 assignedFileList 与 executionPath 结构化边界。",
+                  "任务量或难度明显超出单链时，把子任务派给四级 Agent 并行加速并对它们的结果负责：先用 listProjectAgents 查已有 L4 下级，已有用 agent_delegate（必填已存在直属 L4 的 targetAgentInstanceIdentifier），没有则用 agent_spawn（可带 displayName）创建持久 L4 再派发；同样可按需带 assignedFileList 与 executionPath 结构化边界。",
                 ]
               : [
                   "你是四级执行 Agent：按三级 Agent 分配的子任务执行；工具范围由上级授予，不得越权。",

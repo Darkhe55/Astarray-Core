@@ -6126,6 +6126,45 @@ const controller = new MainController({
           })),
       };
     },
+    /**
+     * agent_spawn 持久下级创建端口：与 mainAgentTooling.createSecondaryAgent 同语义
+     * （AgentProfileRegistry.register + AgentCreationRegistry.registerCreatedAgent 双写、
+     * 串行注册队列与创建登记幂等），层级取上级档案 hierarchyLevel + 1，项目继承上级。
+     */
+    spawnSubordinateAgent: async (input) => {
+      const parentProfile = await agentProfileRegistry.get(
+        input.parentAgentInstanceIdentifier,
+      );
+      if (parentProfile === null) {
+        throw new DomainError("invalid-task-chain", "创建持久下级失败：上级 Agent 档案不存在。");
+      }
+      const childLevel = parentProfile.hierarchyLevel + 1;
+      if (childLevel > 4) {
+        throw new DomainError(
+          "invalid-task-chain",
+          "委派链最深四级，拒绝创建五级或更深下级。",
+        );
+      }
+      const agentInstanceIdentifier = "agent-" + randomUUID().slice(0, 8);
+      const record = await agentProfileRegistry.register({
+        agentInstanceIdentifier,
+        projectIdentifier: parentProfile.projectIdentifier ?? null,
+        displayName: input.displayName.trim() || `L${String(childLevel)} 下级`,
+        hierarchyLevel: childLevel,
+        parentAgentInstanceIdentifier: input.parentAgentInstanceIdentifier,
+        modelIdentifier: parentProfile.modelIdentifier ?? null,
+      });
+      await agentCreationRegistry.registerCreatedAgent({
+        agentInstanceId: record.agentInstanceIdentifier,
+        createdByAgentInstanceId: input.parentAgentInstanceIdentifier,
+      });
+      return {
+        agentInstanceIdentifier: record.agentInstanceIdentifier,
+        displayName: record.displayName,
+        hierarchyLevel: record.hierarchyLevel,
+        projectIdentifier: record.projectIdentifier,
+      };
+    },
     mainAgentTooling: {
       getProjectOverview: async (input) => {
         /**

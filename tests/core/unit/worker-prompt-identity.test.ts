@@ -58,9 +58,12 @@ describe("任务执行模式身份提示词", () => {
       agentIdentityProfile: identity(2),
     });
     for (const prompt of [l1, l2]) {
-      expect(prompt).toContain("调用 agent_delegate 派给");
+      expect(prompt).toContain("agent_delegate");
       expect(prompt).not.toContain("agent.delegate");
       expect("agent_delegate").toMatch(/^[A-Za-z0-9_-]+$/u);
     }
+    // L2 分层提示区分 spawn（建持久下级）与 delegate（派给已有下级）两个合法工具名。
+    expect(l2).toContain("agent_spawn");
+    expect("agent_spawn").toMatch(/^[A-Za-z0-9_-]+$/u);
   });
 });

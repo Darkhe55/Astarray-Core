@@ -153,7 +153,7 @@ describe("B1：收件箱消息唤醒收件 agent", () => {
     let targetL2IdForTool = "";
     respond = (body, response, requestIndex) => {
       // 收件 Worker 请求以 system 里的次级身份标识区分（主 Agent 第 2 次请求也会回显工具参数里的 marker）。
-      if (!body.includes("listProjectAgents") && body.includes("INBOX_TASK_MARKER_详细任务内容")) {
+      if (!body.includes('"name":"listProjectAgents"') && body.includes("INBOX_TASK_MARKER_详细任务内容")) {
         writeSse(response, { content: "已处理任务包" }, "stop");
         return;
       }
@@ -208,13 +208,13 @@ describe("B1：收件箱消息唤醒收件 agent", () => {
         () =>
           requestBodies.some(
             (body) =>
-              !body.includes("listProjectAgents") &&
+              !body.includes('"name":"listProjectAgents"') &&
               body.includes("INBOX_TASK_MARKER_详细任务内容"),
           ),
         "收件 L2 Worker 向 Provider 发起处理请求",
       );
       const workerRequest = requestBodies.find(
-        (body) => !body.includes("listProjectAgents") && body.includes("INBOX_TASK_MARKER_详细任务内容"),
+        (body) => !body.includes('"name":"listProjectAgents"') && body.includes("INBOX_TASK_MARKER_详细任务内容"),
       );
       expect(workerRequest).toBeDefined();
       expect(workerRequest).toContain("agent_delegate");

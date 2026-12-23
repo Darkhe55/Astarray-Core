@@ -192,7 +192,7 @@ async function waitForCondition(check: () => Promise<boolean> | boolean, label: 
 }
 
 describe("P0-1：委派链与收件箱唤醒工作区根不落 process.cwd()", () => {
-  it("L2 经 agent_delegate 派 L3：L3 createProjectFile 落在项目根，central task 落 assignedFileList 与 executionPath", async () => {
+  it("L2 经 agent_spawn 创建并派 L3：L3 createProjectFile 落在项目根，central task 落 assignedFileList 与 executionPath", async () => {
     const stateDirectory = await makeTempDir("astarray-v11-l2l3-state-");
     const projectRoot = await makeTempDir("astarray-v11-l2l3-project-");
     const relativeReportPath = "outputs/v11-l2-l3-a/report.md";
@@ -204,10 +204,11 @@ describe("P0-1：委派链与收件箱唤醒工作区根不落 process.cwd()", (
       if (systemContent.includes("层级 L2")) {
         const hasDelegateToolResult = body.includes('"role":"tool"');
         if (!hasDelegateToolResult) {
-          return sseToolCall("agent_delegate", {
+          return sseToolCall("agent_spawn", {
             tasks: [
               {
                 description: "L3_CHILD_MARKER 写报告文件",
+                allowedToolNames: ["createProjectFile", "replyToTaskPublisher"],
                 assignedFileList: ["outputs/v11-l2-l3-a/report.md"],
                 executionPath: "outputs/v11-l2-l3-a",
               },
@@ -216,7 +217,7 @@ describe("P0-1：委派链与收件箱唤醒工作区根不落 process.cwd()", (
         }
         return sseText(completionMarker());
       }
-      // 其余请求即 L3 子任务 Worker（未指定目标 profile ⇒ 默认三级 Worker 身份）。
+      // 其余请求即 spawn 创建的持久 L3 子任务 Worker（带 L3 身份档案执行）。
       l3Iteration += 1;
       if (l3Iteration === 1) {
         return sseToolCall(
@@ -284,7 +285,7 @@ describe("P0-1：委派链与收件箱唤醒工作区根不落 process.cwd()", (
         await fs.stat(path.join(process.cwd(), relativeReportPath)).then(() => true).catch(() => false),
       ).toBe(false);
 
-      // L2 工具 schema 暴露 assignedFileList 与 executionPath。
+      // L2 工具 schema（agent_spawn 与 agent_delegate）均含 assignedFileList 与 executionPath。
       const l2RequestBody = server.bodies.find((body) => getSystemContent(body).includes("层级 L2"));
       const l2Tools = (JSON.parse(l2RequestBody!) as {
         tools?: Array<{ function?: { name?: string; parameters?: { properties?: { tasks?: { items?: { properties?: Record<string, unknown> } } } } } }>;

@@ -397,9 +397,13 @@ export interface MissionOrchestratorOptions {
   /** 2026-12-02（S4）：委托端口；次级/主 Agent 通过 agent_delegate 派发子任务。 */
   delegationPort?: {
     delegate(input: {
+      /** true = agent_spawn（创建/复用持久下级）；false/缺省 = agent_delegate（只派给已存在直属下一级）。 */
+      readonly spawn?: boolean;
       readonly tasks: ReadonlyArray<{
         readonly description: string;
         readonly targetAgentInstanceIdentifier?: string;
+        /** agent_spawn 新建持久下级时的显示名称（可选）。 */
+        readonly displayName?: string;
         readonly allowedToolNames?: ReadonlyArray<string>;
         /** 2026-12-15（P4）：上级按子任务难度自分配的思考强度（缺省 standard）。 */
         readonly thinkingIntensity?: DelegatedThinkingIntensity;
@@ -408,7 +412,11 @@ export interface MissionOrchestratorOptions {
         /** 子任务允许写入的项目相对目录。 */
         readonly executionPath?: string;
       }>;
-    }): Promise<{ readonly missionIdentifiers: ReadonlyArray<string> }>;
+    }): Promise<{
+      readonly missionIdentifiers: ReadonlyArray<string>;
+      readonly targetAgentInstanceIdentifiers?: ReadonlyArray<string>;
+      readonly createdAgentInstanceIdentifiers?: ReadonlyArray<string>;
+    }>;
     manage?(input: {
       readonly missionIdentifiers: ReadonlyArray<string>;
       readonly action: "cancel";
@@ -2069,7 +2077,7 @@ export class MissionOrchestrator {
             // 工具名只用 a-zA-Z0-9_-（下划线而非点号）：OpenAI/Anthropic 函数名校验拒绝点号。
             name: "agent_delegate",
             summary:
-              "把一个或多个子任务派发给下级 Agent；主 Agent 用它分派，次级 Agent 用它创建/派发三级 Agent，三级 Agent 用它创建四级 Agent 并行加速。",
+              "把子任务派给已存在的直属下一级 Agent（targetAgentInstanceIdentifier 必填，且必须指向已存在的直属下一级持久个体；尚无下级时请先用 agent_spawn 创建）。",
             category: "restricted" as const,
             mutationKind: "none" as const,
             backupPolicy: "not-required" as const,
@@ -2085,7 +2093,10 @@ export class MissionOrchestrator {
                     type: "object",
                     properties: {
                       description: { type: "string" },
-                      targetAgentInstanceIdentifier: { type: "string" },
+                      targetAgentInstanceIdentifier: {
+                        type: "string",
+                        description: "目标下级 Agent 实例标识（agent_delegate 必填且须已存在的直属下一级；agent_spawn 省略则新建持久下级，填入则复用该直属下级）。",
+                      },
                       allowedToolNames: { type: "array", items: { type: "string" } },
                       thinkingIntensity: {
                         type: "string",
@@ -2117,7 +2128,27 @@ export class MissionOrchestrator {
             {
               ...delegationDescriptor,
               name: "agent_spawn",
-              summary: "创建/派发一个下级 Agent 执行子任务；与 agent_delegate 共用受控委托通道。",
+              summary:
+                "创建持久下级并派发任务（或复用已存在的直属下一级）：不传 targetAgentInstanceIdentifier 时新建持久下级（parent=自己，可给 displayName）并派发；传已存在的直属下一级 target 时复用该下级并派发。",
+              inputSchema: {
+                ...delegationDescriptor.inputSchema,
+                properties: {
+                  ...delegationDescriptor.inputSchema.properties,
+                  tasks: {
+                    ...delegationDescriptor.inputSchema.properties.tasks,
+                    items: {
+                      ...delegationDescriptor.inputSchema.properties.tasks.items,
+                      properties: {
+                        ...delegationDescriptor.inputSchema.properties.tasks.items.properties,
+                        displayName: {
+                          type: "string",
+                          description: "新建持久下级时的显示名称（可选；省略时从 description 生成；仅新建时生效）。",
+                        },
+                      },
+                    },
+                  },
+                },
+              },
             },
             {
               ...delegationDescriptor,
@@ -2196,6 +2227,7 @@ export class MissionOrchestrator {
                     thinkingIntensity?: unknown;
                     assignedFileList?: unknown;
                     executionPath?: unknown;
+                    displayName?: unknown;
                   }>;
                 };
                 const tasks = (Array.isArray(parsed.tasks) ? parsed.tasks : [])
@@ -2207,6 +2239,7 @@ export class MissionOrchestrator {
                       thinkingIntensity?: unknown;
                       assignedFileList?: unknown;
                       executionPath?: unknown;
+                      displayName?: unknown;
                     } =>
                       typeof task.description === "string" && task.description.trim() !== "",
                   )
@@ -2239,6 +2272,9 @@ export class MissionOrchestrator {
                       task.executionPath.trim() !== ""
                         ? { executionPath: task.executionPath.trim() }
                         : {}),
+                      ...(typeof task.displayName === "string" && task.displayName.trim() !== ""
+                        ? { displayName: task.displayName.trim() }
+                        : {}),
                     };
                   });
                 if (tasks.length === 0) {
@@ -2250,11 +2286,22 @@ export class MissionOrchestrator {
                     isIdempotencyConfirmed: true,
                   };
                 }
-                const result = await delegationPort.delegate({ tasks });
+                const result = await delegationPort.delegate({
+                  spawn: toolName === "agent_spawn",
+                  tasks,
+                });
                 return {
                   kind: "success" as const,
                   callId,
-                  outputText: JSON.stringify({ missionIdentifiers: result.missionIdentifiers }),
+                  outputText: JSON.stringify({
+                    missionIdentifiers: result.missionIdentifiers,
+                    ...(result.targetAgentInstanceIdentifiers === undefined
+                      ? {}
+                      : { targetAgentInstanceIdentifiers: result.targetAgentInstanceIdentifiers }),
+                    ...(result.createdAgentInstanceIdentifiers === undefined
+                      ? {}
+                      : { createdAgentInstanceIdentifiers: result.createdAgentInstanceIdentifiers }),
+                  }),
                   isSideEffectFree: false,
                 };
               } catch (error) {

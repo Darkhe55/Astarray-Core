@@ -650,6 +650,21 @@ export interface MainControllerOptions {
   agentProfileResolver?: (
     agentInstanceIdentifier: string,
   ) => Promise<AgentIdentityProfile | null>;
+  /**
+   * 持久下级创建端口（agent_spawn 无 target 时调用）：在装配层写 AgentProfileRegistry +
+   * AgentCreationRegistry（hierarchyLevel=上级+1、parent=上级、createdBy=上级、项目继承上级）。
+   * 与主 Agent createSecondaryAgent 同一持久化语义，只是层级参数化（L2→L3、L3→L4）。
+   */
+  spawnSubordinateAgent?: (input: {
+    readonly parentAgentInstanceIdentifier: string;
+    readonly displayName: string;
+    readonly projectIdentifier?: string;
+  }) => Promise<{
+    readonly agentInstanceIdentifier: string;
+    readonly displayName: string;
+    readonly hierarchyLevel: number;
+    readonly projectIdentifier: string | null;
+  }>;
   /** 2026-12-03（S1）：主 Agent 控制面工具端口。 */
   mainAgentTooling?: {
     listAgents(input: { projectIdentifier?: string }): Promise<
@@ -6902,48 +6917,126 @@ export class MainController {
       readonlyToolNames: this.getMainAgentToolProjection(),
       delegationPort: {
         delegate: async (delegateInput) => {
-          const delegatorProfile = this.missionAgentIdentityProfiles.get(missionId) ?? null;
+          const mapDelegatorProfile = this.missionAgentIdentityProfiles.get(missionId) ?? null;
+          // 拉一次完整档案以拿到最新 delegates 直属下级列表（mission 内存档案可能是 submitTask 精简版）。
+          const delegatorProfile =
+            mapDelegatorProfile !== null
+              ? ((await this.options.agentProfileResolver?.(
+                    mapDelegatorProfile.agentInstanceIdentifier,
+                  ).catch(() => null)) ?? mapDelegatorProfile)
+              : null;
+          if (delegatorProfile === null) {
+            throw new DomainError(
+              "invalid-task-chain",
+              "当前 mission 缺少发起者身份档案，无法执行持久下级创建/委派。",
+            );
+          }
+          const delegatorId = delegatorProfile.agentInstanceIdentifier;
+          const expectedChildLevel = delegatorProfile.hierarchyLevel + 1;
+          if (expectedChildLevel > 4) {
+            throw new DomainError(
+              "invalid-task-chain",
+              `委派链最深四级，L${String(delegatorProfile.hierarchyLevel)} 不可再创建下级。`,
+            );
+          }
+          const delegatesAtLevel = (delegatorProfile.delegates ?? []).filter(
+            (entry) => entry.hierarchyLevel === expectedChildLevel,
+          );
+          const existingListHint =
+            delegatesAtLevel.length === 0
+              ? `（当前尚无已登记的直属 L${String(expectedChildLevel)} 下级）`
+              : `（现有直属下级：${delegatesAtLevel.map((entry) => entry.agentInstanceIdentifier).join("、")}）`;
+          const isDirectChildProfile = (
+            candidate: AgentIdentityProfile | null,
+          ): candidate is AgentIdentityProfile =>
+            candidate !== null &&
+            candidate.hierarchyLevel === expectedChildLevel &&
+            candidate.parentAgentInstanceIdentifier === delegatorId;
+
           const missionIdentifiers: string[] = [];
+          const targetAgentInstanceIdentifiers: string[] = [];
+          const createdAgentInstanceIdentifiers: string[] = [];
           for (const task of delegateInput.tasks) {
-            const profile =
-              task.targetAgentInstanceIdentifier === undefined ||
-              this.options.agentProfileResolver === undefined
-                ? null
-                : await this.options.agentProfileResolver(
-                    task.targetAgentInstanceIdentifier,
-                  ).catch(() => null);
-            /**
-             * 2026-12-15（P2）：三级（及以下）委派链**只允许指向下一级**。
-             * 三级 ⇒ 四级；不得越级回派或平级互派。主/次级保持既有行为。
-             */
-            if (
-              delegatorProfile !== null &&
-              delegatorProfile.hierarchyLevel >= 3 &&
-              profile !== null &&
-              profile.hierarchyLevel !== delegatorProfile.hierarchyLevel + 1
-            ) {
-              throw new DomainError(
-                "invalid-task-chain",
-                "L" +
-                  String(delegatorProfile.hierarchyLevel) +
-                  " Agent 只能派发给 L" +
-                  String(delegatorProfile.hierarchyLevel + 1) +
-                  " Agent（目标实际为 L" +
-                  String(profile.hierarchyLevel) +
-                  "）。",
-              );
+            let profile: AgentIdentityProfile | null = null;
+            const targetInputId = task.targetAgentInstanceIdentifier?.trim() ?? "";
+            if (delegateInput.spawn === true) {
+              /**
+               * agent_spawn：无 target ⇒ 创建新的持久下一级（parent=发起者，createdBy=发起者）；
+               * 有 target ⇒ 复用已存在的直属下一级（不重复建档）；target 无效则如实报错，不偷偷另建或退化临时 Worker。
+               */
+              if (targetInputId !== "") {
+                profile =
+                  (await this.options.agentProfileResolver?.(targetInputId).catch(() => null)) ??
+                  null;
+                if (!isDirectChildProfile(profile)) {
+                  throw new DomainError(
+                    "invalid-task-chain",
+                    `agent_spawn 指定的 target（${targetInputId}）不存在或不是当前 Agent 的直属 L${String(expectedChildLevel)} 下级；如需新建持久下级请省略 targetAgentInstanceIdentifier 并用 displayName 给名称。`,
+                  );
+                }
+              } else {
+                if (this.options.spawnSubordinateAgent === undefined) {
+                  throw new DomainError(
+                    "invalid-task-chain",
+                    "agent_spawn 持久下级创建端口未装配，拒绝退化为临时 Worker。",
+                  );
+                }
+                const displayName =
+                  task.displayName !== undefined && task.displayName.trim() !== ""
+                    ? task.displayName.trim()
+                    : task.description.trim().slice(0, 20) || `L${String(expectedChildLevel)} 下级`;
+                const spawned = await this.options.spawnSubordinateAgent({
+                  parentAgentInstanceIdentifier: delegatorId,
+                  displayName,
+                  ...(this.missionProjectIdentifiers.get(missionId) === undefined
+                    ? {}
+                    : { projectIdentifier: this.missionProjectIdentifiers.get(missionId) as string }),
+                });
+                profile =
+                  (await this.options.agentProfileResolver?.(spawned.agentInstanceIdentifier).catch(
+                    () => null,
+                  )) ?? {
+                    agentInstanceIdentifier: spawned.agentInstanceIdentifier,
+                    displayName: spawned.displayName,
+                    hierarchyLevel: spawned.hierarchyLevel,
+                    parentAgentInstanceIdentifier: delegatorId,
+                    isUserCreated: false,
+                  };
+                createdAgentInstanceIdentifiers.push(spawned.agentInstanceIdentifier);
+              }
+            } else {
+              /**
+               * agent_delegate：只派给已存在的直属下一级。target 缺失/不存在/非直属下一级一律明确报错，
+               * 引导先用 agent_spawn 或从现有直属下级里选；不静默落成 mission 级临时 Worker。
+               */
+              if (targetInputId === "") {
+                throw new DomainError(
+                  "invalid-task-chain",
+                  `agent_delegate 只派给已存在的直属下一级，必须提供 targetAgentInstanceIdentifier${existingListHint}；尚无下级请先调用 agent_spawn 创建持久 L${String(expectedChildLevel)}。`,
+                );
+              }
+              profile =
+                (await this.options.agentProfileResolver?.(targetInputId).catch(() => null)) ??
+                null;
+              if (!isDirectChildProfile(profile)) {
+                throw new DomainError(
+                  "invalid-task-chain",
+                  `agent_delegate 的目标（${targetInputId}）不存在或不是当前 Agent 的直属下一级 L${String(expectedChildLevel)}${existingListHint}；请先调用 agent_spawn 创建持久下级，或把 targetAgentInstanceIdentifier 改为现有直属下级标识。`,
+                );
+              }
             }
+            if (profile === null) {
+              throw new DomainError("invalid-task-chain", "下级身份档案解析失败，未派发任务。");
+            }
+            const resolvedTargetId = profile.agentInstanceIdentifier;
             const childMissionIdentifier = await this.handleUserMessage(task.description, {
               /**
-               * COMM-ENVELOPE P0（2026-12-17）：这是上级 Agent 的派发，不是用户消息 ——
-               * prompt 是上级扩充后的指令，来源必须如实落盘，否则呈现层会把它
-               * 渲染成「用户本人发送」（真实用户实测错位）。
+               * COMM-ENVELOPE P0：这是上级 Agent 的派发，不是用户消息 ——
+               * prompt 是上级扩充后的指令，来源必须如实落盘。
                */
               origin: {
                 kind: "agent-delegation",
-                ...(delegatorProfile === null
-                  ? {}
-                  : { agentInstanceId: delegatorProfile.agentInstanceIdentifier }),
+                agentInstanceId: delegatorId,
               },
               ...(this.missionProjectIdentifiers.get(missionId) === undefined
                 ? {}
@@ -6951,9 +7044,7 @@ export class MainController {
               ...(this.missionSessionIdentifiers.get(missionId) === undefined
                 ? {}
                 : { sessionIdentifier: this.missionSessionIdentifiers.get(missionId) }),
-              ...(task.targetAgentInstanceIdentifier === undefined
-                ? {}
-                : { targetAgentInstanceIdentifier: task.targetAgentInstanceIdentifier }),
+              targetAgentInstanceIdentifier: resolvedTargetId,
               ...(task.thinkingIntensity === undefined
                 ? {}
                 : { thinkingIntensity: task.thinkingIntensity }),
@@ -6970,28 +7061,31 @@ export class MainController {
               ...(task.executionPath !== undefined && task.executionPath.trim() !== ""
                 ? { executionPath: task.executionPath.trim() }
                 : {}),
-              ...(profile === null
-                ? {}
-                : {
-                    agentIdentityProfile: {
-                      ...profile,
-                      allowedToolNames: resolveDelegatedToolScope({
-                        hierarchyLevel: profile.hierarchyLevel,
-                        ...(task.allowedToolNames === undefined
-                          ? {}
-                          : { requestedToolNames: task.allowedToolNames }),
-                        readonlyToolNames: toolNamesAllowedByDefault(
-                          new PermissionCapabilityCatalog(),
-                          "assist",
-                        ),
-                      }),
-                    },
-                  }),
+              /** 持久下级任务的 mission 责任次级直接登记真实个体 id，杜绝虚拟 `secondary:mission-*`。 */
+              responsibleSecondaryAgentInstanceId: resolvedTargetId,
+              agentIdentityProfile: {
+                ...profile,
+                allowedToolNames: resolveDelegatedToolScope({
+                  hierarchyLevel: profile.hierarchyLevel,
+                  ...(task.allowedToolNames === undefined
+                    ? {}
+                    : { requestedToolNames: task.allowedToolNames }),
+                  readonlyToolNames: toolNamesAllowedByDefault(
+                    new PermissionCapabilityCatalog(),
+                    "assist",
+                  ),
+                }),
+              },
             });
             this.noteDelegatedChildMission(missionId, childMissionIdentifier);
             missionIdentifiers.push(childMissionIdentifier);
+            targetAgentInstanceIdentifiers.push(resolvedTargetId);
           }
-          return { missionIdentifiers };
+          return {
+            missionIdentifiers,
+            targetAgentInstanceIdentifiers,
+            createdAgentInstanceIdentifiers,
+          };
         },
         manage: async (manageInput) => {
           const cancelled: string[] = [];
