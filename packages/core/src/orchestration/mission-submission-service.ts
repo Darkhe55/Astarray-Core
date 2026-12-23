@@ -83,6 +83,8 @@ export interface MissionSubmissionInputData {
    * fail-closed；缺省 ⇒ 未声明（不收紧）。
    */
   assignedFileList?: ReadonlyArray<string>;
+  /** 允许写入的项目相对目录（随中心任务种子落盘；缺省不写入）。 */
+  executionPath?: string;
 }
 
 export type MissionInstructionAdmission =
@@ -123,6 +125,7 @@ export interface MissionSubmissionServicePorts {
     responsibleSecondaryAgentInstanceId?: string;
     /** 2026-12-21（V6 P0-3）：三级执行者的分配文件清单（项目相对路径）。 */
     assignedFileList?: ReadonlyArray<string>;
+    executionPath?: string;
   }): Promise<string>;
   registerTaskRecord(taskIdentifier: string, record: MissionTaskRecordData): void;
   markTaskQueued(taskIdentifier: string): void;
@@ -324,6 +327,9 @@ export class MissionSubmissionService {
       ...(input.assignedFileList === undefined
         ? {}
         : { assignedFileList: input.assignedFileList }),
+      ...(input.executionPath === undefined
+        ? {}
+        : { executionPath: input.executionPath }),
     });
     ports.assertOpen();
     if (instructionLink !== null) {

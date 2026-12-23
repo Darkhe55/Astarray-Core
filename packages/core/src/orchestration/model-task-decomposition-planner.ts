@@ -13,6 +13,7 @@
  *    而本轮交付口径不运行模型验证。
  */
 import { DomainError } from "../core/errors.js";
+import { extractFirstJsonObject } from "./json-object-extraction.js";
 import type { AgentRuntime, TaskDependencyNode } from "../core/types.js";
 
 /** 规划调用的默认预算：120 秒（短于主 Agent 单条处理预算）。 */
@@ -117,16 +118,15 @@ export function extractJsonObject(rawText: string): unknown {
       "规划模型没有返回任何文本，无法得到分解候选稿。",
     );
   }
-  const startIndex = trimmed.indexOf("{");
-  const endIndex = trimmed.lastIndexOf("}");
-  if (startIndex < 0 || endIndex <= startIndex) {
+  const jsonObjectText = extractFirstJsonObject(trimmed);
+  if (jsonObjectText === null) {
     throw new DomainError(
       "task-decomposition-invalid",
-      "规划模型输出里没有 JSON 对象，拒绝猜测分解。",
+      "规划模型输出里没有 JSON 对象（未闭合或无配平对象），拒绝猜测分解。",
     );
   }
   try {
-    return JSON.parse(trimmed.slice(startIndex, endIndex + 1)) as unknown;
+    return JSON.parse(jsonObjectText) as unknown;
   } catch {
     throw new DomainError(
       "task-decomposition-invalid",

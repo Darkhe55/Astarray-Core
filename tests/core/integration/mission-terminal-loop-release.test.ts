@@ -384,6 +384,13 @@ describe("控制器接线：R86 续跑中途不停，真终态/非续跑收口�
       // 放行第 2 次续跑返回完成标记 → 终态 done → 循环退出、finally 释放租约、activeOrchestrators 清理。
       secondResponseGate.resolve();
       await waitUntil(() => !controller.getActiveMissionIds().includes(missionId), "done 后活跃编排器条目移除");
+      // assist 的 onReportToMain(done) 走异步 IIFE 写 summary（onMissionFinished 先行 resolve），需等 summary 落 done。
+      await waitUntil(async () => {
+        const current = JSON.parse(
+          await fs.readFile(path.join(stateDirectory, "missions", missionId, "summary.json"), "utf8"),
+        ) as { status: string };
+        return current.status === "done";
+      }, "summary.json 终态落盘为 done");
 
       const finalSummary = JSON.parse(
         await fs.readFile(path.join(stateDirectory, "missions", missionId, "summary.json"), "utf8"),

@@ -133,6 +133,7 @@ import {
 } from "./orchestration/permission-ask-decision-entry.js";
 import { UsageLedgerStore } from "./orchestration/usage-ledger-store.js";
 import { RunHistoryStore } from "./orchestration/run-history-store.js";
+import { extractFirstJsonObject } from "./orchestration/json-object-extraction.js";
 import {
   ProjectSettingsStore,
   type PlanningLayer,
@@ -4735,6 +4736,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               ...(input.assignedFileList === undefined
                 ? {}
                 : { assignedFileList: input.assignedFileList }),
+              ...(input.executionPath === undefined
+                ? {}
+                : { executionPath: input.executionPath }),
               ...(agentIdentityProfile === undefined ? {} : { agentIdentityProfile }),
             });
           } catch (error) {
@@ -6827,6 +6831,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly replyText: string;
     readonly projectIdentifier?: string;
     readonly conversationIdentifier?: string;
+    readonly targetAgentInstanceIdentifier?: string;
     /** R1-a（2026-12-15）：回合中段经 replyToUser 发出的回复，按序落在最终回复之前。 */
     readonly interimReplies?: ReadonlyArray<{
       readonly text: string;
@@ -7061,6 +7066,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(input.conversationIdentifier === undefined
           ? {}
           : { conversationIdentifier: input.conversationIdentifier }),
+        ...(input.targetAgentInstanceIdentifier === undefined
+          ? {}
+          : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
         ...(toolEvents === undefined ? {} : { toolEvents }),
       });
       return { kind: "reply" as const, ...record, replyText };
@@ -7290,6 +7298,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(input.conversationIdentifier === undefined
           ? {}
           : { conversationIdentifier: input.conversationIdentifier }),
+        ...(input.targetAgentInstanceIdentifier === undefined
+          ? {}
+          : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
       });
       const abortController = new AbortController();
       const interjectionQueue = new InterjectionQueue();
@@ -7354,31 +7365,69 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       );
     }
     // 模型跑完工具但未给最终文本时给占位说明，不把工具结果 JSON 原样当作给用户的回复。
-    const replyTextForUser = raw === "" ? "已完成工具调用，详见执行过程。" : raw;
-    const groups = raw === "" ? [] : this.parseMainAgentDelegationGroups(raw);
-    if (groups.length === 0) {
+    const delegationOutcome = await this.parseAndMaybeRetryMainAgentDelegation({
+      raw,
+      firstDecision: decision,
+      retryDecision: (correctedPrompt) =>
+        this.runMainAgentDecision({
+          sessionId: input.sessionId,
+          prompt: correctedPrompt,
+          ...(conversationContext === undefined ? {} : { conversationContext }),
+          ...(input.projectIdentifier === undefined
+            ? {}
+            : { projectIdentifier: input.projectIdentifier }),
+          ...(input.workspaceRootPath === undefined
+            ? {}
+            : { workspaceRootPath: input.workspaceRootPath }),
+          ...(input.conversationIdentifier === undefined
+            ? {}
+            : { conversationIdentifier: input.conversationIdentifier }),
+          ...(input.targetAgentInstanceIdentifier === undefined
+            ? {}
+            : { agentInstanceId: input.targetAgentInstanceIdentifier }),
+          planningLayer,
+        }),
+    });
+    if (delegationOutcome.groups.length === 0) {
+      const plainReplyText =
+        raw === ""
+          ? "已完成工具调用，详见执行过程。"
+          : (delegationOutcome.plainReplyText ?? raw);
       const reply = await this.submitMainAgentReply({
         sessionId: input.sessionId,
         prompt: input.prompt,
-        replyText: replyTextForUser,
+        replyText: plainReplyText,
         ...(interimReplies.length === 0 ? {} : { interimReplies }),
-        ...(decision.toolEvents.length === 0 ? {} : { toolEvents: decision.toolEvents }),
+        ...(delegationOutcome.toolEvents.length === 0
+          ? {}
+          : { toolEvents: delegationOutcome.toolEvents }),
         ...(input.projectIdentifier === undefined
           ? {}
           : { projectIdentifier: input.projectIdentifier }),
         ...(input.conversationIdentifier === undefined
           ? {}
           : { conversationIdentifier: input.conversationIdentifier }),
+        ...(input.targetAgentInstanceIdentifier === undefined
+          ? {}
+          : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
       });
-      return { kind: "reply", ...reply, replyText: raw };
+      if (delegationOutcome.correctionDiagnostic !== null) {
+        await this.appendDelegationCorrectionRunHistory(
+          reply.missionIdentifier,
+          delegationOutcome.correctionDiagnostic,
+        );
+      }
+      return { kind: "reply", ...reply, replyText: plainReplyText };
     }
-    const dispatched = await this.dispatchMainAgentGroups(input, groups);
+    const dispatched = await this.dispatchMainAgentGroups(input, delegationOutcome.groups);
     const summary = await this.submitMainAgentReply({
       sessionId: input.sessionId,
       prompt: input.prompt,
       replyText: dispatched.summaryText,
       ...(interimReplies.length === 0 ? {} : { interimReplies }),
-      ...(decision.toolEvents.length === 0 ? {} : { toolEvents: decision.toolEvents }),
+      ...(delegationOutcome.toolEvents.length === 0
+        ? {}
+        : { toolEvents: delegationOutcome.toolEvents }),
       ...(input.projectIdentifier === undefined
         ? {}
         : { projectIdentifier: input.projectIdentifier }),
@@ -7388,7 +7437,16 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(input.targetAgentInstanceIdentifier === undefined
         ? {}
         : { agentInstanceId: input.targetAgentInstanceIdentifier }),
+      ...(input.targetAgentInstanceIdentifier === undefined
+        ? {}
+        : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
     });
+    if (delegationOutcome.correctionDiagnostic !== null) {
+      await this.appendDelegationCorrectionRunHistory(
+        summary.missionIdentifier,
+        delegationOutcome.correctionDiagnostic,
+      );
+    }
     // 子 mission 在父摘要之前创建，拿到父 mission id 后补登关系并核对一次全终态（含 blocked/failed/cancelled）。
     await this.runtime.controller.registerDelegatedChildrenAndCheckSummary(
       summary.missionIdentifier,
@@ -7401,40 +7459,152 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     };
   }
 
-  /** 主 Agent 回答里的 delegate JSON 解析（非法/非委派 ⇒ 空数组，按普通回复处理）。 */
-  private parseMainAgentDelegationGroups(raw: string): ReadonlyArray<{
-    title?: unknown;
-    description?: unknown;
-    targetSecondary?: unknown;
-    executionPath?: unknown;
-    assignedFileList?: unknown;
-  }> {
-    try {
-      const start = raw.indexOf("{");
-      const end = raw.lastIndexOf("}");
-      if (start >= 0 && end > start) {
-        const parsed = JSON.parse(raw.slice(start, end + 1)) as {
-          decision?: unknown;
-          groups?: unknown;
-        };
-        if (
-          parsed.decision === "delegate" &&
-          Array.isArray(parsed.groups) &&
-          parsed.groups.length > 0
-        ) {
-          return parsed.groups as Array<{
-            title?: unknown;
-            description?: unknown;
-            targetSecondary?: unknown;
-            executionPath?: unknown;
-            assignedFileList?: unknown;
-          }>;
-        }
-      }
-    } catch {
-      // 非法 JSON 按普通回复处理（返回空数组）。
+  /**
+   * 主 Agent 回答里的 delegate JSON 解析（三态）：
+   * 非委派 / 解析成功 / 形似委派但解析失败（附原因）。形似判据：含 "decision" 且含 delegate，
+   * 或首个非空白字符是 {。JSON 切片由 extractFirstJsonObject 配平提取（不被尾注干扰）。
+   */
+  private parseMainAgentDelegationGroups(raw: string): MainAgentDelegationParseResult {
+    const jsonObjectText = extractFirstJsonObject(raw);
+    const looksLikeDelegation =
+      raw.trimStart().startsWith("{") ||
+      (raw.includes('"decision"') && raw.includes("delegate"));
+    if (jsonObjectText === null) {
+      return looksLikeDelegation
+        ? { kind: "invalid", errorMessage: "未找到完整配平的 JSON 对象（可能未闭合或被截断）" }
+        : { kind: "non-delegate" };
     }
-    return [];
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonObjectText) as unknown;
+    } catch (error) {
+      return looksLikeDelegation
+        ? {
+            kind: "invalid",
+            errorMessage: error instanceof Error ? error.message : String(error),
+          }
+        : { kind: "non-delegate" };
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { kind: "non-delegate" };
+    }
+    const record = parsed as { decision?: unknown; groups?: unknown };
+    if (
+      record.decision === "delegate" &&
+      Array.isArray(record.groups) &&
+      record.groups.length > 0
+    ) {
+      return { kind: "delegation", groups: record.groups as MainAgentDelegationGroup[] };
+    }
+    if (record.decision === "delegate") {
+      return { kind: "invalid", errorMessage: "decision=delegate 但 groups 缺失、为空或非数组" };
+    }
+    return { kind: "non-delegate" };
+  }
+
+  /**
+   * 解析委派结果，若「形似委派但解析失败」则用纠偏提示重跑一次（最多一次）：
+   * 重跑成合法委派 ⇒ 照常派发；仍 invalid 或变为非委派 ⇒ 用文本按普通回复处理。
+   * 纠偏诊断以 [种类] 前缀记录供 run-history 落盘，绝不作为给用户正文。
+   */
+  private async parseAndMaybeRetryMainAgentDelegation(input: {
+    readonly raw: string;
+    readonly firstDecision: {
+      readonly toolEvents: ReadonlyArray<{
+        readonly toolName: string;
+        readonly result: "success" | "error";
+        readonly outputSummary: string;
+      }>;
+    };
+    readonly retryDecision: (correctedPrompt: string) => Promise<{
+      readonly answerText: string;
+      readonly toolEvents: ReadonlyArray<{
+        readonly toolName: string;
+        readonly result: "success" | "error";
+        readonly outputSummary: string;
+      }>;
+    }>;
+  }): Promise<{
+    readonly groups: ReadonlyArray<MainAgentDelegationGroup>;
+    readonly plainReplyText: string | null;
+    readonly toolEvents: ReadonlyArray<{
+      readonly toolName: string;
+      readonly result: "success" | "error";
+      readonly outputSummary: string;
+    }>;
+    readonly correctionDiagnostic: string | null;
+  }> {
+    const firstParsed = this.parseMainAgentDelegationGroups(input.raw);
+    if (firstParsed.kind === "delegation") {
+      return {
+        groups: firstParsed.groups,
+        plainReplyText: null,
+        toolEvents: input.firstDecision.toolEvents,
+        correctionDiagnostic: null,
+      };
+    }
+    if (firstParsed.kind === "non-delegate") {
+      return {
+        groups: [],
+        plainReplyText: input.raw,
+        toolEvents: input.firstDecision.toolEvents,
+        correctionDiagnostic: null,
+      };
+    }
+    const correctedPrompt =
+      "请只输出合法 JSON，不要追加任何尾注/标记、不要代码块围栏、不要输出解释散文。" +
+      '若需要派发任务，输出 {"decision":"delegate","groups":[{"title":"标题","description":"说明"}]}（groups 非空数组）；若直接回答用户则输出普通自然语言文本。' +
+      "\n上一轮解析错误：" +
+      firstParsed.errorMessage.slice(0, 200);
+    const retryDecision = await input.retryDecision(correctedPrompt);
+    const retryRaw = retryDecision.answerText.trim();
+    const retryParsed = this.parseMainAgentDelegationGroups(retryRaw);
+    const outcomeLabel =
+      retryParsed.kind === "delegation"
+        ? "纠偏后委派解析成功"
+        : retryParsed.kind === "invalid"
+          ? "重跑后仍非合法委派，按普通回复处理"
+          : "重跑后变为非委派，按普通回复处理";
+    const correctionDiagnostic =
+      "[委派纠偏] 首次形似委派但解析失败（" +
+      firstParsed.errorMessage.slice(0, 120) +
+      "），已纠偏重跑 1 次：" +
+      outcomeLabel;
+    const mergedToolEvents = [...input.firstDecision.toolEvents, ...retryDecision.toolEvents];
+    if (retryParsed.kind === "delegation") {
+      return {
+        groups: retryParsed.groups,
+        plainReplyText: null,
+        toolEvents: mergedToolEvents,
+        correctionDiagnostic,
+      };
+    }
+    return {
+      groups: [],
+      plainReplyText: retryRaw === "" ? input.raw : retryRaw,
+      toolEvents: mergedToolEvents,
+      correctionDiagnostic,
+    };
+  }
+
+  /** 纠偏诊断只写 run-history（方括号前缀留在执行过程组，不升格为气泡）。 */
+  private async appendDelegationCorrectionRunHistory(
+    missionIdentifier: string,
+    diagnosticText: string,
+  ): Promise<void> {
+    if (this.stateDirectory === null) return;
+    await new RunHistoryStore({ baseDirectory: this.stateDirectory })
+      .appendEvent({
+        missionIdentifier,
+        event: {
+          eventIdentifier:
+            "delegation-correction:" + missionIdentifier + ":" + String(Date.now()),
+          kind: "model-note",
+          recordedAtIso: new Date().toISOString(),
+          payloadJson: JSON.stringify({ text: diagnosticText }),
+        },
+      })
+      .catch(() => undefined);
   }
 
   /**
@@ -7531,6 +7701,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               typeof member === "string" && member.trim() !== "",
           )
         : undefined;
+      const groupExecutionPath =
+        typeof group.executionPath === "string" && group.executionPath.trim() !== ""
+          ? group.executionPath.trim()
+          : undefined;
       if (targetSecondary !== null) {
         if (targetSecondary === delegatorIdentifier) {
           /** 自我委派：不投递、不静默改为直接执行，如实汇总告知用户。 */
@@ -7555,7 +7729,25 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         });
         if (planned.length > 0) {
           const createdInGroupIds: string[] = [];
+          let hasMergedListInGroup = false;
           for (const plannedTask of planned) {
+            // 次级规划漏写清单/目录时用组级边界兜底；次级显式给出时优先用次级的。
+            const effectiveAssignedFileList =
+              plannedTask.assignedFileList !== undefined &&
+              plannedTask.assignedFileList.length > 0
+                ? plannedTask.assignedFileList
+                : groupAssignedFileList;
+            const effectiveExecutionPath =
+              plannedTask.executionPath !== undefined &&
+              plannedTask.executionPath.trim() !== ""
+                ? plannedTask.executionPath.trim()
+                : groupExecutionPath;
+            if (
+              effectiveAssignedFileList !== undefined &&
+              effectiveAssignedFileList.length > 0
+            ) {
+              hasMergedListInGroup = true;
+            }
             const plannedChild = await this.submitTask({
               sessionId: input.sessionId,
               taskIdentifier:
@@ -7588,10 +7780,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
                   }),
               /** V6 P0-2：子任务的责任次级登记为真实持久 L2，不造虚拟身份。 */
               responsibleSecondaryAgentInstanceId: targetSecondary,
-              /** V6 P0-3：次级划定的执行边界随任务落盘，读写门禁据此生效。 */
-              ...(plannedTask.assignedFileList === undefined
+              /** 次级划定的执行边界（缺省回退组级）随任务落盘并传至 central task 种子。 */
+              ...(effectiveAssignedFileList === undefined || effectiveAssignedFileList.length === 0
                 ? {}
-                : { assignedFileList: plannedTask.assignedFileList }),
+                : { assignedFileList: effectiveAssignedFileList }),
+              ...(effectiveExecutionPath === undefined
+                ? {}
+                : { executionPath: effectiveExecutionPath }),
               origin: delegationOrigin,
             });
             if (plannedChild.missionIdentifier) {
@@ -7599,13 +7794,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               createdInGroupIds.push(plannedChild.missionIdentifier);
             }
           }
-          const hasPlannedList = planned.some(
-            (task) => task.assignedFileList !== undefined && task.assignedFileList.length > 0,
-          );
-          if (
-            !hasPlannedList &&
-            (groupAssignedFileList === undefined || groupAssignedFileList.length === 0)
-          ) {
+          if (!hasMergedListInGroup) {
             missingBoundaryGroupLabels.push(
               typeof group.title === "string" && group.title.trim() !== ""
                 ? group.title.trim()
@@ -7648,10 +7837,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(targetSecondary === null
           ? {}
           : { targetAgentInstanceIdentifier: targetSecondary }),
-        /** V7-4：组级边界声明作为兜底下限（次级规划成功时以规划为准）。 */
+        /** V7-4：组级边界声明作为直达兜底下限（次级规划成功时逐项回退合并）。 */
         ...(groupAssignedFileList === undefined || groupAssignedFileList.length === 0
           ? {}
           : { assignedFileList: groupAssignedFileList }),
+        ...(groupExecutionPath === undefined
+          ? {}
+          : { executionPath: groupExecutionPath }),
       });
       if (child.missionIdentifier) childMissionIdentifiers.push(child.missionIdentifier);
       if (groupAssignedFileList === undefined || groupAssignedFileList.length === 0) {
@@ -7702,6 +7894,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly prompt: string;
     readonly projectIdentifier?: string;
     readonly conversationIdentifier?: string;
+    readonly targetAgentInstanceIdentifier?: string;
   }): Promise<{ readonly missionIdentifier: string }> {
     if (this.stateDirectory === null) {
       throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
@@ -7728,6 +7921,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(input.conversationIdentifier === undefined
         ? {}
         : { conversationIdentifier: input.conversationIdentifier }),
+      ...(input.targetAgentInstanceIdentifier === undefined
+        ? {}
+        : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
       taskPlanningOutcome: "legacy-single-node",
     });
     return { missionIdentifier };
@@ -7954,6 +8150,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(input.conversationIdentifier === undefined
           ? {}
           : { conversationIdentifier: input.conversationIdentifier }),
+        ...(input.targetAgentInstanceIdentifier === undefined
+          ? {}
+          : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
       });
       activeMissionIdentifier = envelope.missionIdentifier;
       /**
@@ -8045,17 +8244,41 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           "主 Agent 没有返回内容。请重试；若持续为空，请检查当前模型账户是否可用。",
         );
       }
-      const groups = raw === "" ? [] : this.parseMainAgentDelegationGroups(raw);
+      const delegationOutcome = await this.parseAndMaybeRetryMainAgentDelegation({
+        raw,
+        firstDecision: decision,
+        retryDecision: (correctedPrompt) =>
+          this.runMainAgentDecision({
+            sessionId: input.sessionId,
+            prompt: correctedPrompt,
+            ...(conversationContext === undefined ? {} : { conversationContext }),
+            ...(input.projectIdentifier === undefined
+              ? {}
+              : { projectIdentifier: input.projectIdentifier }),
+            ...(input.workspaceRootPath === undefined
+              ? {}
+              : { workspaceRootPath: input.workspaceRootPath }),
+            ...(input.conversationIdentifier === undefined
+              ? {}
+              : { conversationIdentifier: input.conversationIdentifier }),
+            ...(input.targetAgentInstanceIdentifier === undefined
+              ? {}
+              : { agentInstanceId: input.targetAgentInstanceIdentifier }),
+            planningLayer,
+            cancellationSignal: abortController.signal,
+          }),
+      });
+      const groups = delegationOutcome.groups;
       const dispatched =
-        raw === "" || groups.length === 0
+        groups.length === 0
           ? null
           : await this.dispatchMainAgentGroups(input, groups);
       const replyText =
-        raw === ""
-          ? "已完成工具调用，详见执行过程。"
-          : dispatched === null
-            ? raw
-            : dispatched.summaryText;
+        dispatched !== null
+          ? dispatched.summaryText
+          : raw === ""
+            ? "已完成工具调用，详见执行过程。"
+            : (delegationOutcome.plainReplyText ?? raw);
       if (abortController.signal.aborted) {
         await this.interruptMainAgentTurnMission(missionIdentifier);
         return;
@@ -8063,8 +8286,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       await this.completeMainAgentTurnMission({
         missionIdentifier,
         replyText,
-        toolEvents: decision.toolEvents,
+        toolEvents: delegationOutcome.toolEvents,
       });
+      if (delegationOutcome.correctionDiagnostic !== null) {
+        await this.appendDelegationCorrectionRunHistory(
+          missionIdentifier,
+          delegationOutcome.correctionDiagnostic,
+        );
+      }
       if (dispatched !== null) {
         // 委派子任务全部终态（含 blocked/failed/cancelled）后唤醒主 Agent 汇总；先落父 done 再核对。
         await this.runtime.controller.registerDelegatedChildrenAndCheckSummary(
@@ -8131,6 +8360,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     responsibleSecondaryAgentInstanceId?: string;
     /** 2026-12-21（V6 P0-3）：三级执行者的分配文件清单（项目相对路径）。 */
     assignedFileList?: ReadonlyArray<string>;
+    /** 允许写入的项目相对目录（随 mission 落 central task 种子 executionPath）。 */
+    executionPath?: string;
   }): Promise<PublicTaskResult> {
     /** MISSION-WRITE-01 切片 3/4：编排已迁到 MissionSubmissionService（状态经端口注入）。 */
     let resolvedInput = input;
@@ -9290,11 +9521,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     if (raw === "") return;
     let reportText = raw;
     let cancelMissionIdentifiers: string[] = [];
-    const jsonStart = raw.indexOf("{");
-    const jsonEnd = raw.lastIndexOf("}");
-    if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    const reportJsonObjectText = extractFirstJsonObject(raw);
+    if (reportJsonObjectText !== null) {
       try {
-        const parsed = JSON.parse(raw.slice(jsonStart, jsonEnd + 1)) as {
+        const parsed = JSON.parse(reportJsonObjectText) as {
           report?: unknown;
           cancelMissionIdentifiers?: unknown;
         };
@@ -9940,3 +10170,17 @@ function toPublicRecoveryMissionView(view: {
     requiredReauthorizationTypes: view.requiredReauthorizationTypes ?? [],
   };
 }
+
+
+type MainAgentDelegationGroup = {
+  title?: unknown;
+  description?: unknown;
+  targetSecondary?: unknown;
+  executionPath?: unknown;
+  assignedFileList?: unknown;
+};
+
+type MainAgentDelegationParseResult =
+  | { readonly kind: "non-delegate" }
+  | { readonly kind: "delegation"; readonly groups: ReadonlyArray<MainAgentDelegationGroup> }
+  | { readonly kind: "invalid"; readonly errorMessage: string };

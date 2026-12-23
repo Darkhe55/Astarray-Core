@@ -16,6 +16,7 @@ import {
 } from "../orchestration/delegated-tool-scope.js";
 import type { PlanningLayer } from "../orchestration/project-settings-store.js";
 import { RunHistoryStore } from "../orchestration/run-history-store.js";
+import { extractFirstJsonObject } from "../orchestration/json-object-extraction.js";
 import type { InterjectionPort } from "../runtime/tool-loop.js";
 
 /** 主 Agent 子门面所需的运行时窄接口（避免 facets 依赖 application 层）。 */
@@ -102,10 +103,9 @@ async planSecondaryTasks(input: {
     });
     const answer = planning.answerText;
     try {
-      const start = answer.indexOf("{");
-      const end = answer.lastIndexOf("}");
-      if (start < 0 || end <= start) return [];
-      const parsed = JSON.parse(answer.slice(start, end + 1)) as { tasks?: unknown };
+      const jsonObjectText = extractFirstJsonObject(answer);
+      if (jsonObjectText === null) return [];
+      const parsed = JSON.parse(jsonObjectText) as { tasks?: unknown };
       if (!Array.isArray(parsed.tasks)) return [];
       return parsed.tasks
         .filter(
@@ -234,6 +234,8 @@ async submitMainAgentReply(input: {
     readonly replyText: string;
     readonly projectIdentifier?: string;
     readonly conversationIdentifier?: string;
+    /** 可选：本主回合投递的目标 Agent 实例标识（有值才写入 summary）。 */
+    readonly targetAgentInstanceIdentifier?: string;
     /** R1-a（2026-12-15）：回合中段经 replyToUser 发出的回复，按序落在最终回复之前。 */
     readonly interimReplies?: ReadonlyArray<{
       readonly text: string;
@@ -272,6 +274,9 @@ async submitMainAgentReply(input: {
       ...(input.conversationIdentifier === undefined
         ? {}
         : { conversationIdentifier: input.conversationIdentifier }),
+      ...(input.targetAgentInstanceIdentifier === undefined
+        ? {}
+        : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
       taskPlanningOutcome: "legacy-single-node",
     });
     const historyStore = new RunHistoryStore({ baseDirectory: this.host.stateDirectory });
