@@ -796,6 +796,8 @@ export interface MainControllerOptions {
     projectIdentifier: string | null;
     conversationIdentifier: string | null;
     mainAgentInstanceIdentifier: string | null;
+    /** 父回合 summary 落盘的执行根（有值才传，供汇总回合确定性继承）。 */
+    workspaceRootPath?: string;
     /** 启动恢复补扫触发的汇总（重启窗口期漏报）；提示词据此如实标注来源。 */
     isPostRestartRecovery?: boolean;
   }) => void | Promise<void>;
@@ -2907,6 +2909,14 @@ export class MainController {
       (typeof summaryTargetAgent === "string" && summaryTargetAgent.trim() !== ""
         ? summaryTargetAgent.trim()
         : null);
+    const parentWorkspaceRootRaw =
+      parentSummary !== null
+        ? (parentSummary as unknown as Record<string, unknown>)["workspaceRootPath"]
+        : undefined;
+    const parentWorkspaceRoot =
+      typeof parentWorkspaceRootRaw === "string" && parentWorkspaceRootRaw.trim() !== ""
+        ? parentWorkspaceRootRaw
+        : undefined;
     try {
       await port({
         parentMissionIdentifier,
@@ -2919,6 +2929,7 @@ export class MainController {
           parentSummary?.conversationIdentifier ??
           this.getMissionConversationIdentifier(parentMissionIdentifier),
         mainAgentInstanceIdentifier: resolvedMainAgentInstanceIdentifier,
+        ...(parentWorkspaceRoot !== undefined ? { workspaceRootPath: parentWorkspaceRoot } : {}),
         isPostRestartRecovery: input.isPostRestartRecovery,
       });
     } catch {

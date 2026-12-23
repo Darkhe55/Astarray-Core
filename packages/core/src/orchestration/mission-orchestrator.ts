@@ -3066,7 +3066,7 @@ export function buildEarlyStopResumeDirective(
 ): string {
   const detail = observation?.outcomeDetail ?? "";
   if (detail.includes("推理-only 空输出") || detail.includes("模型只输出思考内容")) {
-    return "上一轮你只输出了思考内容、没有任何可见输出或工具调用，本轮请直接以可见文本或工具调用行动；不要只在思考里推理，完成实质行动后在最终回复最后一行按要求输出完成控制事件。";
+    return "上一轮你只输出了思考内容、没有任何可见输出或工具调用，本轮请直接以可见文本或工具调用行动；不要只在思考里推理，完成实质行动后在最终回复最后一行按要求输出完成控制事件。不要以 XML 文本形式假装调用工具，工具必须经 tool_calls 协议真实发起。";
   }
   if (detail.includes("输出被长度截断")) {
     return "上一轮输出被长度截断，请精简思考、直接行动：压缩冗长推理过程，直接给出可见文本或工具调用推进任务，并在最终回复最后一行按要求输出完成控制事件。";

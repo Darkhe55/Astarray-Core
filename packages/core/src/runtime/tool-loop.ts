@@ -357,6 +357,66 @@ export function buildCompletionProtocolRestatement(): GuidanceInjectionMessage {
 
 
 /** 一次迭代内产生的工具调用（assistant 消息需要完整回填）。 */
+function escapeXmlToolNameForRegExp(name: string): string {
+  return name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function parseXmlChildScalar(rawValue: string): unknown {
+  const trimmed = rawValue.trim();
+  if (
+    trimmed === "true" ||
+    trimmed === "false" ||
+    trimmed === "null" ||
+    /^-?\d+(?:\.\d+)?$/.test(trimmed) ||
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[")
+  ) {
+    try {
+      return JSON.parse(trimmed) as unknown;
+    } catch {
+      // 非严格 JSON 字面量按原字符串处理
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * 把正文中 `<已声明工具名><参数名>值</参数名></已声明工具名>` 形态解析为候选调用。
+ * 只匹配声明工具名；无子参数标签或混有非标签正文的块不转译（防误伤正文举例）。
+ */
+export function parseXmlTextToolCalls(
+  text: string,
+  declaredToolNames: ReadonlySet<string>,
+): Array<{ toolName: string; argumentsJson: string }> {
+  if (declaredToolNames.size === 0 || text.trim() === "") return [];
+  const matches: Array<{ index: number; toolName: string; argumentsJson: string }> = [];
+  for (const toolName of declaredToolNames) {
+    const escaped = escapeXmlToolNameForRegExp(toolName);
+    const blockPattern = new RegExp(`<${escaped}>([\\s\\S]*?)<\\/${escaped}>`, "g");
+    for (const blockMatch of text.matchAll(blockPattern)) {
+      const inner = blockMatch[1] ?? "";
+      const args: Record<string, unknown> = {};
+      let childCount = 0;
+      let remainder = inner;
+      for (const childMatch of inner.matchAll(/<([a-zA-Z_][a-zA-Z0-9_-]*)>([\s\S]*?)<\/\1>/g)) {
+        const key = childMatch[1] ?? "";
+        if (key === "") continue;
+        childCount += 1;
+        args[key] = parseXmlChildScalar(childMatch[2] ?? "");
+        remainder = remainder.replace(childMatch[0], "");
+      }
+      if (childCount === 0 || remainder.trim() !== "") continue;
+      matches.push({
+        index: blockMatch.index ?? 0,
+        toolName,
+        argumentsJson: JSON.stringify(args),
+      });
+    }
+  }
+  matches.sort((left, right) => left.index - right.index);
+  return matches.map(({ toolName, argumentsJson }) => ({ toolName, argumentsJson }));
+}
+
 function buildAssistantToolCallMessage(
   toolCalls: Array<{ callId: string; toolName: string; argumentsJson: string }>,
 ): AssistantToolCallMessage {
@@ -491,12 +551,16 @@ export async function runToolLoop(
    * 故用一个标志，在内层跳出后**再跳出外层 `while`**。
    */
   let isProgressGuardAborted = false;
+  /** 正文 XML 转译为真实工具调用的合成 callId 集合（用于结果来源标注）。 */
+  const textTranslatedCallIds = new Set<string>();
+  let textCallSequence = 0;
 
   while (iterationCount < options.maxLoopIterations) {
     iterationCount += 1;
     let iterationReason: Extract<AgentEvent, { kind: "runFinished" }>["reason"] =
       "error";
     let iterationDetail = "未知迭代结果";
+    const iterationTextChunks: string[] = [];
     const pendingToolCalls: Array<{
     /** 可选：事件或工具描述符给出的预计耗时（毫秒）。 */
     estimatedDurationMilliseconds?: number;
@@ -633,6 +697,7 @@ export async function runToolLoop(
     for await (const event of reportProviderFailures(options, providerEventStream)) {
       if (event.kind === "textDelta") {
         assistantTextBuffer.push(event.deltaText);
+        iterationTextChunks.push(event.deltaText);
         push(event);
         continue;
       }
@@ -667,6 +732,30 @@ export async function runToolLoop(
         continue;
       }
       push(event);
+    }
+
+    /**
+     * 文本工具调用转译（V14）：部分模型把工具调用写成正文 XML（如 <readFile><path>…</path></readFile>）
+     * 而不发 tool_calls。仅当本轮 0 个真实工具调用、工具面非空时转译为真实调用，
+     * 复用下方完全相同的执行与回填链；真实调用存在或工具面为空绝不转译。
+     */
+    if (pendingToolCalls.length === 0 && iterationReason !== "cancelled") {
+      const declaredNames = new Set(agentRunInput.availableToolDescriptors.map((d) => d.name));
+      if (activatedToolNames !== null) {
+        for (const name of activatedToolNames) declaredNames.add(name);
+      }
+      const extracted = parseXmlTextToolCalls(iterationTextChunks.join(""), declaredNames);
+      if (extracted.length > 0) {
+        iterationReason = "tool-calls";
+        iterationDetail = `文本工具调用转译 ${String(extracted.length)} 个`;
+        for (const call of extracted) {
+          textCallSequence += 1;
+          const callId = `textcall-${String(iterationCount)}-${String(textCallSequence)}`;
+          pendingToolCalls.push({ callId, toolName: call.toolName, argumentsJson: call.argumentsJson });
+          textTranslatedCallIds.add(callId);
+          push({ kind: "toolCallRequested", callId, toolName: call.toolName, argumentsJson: call.argumentsJson });
+        }
+      }
     }
 
     if (iterationReason === "success") {
@@ -1169,7 +1258,10 @@ export async function runToolLoop(
         kind: "toolCallFinished",
         callId: toolCall.callId,
         result: toolResult.kind,
-        outputSummary: truncate(toolResult.kind === "success" ? toolResult.outputText : toolResult.errorMessage),
+        outputSummary: truncate(
+          (textTranslatedCallIds.has(toolCall.callId) ? "[文本工具调用转译] " : "") +
+            (toolResult.kind === "success" ? toolResult.outputText : toolResult.errorMessage),
+        ),
         errorCode: toolResult.kind === "error" ? toolResult.errorCode : undefined,
       });
       // 工具结果剔除：同工具同参数只保留最后一次输出（相同输出也只留一条）。

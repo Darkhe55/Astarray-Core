@@ -1224,6 +1224,8 @@ export interface ApplicationRuntimeOptions {
     projectIdentifier: string | null;
     conversationIdentifier: string | null;
     mainAgentInstanceIdentifier: string | null;
+    /** 父回合 summary 落盘的执行根（有值才传，供汇总回合确定性继承）。 */
+    workspaceRootPath?: string;
     /** 启动恢复补扫触发的汇总（重启窗口期漏报）；提示词据此如实标注来源。 */
     isPostRestartRecovery?: boolean;
   }) => void | Promise<void>;

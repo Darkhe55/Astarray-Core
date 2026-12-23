@@ -4428,7 +4428,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           if (this.stateDirectory === null) {
             return { kind: "absent" as const, reason: "未配置状态目录：无法读取运行历史。" };
           }
-          const store = new RunHistoryStore({ baseDirectory: this.stateDirectory });
+          const store = this.getSharedRunHistoryStore();
           return await store.read(missionIdentifier);
         },
         readUsageLedgerEntries: async () => {
@@ -7350,6 +7350,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(input.targetAgentInstanceIdentifier === undefined
           ? {}
           : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
+        ...(input.workspaceRootPath === undefined
+          ? {}
+          : { workspaceRootPath: input.workspaceRootPath }),
       });
       const abortController = new AbortController();
       const interjectionQueue = new InterjectionQueue();
@@ -7649,13 +7652,32 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     };
   }
 
+  private sharedRunHistoryStore: { baseDirectory: string; store: RunHistoryStore } | null = null;
+
+  /**
+   * 复用同一 RunHistoryStore 实例：其串行追加链按实例维护，
+   * 每次 new 会让并发 model-note 各自读改写同一 JSON 文件而互相覆盖丢事件。
+   */
+  private getSharedRunHistoryStore(): RunHistoryStore {
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
+    }
+    if (this.sharedRunHistoryStore === null || this.sharedRunHistoryStore.baseDirectory !== this.stateDirectory) {
+      this.sharedRunHistoryStore = {
+        baseDirectory: this.stateDirectory,
+        store: new RunHistoryStore({ baseDirectory: this.stateDirectory }),
+      };
+    }
+    return this.sharedRunHistoryStore.store;
+  }
+
   /** 纠偏诊断只写 run-history（方括号前缀留在执行过程组，不升格为气泡）。 */
   private async appendDelegationCorrectionRunHistory(
     missionIdentifier: string,
     diagnosticText: string,
   ): Promise<void> {
     if (this.stateDirectory === null) return;
-    await new RunHistoryStore({ baseDirectory: this.stateDirectory })
+    await this.getSharedRunHistoryStore()
       .appendEvent({
         missionIdentifier,
         event: {
@@ -7678,7 +7700,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     if (this.stateDirectory === null) return;
     this.lengthContinuationNoteSequence += 1;
     const nowIso = new Date().toISOString();
-    await new RunHistoryStore({ baseDirectory: this.stateDirectory })
+    await this.getSharedRunHistoryStore()
       .appendEvent({
         missionIdentifier,
         event: {
@@ -7727,7 +7749,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       groupLabel: string,
     ): Promise<void> => {
       if (this.stateDirectory === null || missionIds.length === 0) return;
-      const store = new RunHistoryStore({ baseDirectory: this.stateDirectory });
+      const store = this.getSharedRunHistoryStore();
       for (const missionIdentifier of missionIds) {
         await store
           .appendEvent({
@@ -7985,6 +8007,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly projectIdentifier?: string;
     readonly conversationIdentifier?: string;
     readonly targetAgentInstanceIdentifier?: string;
+    readonly workspaceRootPath?: string;
   }): Promise<{ readonly missionIdentifier: string }> {
     if (this.stateDirectory === null) {
       throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
@@ -8014,6 +8037,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(input.targetAgentInstanceIdentifier === undefined
         ? {}
         : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
+      ...(input.workspaceRootPath !== undefined && input.workspaceRootPath.trim() !== ""
+        ? { workspaceRootPath: input.workspaceRootPath }
+        : {}),
       taskPlanningOutcome: "legacy-single-node",
     });
     return { missionIdentifier };
@@ -8045,7 +8071,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      * 消费方（GUI 对账/测试轮询）以 summary 终态为"可读"信号；
      * 先写摘要会出现"终态可见但历史未落"的窗口。
      */
-    const historyStore = new RunHistoryStore({ baseDirectory: this.stateDirectory });
+    const historyStore = this.getSharedRunHistoryStore();
     for (const toolEvent of input.toolEvents) {
       await historyStore.appendEvent({
         missionIdentifier: input.missionIdentifier,
@@ -8108,7 +8134,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       return;
     }
     /** 与 done 收尾同一纪律：先落历史，再置终态（消费方以终态为可读信号）。 */
-    await new RunHistoryStore({ baseDirectory: this.stateDirectory }).appendEvent({
+    await this.getSharedRunHistoryStore().appendEvent({
       missionIdentifier,
       event: {
         eventIdentifier: "main-reply-failed:" + missionIdentifier + ":" + nowIso,
@@ -8183,7 +8209,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       return;
     }
     /** 与 done/失败收尾同一纪律：先落历史，再置终态。 */
-    await new RunHistoryStore({ baseDirectory: this.stateDirectory }).appendEvent({
+    await this.getSharedRunHistoryStore().appendEvent({
       missionIdentifier,
       event: {
         eventIdentifier: "main-reply-interrupted:" + missionIdentifier + ":" + nowIso,
@@ -8259,6 +8285,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(input.targetAgentInstanceIdentifier === undefined
           ? {}
           : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
+        ...(input.workspaceRootPath === undefined
+          ? {}
+          : { workspaceRootPath: input.workspaceRootPath }),
       });
       activeMissionIdentifier = envelope.missionIdentifier;
       /**
@@ -8324,7 +8353,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           if (this.stateDirectory === null) return;
           interimSequence += 1;
           const nowIso = new Date().toISOString();
-          await new RunHistoryStore({ baseDirectory: this.stateDirectory }).appendEvent({
+          await this.getSharedRunHistoryStore().appendEvent({
             missionIdentifier,
             event: {
               eventIdentifier:
@@ -8549,6 +8578,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly projectIdentifier: string | null;
     readonly conversationIdentifier: string | null;
     readonly mainAgentInstanceIdentifier: string | null;
+    /** 父回合落盘的执行根：优先于运行时根解析，避免汇总 getProjectOverview 落到安装目录。 */
+    readonly workspaceRootPath?: string;
     /** 启动恢复补扫触发的汇总（重启窗口期漏报）；提示词据此如实标注来源。 */
     readonly isPostRestartRecovery?: boolean;
   }): Promise<void> {
@@ -8567,10 +8598,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       "请只向用户做一次汇总回复：概述各子任务的最终状态与关键结果。",
       "不要委派新任务，不要调用任何任务委派/管理工具；若用户需要后续动作，等用户明确指示。",
     ].join("\n");
-    const summaryWorkspaceRoot = await this.resolveProjectWorkspaceRootPath(
-      input.projectIdentifier,
-    );
-    await this.submitConversationTurn({
+    const summaryWorkspaceRoot =
+      typeof input.workspaceRootPath === "string" && input.workspaceRootPath.trim() !== ""
+        ? input.workspaceRootPath
+        : await this.resolveProjectWorkspaceRootPath(input.projectIdentifier);
+    const submitted = await this.submitConversationTurn({
       sessionId,
       prompt,
       waitForReply: false,
@@ -8588,6 +8620,30 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         : { targetAgentInstanceIdentifier: input.mainAgentInstanceIdentifier }),
       targetAgentHierarchyLevel: 1,
     });
+    // 根解析不到仍照常汇总（现状语义），但写 model-note 暴露工具基于登记根的事实，不再静默。
+    if (summaryWorkspaceRoot === undefined && this.stateDirectory !== null) {
+      const summaryMissionIdentifier =
+        "missionIdentifier" in submitted && typeof submitted.missionIdentifier === "string"
+          ? submitted.missionIdentifier
+          : null;
+      if (summaryMissionIdentifier !== null) {
+        const nowIso = new Date().toISOString();
+        await this.getSharedRunHistoryStore()
+          .appendEvent({
+            missionIdentifier: summaryMissionIdentifier,
+            event: {
+              eventIdentifier:
+                "summary-workspace-root-missing:" + summaryMissionIdentifier + ":" + nowIso,
+              kind: "model-note",
+              recordedAtIso: nowIso,
+              payloadJson: JSON.stringify({
+                text: "工作区根未解析到，汇总工具基于登记根",
+              }),
+            },
+          })
+          .catch(() => undefined);
+      }
+    }
   }
 
   /**

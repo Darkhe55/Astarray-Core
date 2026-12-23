@@ -550,6 +550,11 @@ export class WorkerAgent {
         "\n\n工具面为索引式：当前只声明少量常驻工具。需要其它工具时，先用 searchTools " +
         "检索、再用 describeTools 加载，加载成功后即可直接调用该工具。";
     }
+    // 工具面非空时明示协议硬约束：正文里的 XML 伪调用不会被执行（V14 实测弱模型踩坑）。
+    if ((this.options.availableToolDescriptors?.length ?? 0) > 0) {
+      systemPrompt +=
+        "\n\n【工具调用硬约束】工具调用必须经 tool_calls 协议发起；严禁在正文输出 XML/伪代码形式的工具调用（如 <readFile>...</readFile>），那种文本不会被执行。";
+    }
     /**
      * T07D-R2-03 完成控制协议的**提示侧**（2026-10-02 实测补齐）。
      *
