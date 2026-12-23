@@ -62,6 +62,8 @@ export interface CentralTaskNode {
    * 仅 adjust 替代任务可携带；缺失 ⇒ 未声明（读取边界不收紧）。
    */
   readonly assignedFileList?: ReadonlyArray<string>;
+  /** 本任务允许写入的项目相对目录（可选；与 assignedFileList 一样随种子落盘）。 */
+  readonly executionPath?: string;
   readonly retryState?: RetryState;
   /** 顺延次数（defer 闭合时 +1；缺省/缺失按 0）。 */
   readonly deferCount?: number;
@@ -301,23 +303,35 @@ export class CentralTaskStore {
   }
 
   /**
-   * 为已存在但尚未声明 assignedFileList 的节点补登文件清单（幂等；已声明的节点不覆盖）。
-   * 用途：centralTaskContextProvider 会先播种无清单节点，后续带清单的工具种子在此回填。
+   * 为已存在但尚未声明 assignedFileList / executionPath 的节点补登边界（幂等；已声明的不覆盖）。
+   * 用途：centralTaskContextProvider 会先播种无清单节点，后续带清单/目录的工具种子在此回填。
    */
   async backfillAssignedFileList(input: {
     readonly ownerAgentInstanceId: string;
     readonly sequenceId: string;
     readonly expectedRevision: number;
     readonly taskId: string;
-    readonly assignedFileList: ReadonlyArray<string>;
+    readonly assignedFileList?: ReadonlyArray<string>;
+    readonly executionPath?: string;
   }): Promise<CentralTaskSequenceDocument> {
+    const fillFiles =
+      input.assignedFileList !== undefined && input.assignedFileList.length > 0;
+    const fillExecutionPath =
+      input.executionPath !== undefined && input.executionPath.trim() !== "";
     return await this.update(input, (current) => {
       let changed = false;
       const nodes = current.nodes.map((node) => {
         if (node.taskId !== input.taskId) return node;
-        if (node.assignedFileList !== undefined) return node;
-        changed = true;
-        return { ...node, assignedFileList: [...input.assignedFileList] };
+        const next = { ...node };
+        if (node.assignedFileList === undefined && fillFiles) {
+          next.assignedFileList = [...input.assignedFileList!];
+          changed = true;
+        }
+        if (node.executionPath === undefined && fillExecutionPath) {
+          next.executionPath = input.executionPath!.trim();
+          changed = true;
+        }
+        return next;
       });
       return changed ? { ...current, nodes } : current;
     });

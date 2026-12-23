@@ -23,6 +23,8 @@ export interface CentralTaskSeedInput {
      * 缺省 ⇒ 未声明（不收紧）。
      */
     readonly assignedFileList?: ReadonlyArray<string>;
+    /** 允许写入的项目相对目录（可选，随种子落盘并参与回填）。 */
+    readonly executionPath?: string;
   };
   readonly nowIso: string;
 }
@@ -54,6 +56,9 @@ export async function ensureCentralTaskSeeded(input: CentralTaskSeedInput): Prom
           ...(seed.assignedFileList === undefined
             ? {}
             : { assignedFileList: [...seed.assignedFileList] }),
+          ...(seed.executionPath === undefined
+            ? {}
+            : { executionPath: seed.executionPath }),
         },
       });
     } catch {
@@ -61,13 +66,16 @@ export async function ensureCentralTaskSeeded(input: CentralTaskSeedInput): Prom
     }
     node = document?.nodes.find((candidate) => candidate.taskId === seed.taskId);
   }
-  // 先被 centralTaskContextProvider 等无清单种子抢先创建的节点：在已声明清单的种子到达时幂等回填。
+  // 先被 centralTaskContextProvider 等无清单种子抢先创建的节点：在带清单/目录的种子到达时幂等回填。
   if (
     document !== null &&
     node !== undefined &&
-    node.assignedFileList === undefined &&
-    seed.assignedFileList !== undefined &&
-    seed.assignedFileList.length > 0
+    ((node.assignedFileList === undefined &&
+      seed.assignedFileList !== undefined &&
+      seed.assignedFileList.length > 0) ||
+      (node.executionPath === undefined &&
+        seed.executionPath !== undefined &&
+        seed.executionPath.trim() !== ""))
   ) {
     try {
       document = await store.backfillAssignedFileList({
@@ -75,7 +83,12 @@ export async function ensureCentralTaskSeeded(input: CentralTaskSeedInput): Prom
         sequenceId,
         expectedRevision: document.revision,
         taskId: seed.taskId,
-        assignedFileList: seed.assignedFileList,
+        ...(seed.assignedFileList === undefined
+          ? {}
+          : { assignedFileList: seed.assignedFileList }),
+        ...(seed.executionPath === undefined
+          ? {}
+          : { executionPath: seed.executionPath }),
       });
       node = document.nodes.find((candidate) => candidate.taskId === seed.taskId);
     } catch {

@@ -2634,6 +2634,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           toolDocumentationRegistry: options.toolDocumentationRegistry,
       statusPollIntervalMilliseconds: options.statusPollIntervalMilliseconds ?? 25,
       stateDirectory: options.stateDirectory,
+      ...(options.projectWorkspaceRootsProvider === undefined
+        ? {}
+        : { projectWorkspaceRootsProvider: options.projectWorkspaceRootsProvider }),
+      ...(options.workspaceRootPath === undefined
+        ? {}
+        : { configuredWorkspaceRootPath: options.workspaceRootPath }),
     ...(options.isDiagnosticClusteringEnabled === undefined
       ? {}
       : { isDiagnosticClusteringEnabled: options.isDiagnosticClusteringEnabled }),
@@ -2933,6 +2939,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }>;
   /** astarray-dev：本门面安装的原始请求/返回存储（null ⇒ 未安装）。 */
   private readonly rawExchangeStore: RawExchangeStore | null;
+  /** 宿主提供的项目文件夹根解析端口（GUI 项目档案来源；缺省不猜 cwd）。 */
+  private readonly projectWorkspaceRootsProvider: ((projectIdentifier: string) => Promise<ReadonlyArray<string>>) | null = null;
+  /** 显式配置的默认工作区根（只取 options.workspaceRootPath 原值，不含 process.cwd() 回退）。 */
+  private readonly configuredWorkspaceRootPath: string | null = null;
 
   constructor(
 
@@ -2966,6 +2976,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 必须由使用方显式登记（禁止编造）。
    */
   toolDocumentationRegistry?: Record<string, ToolPublicDocumentationRegistryEntry>;
+      projectWorkspaceRootsProvider?: (projectIdentifier: string) => Promise<ReadonlyArray<string>>;
+      configuredWorkspaceRootPath?: string;
     } = {},
   ) {
     this.statusPollIntervalMilliseconds =
@@ -2975,6 +2987,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     this.stateDirectory = options.stateDirectory ?? null;
     this.modelCandidates = options.modelCandidates ?? [];
     this.rawExchangeStore = options.rawExchangeStore ?? null;
+    this.projectWorkspaceRootsProvider = options.projectWorkspaceRootsProvider ?? null;
+    this.configuredWorkspaceRootPath = options.configuredWorkspaceRootPath ?? null;
     this.gitIntegration = options.gitIntegration ?? null;
     this.crossProjectResourceIo = options.crossProjectResourceIo ?? null;
     /**
@@ -6285,6 +6299,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly fromAgentInstanceIdentifier: string;
     readonly toAgentInstanceIdentifier: string;
     readonly text: string;
+    /** 调用方已知的发送方任务工作区根（优先于项目根解析）。 */
+    readonly workspaceRootPath?: string;
   }): Promise<{ readonly messageIdentifier: string }> {
     this.assertOpen();
     this.requireSession(input.sessionId);
@@ -6309,6 +6325,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly fromAgentInstanceIdentifier: string;
     readonly toAgentInstanceIdentifier: string;
     readonly text: string;
+    readonly workspaceRootPath?: string;
   }): Promise<{ readonly messageIdentifier: string }> {
     if (this.stateDirectory === null) {
       throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
@@ -6381,6 +6398,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         input.text,
         "这是本次唤醒你处理的任务内容；请据此执行与答复，不要仅复述收件动作。",
       ].join("\n");
+      const resolvedWakeWorkspaceRoot =
+        input.workspaceRootPath ??
+        (await this.resolveProjectWorkspaceRootPath(
+          recipientProfile?.projectIdentifier ?? null,
+        ));
       const submitted = await this.submitTask({
         sessionId: wakeSessionId,
         taskIdentifier: "inbox-wake-" + messageIdentifier,
@@ -6394,6 +6416,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ...(recipientProfile?.projectIdentifier !== null &&
         recipientProfile?.projectIdentifier !== undefined
           ? { projectIdentifier: recipientProfile.projectIdentifier }
+          : {}),
+        ...(resolvedWakeWorkspaceRoot !== undefined
+          ? { workspaceRootPath: resolvedWakeWorkspaceRoot }
           : {}),
         ...(recipientProfile !== null &&
         recipientProfile !== undefined &&
@@ -6427,6 +6452,42 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       this.agentInboxWakeInFlightMessageIds.delete(messageIdentifier);
     }
     return { messageIdentifier };
+  }
+
+  /**
+   * 按项目标识解析工作区根：优先宿主 `projectWorkspaceRootsProvider`（GUI 项目文件夹来源），
+   * 再回退宿主**显式**配置的默认工作区根；解析不到返回 undefined，绝不拿 process.cwd() 冒充项目根。
+   */
+  private async resolveProjectWorkspaceRootPath(
+    projectIdentifier: string | null | undefined,
+  ): Promise<string | undefined> {
+    if (
+      projectIdentifier === null ||
+      projectIdentifier === undefined ||
+      projectIdentifier.trim() === ""
+    ) {
+      return undefined;
+    }
+    const isExistingDirectory = async (candidate: string): Promise<boolean> => {
+      if (!path.isAbsolute(candidate) || candidate.trim() === "") return false;
+      const stat = await fs.stat(candidate).catch(() => null);
+      return stat !== null && stat.isDirectory();
+    };
+    if (this.projectWorkspaceRootsProvider !== null) {
+      const roots = await this.projectWorkspaceRootsProvider(projectIdentifier).catch(
+        () => [] as ReadonlyArray<string>,
+      );
+      for (const root of roots) {
+        if (typeof root === "string" && (await isExistingDirectory(root))) return root;
+      }
+    }
+    if (
+      this.configuredWorkspaceRootPath !== null &&
+      (await isExistingDirectory(this.configuredWorkspaceRootPath))
+    ) {
+      return this.configuredWorkspaceRootPath;
+    }
+    return undefined;
   }
 
   /** 2026-12-03（S3）：跨项目主—主通信，显式命令通道使用。 */
@@ -7400,6 +7461,33 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly childMissionIdentifiers: ReadonlyArray<string>;
   }> {
     const childMissionIdentifiers: string[] = [];
+    const missingBoundaryGroupLabels: string[] = [];
+    const recordMissingBoundaryHistory = async (
+      missionIds: ReadonlyArray<string>,
+      groupLabel: string,
+    ): Promise<void> => {
+      if (this.stateDirectory === null || missionIds.length === 0) return;
+      const store = new RunHistoryStore({ baseDirectory: this.stateDirectory });
+      for (const missionIdentifier of missionIds) {
+        await store
+          .appendEvent({
+            missionIdentifier,
+            event: {
+              eventIdentifier: "boundary-warning:" + missionIdentifier + ":" + String(Date.now()),
+              kind: "model-note",
+              recordedAtIso: new Date().toISOString(),
+              // 方括号前缀留在「执行过程」组，不升格为假回复，但记录可检索。
+              payloadJson: JSON.stringify({
+                text:
+                  "[边界告警] 任务组「" +
+                  groupLabel +
+                  "」未给文件边界清单（assignedFileList），已按无边界执行，建议补充",
+              }),
+            },
+          })
+          .catch(() => undefined);
+      }
+    };
     /**
      * 2026-12-19（用户实测：云之把任务委派给自己）：自我委派兜底拒收计数。
      * listProjectAgents 已排除调用者自身，这里防模型编造/旧会话缓存的自身标识。
@@ -7466,6 +7554,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           return [];
         });
         if (planned.length > 0) {
+          const createdInGroupIds: string[] = [];
           for (const plannedTask of planned) {
             const plannedChild = await this.submitTask({
               sessionId: input.sessionId,
@@ -7507,7 +7596,25 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             });
             if (plannedChild.missionIdentifier) {
               childMissionIdentifiers.push(plannedChild.missionIdentifier);
+              createdInGroupIds.push(plannedChild.missionIdentifier);
             }
+          }
+          const hasPlannedList = planned.some(
+            (task) => task.assignedFileList !== undefined && task.assignedFileList.length > 0,
+          );
+          if (
+            !hasPlannedList &&
+            (groupAssignedFileList === undefined || groupAssignedFileList.length === 0)
+          ) {
+            missingBoundaryGroupLabels.push(
+              typeof group.title === "string" && group.title.trim() !== ""
+                ? group.title.trim()
+                : groupPrompt.slice(0, 24),
+            );
+            await recordMissingBoundaryHistory(
+              createdInGroupIds,
+              missingBoundaryGroupLabels.at(-1) as string,
+            );
           }
           continue;
         }
@@ -7547,6 +7654,16 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           : { assignedFileList: groupAssignedFileList }),
       });
       if (child.missionIdentifier) childMissionIdentifiers.push(child.missionIdentifier);
+      if (groupAssignedFileList === undefined || groupAssignedFileList.length === 0) {
+        const missingLabel =
+          typeof group.title === "string" && group.title.trim() !== ""
+            ? group.title.trim()
+            : groupPrompt.slice(0, 24);
+        missingBoundaryGroupLabels.push(missingLabel);
+        if (child.missionIdentifier !== null && child.missionIdentifier !== undefined) {
+          await recordMissingBoundaryHistory([child.missionIdentifier], missingLabel);
+        }
+      }
     }
     const groupTitles = groups
       .map((group) =>
@@ -7566,6 +7683,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           " 个任务组的委派目标无效（不能把任务委派给自己），未予执行；请让我先创建次级 Agent 承接。\n"
         : "") +
       (planningFailureNote === null ? "" : planningFailureNote + "\n") +
+      (missingBoundaryGroupLabels.length === 0
+        ? ""
+        : "提醒：" +
+          String(missingBoundaryGroupLabels.length) +
+          " 个任务组未给文件边界清单（assignedFileList），已按无边界执行，建议补充（组：" +
+          missingBoundaryGroupLabels.join("、") +
+          "）。\n") +
       "完成后我会汇报结果和需要你决定的问题。";
     return { summaryText, childMissionIdentifiers };
   }
@@ -8051,12 +8175,18 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     if (!this.sessionStates.has(sessionId)) {
       this.createSession({ sessionId, mode: this.runtime.controller.getCurrentMode() });
     }
+    const monitoringWorkspaceRoot = await this.resolveProjectWorkspaceRootPath(
+      input.projectIdentifier,
+    );
     await this.submitTask({
       sessionId,
       taskIdentifier:
         "monitoring-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
       prompt: input.prompt,
       projectIdentifier: input.projectIdentifier,
+      ...(monitoringWorkspaceRoot !== undefined
+        ? { workspaceRootPath: monitoringWorkspaceRoot }
+        : {}),
       ...(input.agentInstanceId === null
         ? {}
         : { targetAgentInstanceIdentifier: input.agentInstanceId }),
@@ -8096,10 +8226,16 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       "请只向用户做一次汇总回复：概述各子任务的最终状态与关键结果。",
       "不要委派新任务，不要调用任何任务委派/管理工具；若用户需要后续动作，等用户明确指示。",
     ].join("\n");
+    const summaryWorkspaceRoot = await this.resolveProjectWorkspaceRootPath(
+      input.projectIdentifier,
+    );
     await this.submitConversationTurn({
       sessionId,
       prompt,
       waitForReply: false,
+      ...(summaryWorkspaceRoot !== undefined
+        ? { workspaceRootPath: summaryWorkspaceRoot }
+        : {}),
       ...(input.projectIdentifier === null
         ? {}
         : { projectIdentifier: input.projectIdentifier }),

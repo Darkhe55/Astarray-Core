@@ -1305,6 +1305,8 @@ export interface ApplicationRuntimeOptions {
     readonly fromAgentInstanceIdentifier: string;
     readonly toAgentInstanceIdentifier: string;
     readonly text: string;
+    /** 宿主当前主回合的任务工作区根（仅内部传递，模型不可指定）。 */
+    readonly workspaceRootPath?: string;
   }) => Promise<{ readonly messageIdentifier: string }>;
 }
 
@@ -4428,6 +4430,7 @@ export async function createApplicationRuntime(
       readonly dependsOn: ReadonlyArray<string>;
       /** 2026-12-21（V6 P0-3）：分配文件清单（项目相对路径；缺省未声明不收紧）。 */
       readonly assignedFileList?: ReadonlyArray<string>;
+      readonly executionPath?: string;
     };
     /** REPAIR（T07E-04）：任务链累计读取预算与其链标识（可选；不传则不生效）。 */
     taskChainCumulativeBudget?: {
@@ -6302,6 +6305,9 @@ const controller = new MainController({
             fromAgentInstanceIdentifier: input.fromAgentInstanceIdentifier,
             toAgentInstanceIdentifier: input.toAgentInstanceIdentifier,
             text: input.text,
+            ...(input.workspaceRootPath === undefined
+              ? {}
+              : { workspaceRootPath: input.workspaceRootPath }),
           });
         }
         const store = new CollaborationInboxStore({ baseDirectory: stateDirectory });
@@ -6573,6 +6579,7 @@ const controller = new MainController({
       missionIdentifier?: string,
       conversationIdentifier?: string,
       assignedFileList?: ReadonlyArray<string>,
+      executionPath?: string,
     ) => {
       /**
        * AUDIT-REPAIR-01（2026-11-06）：**不再对 proposeGoal 走旁路**。
@@ -6625,6 +6632,7 @@ const controller = new MainController({
             dependsOn: task.dependsOn,
             /** 2026-12-21（V6 P0-3）：委派链路声明的分配文件清单随种子落盘。 */
             ...(assignedFileList === undefined ? {} : { assignedFileList }),
+            ...(executionPath === undefined ? {} : { executionPath }),
           },
           /**
            * REPAIR（T07E-04）：读取预算按**任务链**（mission）累计，不按单个任务。

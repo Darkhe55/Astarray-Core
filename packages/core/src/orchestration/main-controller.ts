@@ -489,6 +489,7 @@ export interface MainControllerOptions {
     conversationIdentifier?: string,
     /** 2026-12-21（V6 P0-3）：本任务的分配文件清单（缺省不收紧）。 */
     assignedFileList?: ReadonlyArray<string>,
+    executionPath?: string,
   ) => ToolPort;
   /**
    * E2E-01-03 S2b：把**恢复检查点装饰器**套在 worker 工具端口**最外层**。
@@ -674,6 +675,8 @@ export interface MainControllerOptions {
       fromAgentInstanceIdentifier: string;
       toAgentInstanceIdentifier: string;
       text: string;
+      /** 当前主回合任务工作区根（宿主内部传递，非模型参数）。 */
+      workspaceRootPath?: string;
     }): Promise<{ messageIdentifier: string }>;
     sendCrossProjectMessage?(input: {
       fromAgentInstanceIdentifier: string;
@@ -1119,6 +1122,8 @@ export class MainController {
   private readonly missionWorkspaceRootPaths = new Map<string, string>();
   /** 2026-12-21（V6 P0-3）：mission → 分配文件清单（委派链路声明；缺省不收紧）。 */
   private readonly missionAssignedFileLists = new Map<string, string[]>();
+  /** mission → 允许写入的项目相对目录（委派链路声明；缺省不写入 central task 种子）。 */
+  private readonly missionExecutionPaths = new Map<string, string>();
   /** mission → 所属项目（文件夹授权按项目查询）。 */
   private readonly missionProjectIdentifiers = new Map<string, string>();
   private readonly missionSessionIdentifiers = new Map<string, string>();
@@ -1648,6 +1653,8 @@ export class MainController {
        * （项目相对路径）。随中心任务种子落盘，读写边界门禁据此 fail-closed。
        */
       readonly assignedFileList?: ReadonlyArray<string>;
+      /** 允许写入的项目相对目录（随 mission 落进 central task 种子）。 */
+      readonly executionPath?: string;
     },
   ): Promise<string> {
     /**
@@ -1993,6 +2000,9 @@ export class MainController {
     /** 2026-12-21（V6 P0-3）：任务级分配文件清单（未声明不收紧）。 */
     if (options?.assignedFileList !== undefined && options.assignedFileList.length > 0) {
       this.missionAssignedFileLists.set(missionId, [...options.assignedFileList]);
+    }
+    if (options?.executionPath !== undefined && options.executionPath.trim() !== "") {
+      this.missionExecutionPaths.set(missionId, options.executionPath.trim());
     }
     if (projectIdentifier !== undefined) {
       this.missionProjectIdentifiers.set(missionId, projectIdentifier);
@@ -6527,6 +6537,10 @@ export class MainController {
                         this.options.mainAgentInstanceId ??
                         "main-agent",
                       ...messageInput,
+                      // 工作区根由宿主回合注入且放在展开之后，模型参数不可伪造覆盖。
+                      ...(identityInput.workspaceRootPath === undefined
+                        ? {}
+                        : { workspaceRootPath: identityInput.workspaceRootPath }),
                     }),
                 }),
             ...(tooling.sendCrossProjectMessage === undefined
@@ -6884,6 +6898,19 @@ export class MainController {
               ...(task.thinkingIntensity === undefined
                 ? {}
                 : { thinkingIntensity: task.thinkingIntensity }),
+              /** 委派链工作区根必须继承父 mission 的执行根，缺省才交回控制器默认（不猜）。 */
+              ...(this.missionWorkspaceRootPaths.get(missionId) === undefined
+                ? {}
+                : {
+                    workspaceRootPath: this.missionWorkspaceRootPaths.get(missionId) as string,
+                  }),
+              /** 结构化文件/目录边界透传进子 mission → central task 种子。 */
+              ...(task.assignedFileList !== undefined && task.assignedFileList.length > 0
+                ? { assignedFileList: task.assignedFileList }
+                : {}),
+              ...(task.executionPath !== undefined && task.executionPath.trim() !== ""
+                ? { executionPath: task.executionPath.trim() }
+                : {}),
               ...(profile === null
                 ? {}
                 : {
@@ -7635,6 +7662,7 @@ export class MainController {
       missionId,
       this.missionConversationIdentifiers.get(missionId),
       this.missionAssignedFileLists.get(missionId),
+      this.missionExecutionPaths.get(missionId),
     );
     const buildCheckpointingPort = this.options.buildRecoveryCheckpointingToolPort;
     const portWithCheckpointing =

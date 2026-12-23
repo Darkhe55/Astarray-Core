@@ -397,6 +397,10 @@ export interface MissionOrchestratorOptions {
         readonly allowedToolNames?: ReadonlyArray<string>;
         /** 2026-12-15（P4）：上级按子任务难度自分配的思考强度（缺省 standard）。 */
         readonly thinkingIntensity?: DelegatedThinkingIntensity;
+        /** 子任务分配文件/目录清单（项目相对路径），落 central task 结构化边界。 */
+        readonly assignedFileList?: ReadonlyArray<string>;
+        /** 子任务允许写入的项目相对目录。 */
+        readonly executionPath?: string;
       }>;
     }): Promise<{ readonly missionIdentifiers: ReadonlyArray<string> }>;
     manage?(input: {
@@ -2081,6 +2085,15 @@ export class MissionOrchestrator {
                         type: "string",
                         enum: [...DELEGATED_THINKING_INTENSITIES],
                       },
+                      assignedFileList: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: "子任务允许读写的项目相对文件或目录清单（前缀覆盖子目录），用于落结构化文件边界。",
+                      },
+                      executionPath: {
+                        type: "string",
+                        description: "子任务允许写入的项目相对目录（可选）。",
+                      },
                     },
                     required: ["description"],
                   },
@@ -2175,6 +2188,8 @@ export class MissionOrchestrator {
                     targetAgentInstanceIdentifier?: unknown;
                     allowedToolNames?: unknown;
                     thinkingIntensity?: unknown;
+                    assignedFileList?: unknown;
+                    executionPath?: unknown;
                   }>;
                 };
                 const tasks = (Array.isArray(parsed.tasks) ? parsed.tasks : [])
@@ -2184,6 +2199,8 @@ export class MissionOrchestrator {
                       targetAgentInstanceIdentifier?: string;
                       allowedToolNames?: ReadonlyArray<string>;
                       thinkingIntensity?: unknown;
+                      assignedFileList?: unknown;
+                      executionPath?: unknown;
                     } =>
                       typeof task.description === "string" && task.description.trim() !== "",
                   )
@@ -2191,6 +2208,12 @@ export class MissionOrchestrator {
                     const thinkingIntensity = parseDelegatedThinkingIntensity(
                       task.thinkingIntensity,
                     );
+                    const assignedFileList = Array.isArray(task.assignedFileList)
+                      ? task.assignedFileList.filter(
+                          (entry): entry is string =>
+                            typeof entry === "string" && entry.trim() !== "",
+                        )
+                      : [];
                     return {
                       description: task.description,
                       ...(typeof task.targetAgentInstanceIdentifier === "string" &&
@@ -2205,6 +2228,11 @@ export class MissionOrchestrator {
                           }
                         : {}),
                       ...(thinkingIntensity === undefined ? {} : { thinkingIntensity }),
+                      ...(assignedFileList.length === 0 ? {} : { assignedFileList }),
+                      ...(typeof task.executionPath === "string" &&
+                      task.executionPath.trim() !== ""
+                        ? { executionPath: task.executionPath.trim() }
+                        : {}),
                     };
                   });
                 if (tasks.length === 0) {
