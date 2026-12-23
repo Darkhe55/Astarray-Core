@@ -294,6 +294,12 @@ export interface MissionOrchestratorOptions {
   /** 完成门禁失败时由宿主如实迁移 mission 状态（不结束 mission，保留续跑/重试）。 */
   onMissionGateBlocked?: (failureReason: string) => void;
   /**
+   * 任务到达**非自动续跑**的失败收口（早停续跑与协议重试分支均已提前 return，不再触发）时回调：
+   * 此时 summary 已由 `onMissionGateBlocked` 写成 blocked，但 mission 不结束（不触发 finalizeMissionStatus），
+   * 宿主据此向父任务组做一次全终态核对。
+   */
+  onMissionExecutionSettled?: () => void;
+  /**
    * ALIGN-03-03（2026-10-28）：是否要求 **Worker 完成收据** 才能判 `done`（缺省 false）。
    *
    * 打开后：`outcome === "success"` 但没有可核对收据（或收据与要求矛盾）⇒
@@ -2638,6 +2644,15 @@ export class MissionOrchestrator {
           );
         } catch {
           // 状态迁移失败不得影响任务收口
+        }
+        /**
+         * 已耗尽自动续跑/协议重试（上方 requeue 分支均已提前返回）：summary 被写成 blocked 却
+         * 不会触发 finalizeMissionStatus，通知宿主核对父任务组是否已全终态（只读核对，不取消人工恢复）。
+         */
+        try {
+          this.options.onMissionExecutionSettled?.();
+        } catch {
+          // 核对回调失败不影响任务收口
         }
         return { status: "failed", reason: outcome.failureReason };
       }

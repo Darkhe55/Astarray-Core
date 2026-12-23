@@ -1169,6 +1169,14 @@ export class MainController {
   private readonly delegatedChildMissionIdentifiers = new Map<string, Set<string>>();
   /** 13.8（2026-12-22）：子 mission → 父 mission 反查（全终态检测用；仅进程内存）。 */
   private readonly childToParentMissionIdentifiers = new Map<string, string>();
+  /**
+   * 当前 summary=blocked 属于「早停/门禁中断态、尚未确认终态」的 mission 集合。
+   * recordMissionGateBlockedStatus 写入时加入；finalizeMissionStatus 写终态或确认不再自动重试时移除。
+   * 实时父核对遇到集合内子任务直接判「未到齐」，避免把还在续跑的兄弟任务误判为终态。
+   */
+  private readonly interruptedBlockedMissionIds = new Set<string>();
+  /** 各 mission 最近一次 gate-blocked 状态写盘的串行 Promise 链（非续跑核对前 await 它保证摘要已落盘）。 */
+  private readonly missionGateBlockedStatusWrites = new Map<string, Promise<void>>();
   /** 13.8（2026-12-22）：已唤醒过汇总回合的父 mission（同一父最多唤醒一次，防循环）。 */
   private readonly completionSummaryNotifiedParentMissions = new Set<string>();
   /** 2026-12-15（P4）：各 mission 的思考强度（上级自分配；缺省不记录 ⇒ standard）。 */
@@ -2695,6 +2703,7 @@ export class MainController {
       return;
     }
     await this.options.missionManager.updateMissionStatus(missionId, status);
+    this.interruptedBlockedMissionIds.delete(missionId);
     this.options.secondaryDispatchLoop?.unregisterMissionPorts(missionId);
     /**
      * ALIGN-02-05（2026-11-05）：**终态回执回到同一权威序列**。
@@ -2723,6 +2732,45 @@ export class MainController {
       isPostRestartRecovery: false,
       freshTerminalChild: { missionIdentifier: missionId, status },
     });
+  }
+
+  /**
+   * R86 中断状态写盘（summary 写 blocked 但不走终态单点，续跑完成后仍可改 done）：
+   * 按 mission 串成 Promise 链，供非续跑收口回调 await 本次写入完成后再核对父组终态。
+   */
+  private recordMissionGateBlockedStatus(missionId: string, failureReason: string): void {
+    this.options.missionRuntimeRegistry?.release(missionId);
+    this.options.streamOutput(missionId, `[需要用户] ${failureReason}`);
+    this.interruptedBlockedMissionIds.add(missionId);
+    const previous =
+      this.missionGateBlockedStatusWrites.get(missionId) ?? Promise.resolve();
+    const next = previous
+      .catch(() => undefined)
+      .then(async () => {
+        await this.options.missionManager.updateMissionStatus(missionId, "blocked");
+        try {
+          await this.ingestMissionTerminalReport(missionId, "blocked");
+        } catch {
+          // 报告索引失败不改变已落盘的 blocked 状态
+        }
+      });
+    this.missionGateBlockedStatusWrites.set(missionId, next.catch(() => undefined));
+  }
+
+  /**
+   * 编排器在耗尽自动续跑/重试后的非续跑失败收口调用：本 mission 不再自动重跑，摘要已写 blocked，
+   * 登记为确认终态并驱动一次父任务组全终态核对（不改变 mission 状态，人工恢复能力保留）。
+   */
+  private notifyParentOnNonRetryBlockedSettled(missionId: string): void {
+    const lastWrite =
+      this.missionGateBlockedStatusWrites.get(missionId) ?? Promise.resolve();
+    void lastWrite
+      .catch(() => undefined)
+      .then(async () => {
+        this.interruptedBlockedMissionIds.delete(missionId);
+        await this.maybeNotifyParentTurnAllChildrenTerminal(missionId, "blocked");
+      })
+      .catch(() => undefined);
   }
 
   /**
@@ -2790,6 +2838,10 @@ export class MainController {
       status: "done" | "cancelled" | "blocked";
     }> = [];
     for (const childMissionIdentifier of children) {
+      if (this.interruptedBlockedMissionIds.has(childMissionIdentifier)) {
+        // 该子任务当前 summary 的 blocked 只是续跑中断态（或写盘中未收口），不算终态。
+        return false;
+      }
       const childStatus =
         input.freshTerminalChild?.missionIdentifier === childMissionIdentifier
           ? input.freshTerminalChild.status
@@ -2806,18 +2858,24 @@ export class MainController {
       }
       childOutcomes.push({ missionIdentifier: childMissionIdentifier, status: childStatus });
     }
-    const parentOrigin = await this.options.missionManager
+    // 主回合信封 mission 直接落盘 summary.json、未必进内存 Map ⇒ 项目/会话上下文从父 summary 回退读取。
+    const parentSummary = await this.options.missionManager
       .getMissionStatus(parentMissionIdentifier)
-      .then((s) => s.summary?.origin ?? null)
+      .then((s) => s.summary ?? null)
       .catch(() => null);
+    const parentOrigin = parentSummary?.origin ?? null;
     if (parentOrigin !== null && parentOrigin.kind === "agent-delegation") return false;
     try {
       await port({
         parentMissionIdentifier,
         childMissionIdentifiers: [...children],
         childOutcomes,
-        projectIdentifier: this.getMissionProjectIdentifier(parentMissionIdentifier),
-        conversationIdentifier: this.getMissionConversationIdentifier(parentMissionIdentifier),
+        projectIdentifier:
+          parentSummary?.projectIdentifier ??
+          this.getMissionProjectIdentifier(parentMissionIdentifier),
+        conversationIdentifier:
+          parentSummary?.conversationIdentifier ??
+          this.getMissionConversationIdentifier(parentMissionIdentifier),
         mainAgentInstanceIdentifier:
           this.missionAgentIdentityProfiles.get(parentMissionIdentifier)
             ?.agentInstanceIdentifier ?? null,
@@ -2830,7 +2888,8 @@ export class MainController {
     this.completionSummaryNotifiedParentMissions.add(parentMissionIdentifier);
     const store = this.options.missionRelationIndexStore;
     if (store !== null && store !== undefined) {
-      void store
+      // await 落盘：保证本方法返回时 completionSummaryDeliveredAtIso 已持久化（调用方可立即读回核验）。
+      await store
         .upsert({
           missionIdentifier: parentMissionIdentifier,
           completionSummaryDeliveredAtIso: new Date().toISOString(),
@@ -7046,23 +7105,10 @@ export class MainController {
               await this.consumeDeferredInsertions(missionId);
             },
           }),      onMissionGateBlocked: (failureReason) => {
-        this.options.missionRuntimeRegistry?.release(missionId);
-        this.options.streamOutput(missionId, `[需要用户] ${failureReason}`);
-        /**
-         * R86：这里是**中断**（早停/门禁失败），不是终态：不能走终态单点，
-         * 否则续跑完成后无法再写 done（G5 实测卡死）。
-         */
-        void this.options.missionManager
-          .updateMissionStatus(missionId, "blocked")
-          .then(async () => {
-            /** ALIGN-01-06：阻塞终态同样入索引（不注入上下文）。 */
-            try {
-              await this.ingestMissionTerminalReport(missionId, "blocked");
-            } catch {
-              // 索引失败不改变已确认的 blocked 终态
-            }
-          })
-          .catch(() => {});
+        this.recordMissionGateBlockedStatus(missionId, failureReason);
+      },
+      onMissionExecutionSettled: () => {
+        this.notifyParentOnNonRetryBlockedSettled(missionId);
       },
       /**
        * 2026-12-22（V8 实测根因）：委派子任务（origin=agent-delegation）是**执行任务**，
