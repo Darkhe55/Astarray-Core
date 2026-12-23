@@ -103,7 +103,43 @@ function readNonNegativeTokenCount(value: unknown): number | null {
 /** `finish_reason="length"` 截断终态 detail 的稳定标记（ToolLoop/Worker 据此识别截断早停）。 */
 export const PROVIDER_OUTPUT_TRUNCATED_DETAIL_MARKER = "provider-output-truncated";
 
+/**
+ * 按 baseUrl 主机名识别厂商私有 assistant prefill 模式：
+ * DeepSeek 用 `prefix:true`（仅 beta 端点），Kimi/Moonshot 用 `partial:true`；
+ * OpenAI 官方与代理网关无统一私有 prefill，返回 null 由调用方回退 prompt 续跑。
+ */
+export function detectOpenAiContinuationPrefillMode(
+  baseUrl: string,
+): "prefix" | "partial" | null {
+  try {
+    const hostname = new URL(baseUrl).hostname.toLowerCase();
+    if (hostname === "api.deepseek.com") return "prefix";
+    if (hostname === "api.moonshot.cn" || hostname === "api.moonshot.ai") return "partial";
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** 换算 prefill 续写端点：DeepSeek prefix 仅 beta base_url 提供；形态不符返回 null 供回退。 */
+export function resolveContinuationEndpoint(
+  baseUrl: string,
+  mode: "prefix" | "partial" | null,
+): string | null {
+  if (mode !== "prefix") return baseUrl;
+  if (baseUrl.includes("/v1/chat/completions")) {
+    return baseUrl.replace("/v1/", "/beta/");
+  }
+  if (baseUrl.endsWith("/beta/chat/completions")) return baseUrl;
+  if (baseUrl.endsWith("/chat/completions")) {
+    return baseUrl.slice(0, -"/chat/completions".length) + "/beta/chat/completions";
+  }
+  return null;
+}
+
 export class OpenAiCompatibleRuntime implements AgentRuntime {
+  readonly supportsContinuationPrefill: boolean;
+  private readonly continuationPrefillMode: "prefix" | "partial" | null;
   private readonly fetchImpl: typeof fetch;
   /** 出口扫描选项（缺省 record：命中记录但不拦截）。 */
   private readonly egressScanOptions: ProviderEgressScanOptions;
@@ -112,6 +148,11 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
 
   constructor(private readonly options: OpenAiCompatibleRuntimeOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.continuationPrefillMode = detectOpenAiContinuationPrefillMode(options.baseUrl);
+    // 端点形态不可换算为 prefill 专用端点时整体关闭能力位，让上层直接走 prompt 续跑，避免静默重生成拼重
+    this.supportsContinuationPrefill =
+      this.continuationPrefillMode !== null &&
+      resolveContinuationEndpoint(options.baseUrl, this.continuationPrefillMode) !== null;
     this.egressScanOptions = {
       /** RELEASE-01-02（2026-11-23）：生产缺省 **block**；record/off 仅限显式隔离的诊断。 */
       mode: options.egressScanMode ?? DEFAULT_PROVIDER_EGRESS_SCAN_MODE,
@@ -125,6 +166,16 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
     agentRunInput: AgentRunInput,
     cancellationSignal: AbortSignal,
   ): AsyncIterable<AgentEvent> {
+    const prefillMode = this.continuationPrefillMode;
+    const prefillContent = agentRunInput.continuationPrefill ?? "";
+    const prefillEndpoint =
+      prefillMode !== null && prefillContent.trim() !== ""
+        ? resolveContinuationEndpoint(this.options.baseUrl, prefillMode)
+        : null;
+    const assistantPrefill =
+      prefillMode !== null && prefillEndpoint !== null && prefillContent.trim() !== ""
+        ? { mode: prefillMode, content: prefillContent }
+        : undefined;
     const requestBody = buildChatRequestBody(
       agentRunInput,
       this.options.model,
@@ -133,6 +184,7 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
         !/^https:\/\/api\.openai\.com(?:\/|$)/.test(this.options.baseUrl)
         ? undefined
         : this.options.vendorWebSearch,
+      assistantPrefill,
     );
     const serializedRequestBody = JSON.stringify(requestBody);
     /**
@@ -234,7 +286,7 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
         requestIdentifier,
       });
       try {
-        response = await this.fetchImpl(this.options.baseUrl, {
+        response = await this.fetchImpl(prefillEndpoint ?? this.options.baseUrl, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -480,11 +532,12 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
   }
 }
 
-function buildChatRequestBody(
+export function buildChatRequestBody(
   agentRunInput: AgentRunInput,
   model: string,
   maxTokens?: number,
   vendorWebSearch?: { maximumSearchUses: number },
+  assistantPrefill?: { mode: "prefix" | "partial"; content: string },
 ): unknown {
   const toolPayload = agentRunInput.availableToolDescriptors.map(
     (descriptor: ToolDescriptor) => ({
@@ -520,6 +573,16 @@ function buildChatRequestBody(
         content: projectPromptWithOrigin(agentRunInput.userPrompt, agentRunInput.promptOrigin),
       },
       ...(agentRunInput.toolResultMessages ?? []),
+      // 厂商私有 prefill 原文传入（无尾空白约束），精确续写已输出 assistant 片段
+      ...(assistantPrefill === undefined
+        ? []
+        : [
+            {
+              role: "assistant",
+              content: assistantPrefill.content,
+              ...(assistantPrefill.mode === "prefix" ? { prefix: true } : { partial: true }),
+            },
+          ]),
     ],
     /**
      * 2026-12-19（用户实测：无工具 Agent 接收派发被 Provider HTTP 400 拒绝）：

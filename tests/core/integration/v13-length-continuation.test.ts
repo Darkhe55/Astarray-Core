@@ -543,3 +543,142 @@ describe("原生 continuationPrefill 续跑与 prompt 回退", () => {
     expect(texts.some((text) => text.startsWith("已安排 1 个任务组"))).toBe(true);
   });
 });
+
+describe("DeepSeek / Kimi OpenAI 私有 prefill 传输集成", () => {
+  function makeSseResponse(text: string, finishReason: "stop" | "length"): Response {
+    return new Response(
+      "data: " +
+        JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: finishReason }] }) +
+        "\n\ndata: [DONE]\n\n",
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    );
+  }
+
+  it("DeepSeek prefill 走 /beta/chat/completions，末条 assistant 带 prefix:true，流事件正常拼合", async () => {
+    const { OpenAiCompatibleRuntime } = await import(
+      "../../../packages/core/src/runtime/openai-compatible-runtime.js"
+    );
+    const prefillText = '{"decision":"delegate","groups":[{"description":"前缀 ';
+    const tailText = '续写完成"}]}';
+    const captured: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      captured.push({ url: String(url), body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return makeSseResponse(tailText, "stop");
+    }) as unknown as typeof fetch;
+    const runtime = new OpenAiCompatibleRuntime({
+      baseUrl: "https://api.deepseek.com/v1/chat/completions",
+      apiKey: "fake-key",
+      model: "deepseek-chat",
+      requestTimeoutMilliseconds: 5_000,
+      fetchImpl,
+    });
+    expect(runtime.supportsContinuationPrefill).toBe(true);
+
+    const events = [];
+    for await (const event of runtime.run(
+      {
+        missionId: null,
+        agentId: "main-agent",
+        systemPrompt: "你是主 Agent",
+        userPrompt: "原始用户问题",
+        continuationPrefill: prefillText,
+        availableToolDescriptors: [],
+        maxLoopIterations: 1,
+      },
+      new AbortController().signal,
+    )) {
+      events.push(event);
+    }
+
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.url).toBe("https://api.deepseek.com/beta/chat/completions");
+    const messages = captured[0]!.body["messages"] as Array<Record<string, unknown>>;
+    expect(messages.at(-1)).toEqual({ role: "assistant", content: prefillText, prefix: true });
+    expect(messages.find((m) => m["role"] === "user")?.["content"]).toBe("原始用户问题");
+    const outText = events
+      .filter((e): e is Extract<typeof e, { kind: "textDelta" }> => e.kind === "textDelta")
+      .map((e) => e.deltaText)
+      .join("");
+    expect(prefillText + outText).toContain('续写完成"}]}');
+    expect(outText).toBe(tailText);
+    expect(events.at(-1)).toMatchObject({ kind: "runFinished", reason: "success" });
+  });
+
+  it("Kimi partial prefill 保留原 URL 与尾空白，末条 assistant 带 partial:true", async () => {
+    const { OpenAiCompatibleRuntime } = await import(
+      "../../../packages/core/src/runtime/openai-compatible-runtime.js"
+    );
+    const prefillText = "半截回答尾部  ";
+    const captured: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      captured.push({ url: String(url), body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return makeSseResponse("继续部分", "stop");
+    }) as unknown as typeof fetch;
+    const runtime = new OpenAiCompatibleRuntime({
+      baseUrl: "https://api.moonshot.cn/v1/chat/completions",
+      apiKey: "fake-key",
+      model: "kimi-k2",
+      requestTimeoutMilliseconds: 5_000,
+      fetchImpl,
+    });
+    expect(runtime.supportsContinuationPrefill).toBe(true);
+
+    const events = [];
+    for await (const event of runtime.run(
+      {
+        missionId: null,
+        agentId: "main-agent",
+        systemPrompt: "你是主 Agent",
+        userPrompt: "原始问题",
+        continuationPrefill: prefillText,
+        availableToolDescriptors: [],
+        maxLoopIterations: 1,
+      },
+      new AbortController().signal,
+    )) {
+      events.push(event);
+    }
+
+    expect(captured[0]!.url).toBe("https://api.moonshot.cn/v1/chat/completions");
+    const messages = captured[0]!.body["messages"] as Array<Record<string, unknown>>;
+    expect(messages.at(-1)).toEqual({ role: "assistant", content: prefillText, partial: true });
+    expect(events.at(-1)).toMatchObject({ kind: "runFinished", reason: "success" });
+  });
+
+  it("DeepSeek 端点形态不符时本次 run 自动回退：原 URL 且请求体不带私有 prefill 字段", async () => {
+    const { OpenAiCompatibleRuntime } = await import(
+      "../../../packages/core/src/runtime/openai-compatible-runtime.js"
+    );
+    const captured: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      captured.push({ url: String(url), body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return makeSseResponse("普通回复", "stop");
+    }) as unknown as typeof fetch;
+    const runtime = new OpenAiCompatibleRuntime({
+      baseUrl: "https://api.deepseek.com/custom-endpoint",
+      apiKey: "fake-key",
+      model: "deepseek-chat",
+      requestTimeoutMilliseconds: 5_000,
+      fetchImpl,
+    });
+
+    for await (const _event of runtime.run(
+      {
+        missionId: null,
+        agentId: "main-agent",
+        systemPrompt: "sys",
+        userPrompt: "问题",
+        continuationPrefill: "半截内容",
+        availableToolDescriptors: [],
+        maxLoopIterations: 1,
+      },
+      new AbortController().signal,
+    )) {
+      // 排空事件流
+    }
+    expect(captured[0]!.url).toBe("https://api.deepseek.com/custom-endpoint");
+    const messages = captured[0]!.body["messages"] as Array<Record<string, unknown>>;
+    expect(messages).toHaveLength(2);
+    expect(messages.some((m) => m["prefix"] === true || m["partial"] === true)).toBe(false);
+  });
+});
