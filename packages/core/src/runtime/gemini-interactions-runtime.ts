@@ -118,6 +118,7 @@ export function buildGeminiStreamEndpoint(baseUrl: string, model: string): strin
 }
 
 export class GeminiInteractionsRuntime implements AgentRuntime {
+  readonly supportsContinuationPrefill = true;
   private readonly fetchImpl: typeof fetch;
   private readonly egressScanOptions: ProviderEgressScanOptions;
   /** 每个实例对应一个具体 Agent；实例内递增即可区分该 Agent 的每次真实请求。 */
@@ -557,6 +558,10 @@ export function buildGeminiInteractionsRequestBody(
       ...convertPriorMessagesToGeminiContents(
         agentRunInput.toolResultMessages ?? [],
       ),
+      // Gemini prefill 原文传入（无尾空白约束），空串或纯空白不追加
+      ...(agentRunInput.continuationPrefill !== undefined && agentRunInput.continuationPrefill.trim() !== ""
+        ? [{ role: "model", parts: [{ text: agentRunInput.continuationPrefill }] }]
+        : []),
     ],
     ...(systemText.trim() === ""
       ? {}

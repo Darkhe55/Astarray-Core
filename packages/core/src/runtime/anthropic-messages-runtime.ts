@@ -115,6 +115,7 @@ function readNonNegativeTokenCount(value: unknown): number | null {
 }
 
 export class AnthropicMessagesRuntime implements AgentRuntime {
+  readonly supportsContinuationPrefill = true;
   private readonly fetchImpl: typeof fetch;
   /** 出口扫描选项（缺省 record：命中记录但不拦截）。 */
   private readonly egressScanOptions: ProviderEgressScanOptions;
@@ -630,6 +631,7 @@ export function buildMessagesRequestBody(
           },
         ]),
   ];
+  const prefillText = agentRunInput.continuationPrefill?.trimEnd() ?? "";
   return {
     model,
     max_tokens: maxTokens,
@@ -642,6 +644,8 @@ export function buildMessagesRequestBody(
         content: projectPromptWithOrigin(agentRunInput.userPrompt, agentRunInput.promptOrigin),
       },
       ...convertPriorMessagesToAnthropicMessages(agentRunInput.toolResultMessages ?? []),
+      // Anthropic prefill 尾部空白会被 400 拒绝，必须 trimEnd；trim 后为空则不追加
+      ...(prefillText !== "" ? [{ role: "assistant", content: prefillText }] : []),
     ],
     /**
      * 2026-12-19：与 OpenAI 兼容端点同规——工具面为空时整个省略

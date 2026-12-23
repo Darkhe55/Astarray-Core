@@ -808,3 +808,56 @@ describe("AUDIT-REPAIR-01：Anthropic 流严格性", () => {
     ).toThrow(/不是合法 JSON/u);
   });
 });
+
+describe("Anthropic continuationPrefill 原生续写", () => {
+  it("能力位为 true；prefill 作末条 assistant 且 trimEnd，空串/纯空白不追加，无工具仍省略 tools", async () => {
+    const { AnthropicMessagesRuntime, buildMessagesRequestBody } = await import(
+      "../../../packages/core/src/runtime/anthropic-messages-runtime.js"
+    );
+    const runtime = new AnthropicMessagesRuntime({
+      baseUrl: "https://example.test",
+      apiKey: "test-key",
+      model: "claude-test",
+      requestTimeoutMilliseconds: 5_000,
+    });
+    expect(runtime.supportsContinuationPrefill).toBe(true);
+
+    const base = buildAgentRunInput();
+    const prefilled = buildMessagesRequestBody(
+      { ...base, continuationPrefill: '{"partial":"半截文本"  \n' },
+      "m",
+      1024,
+    ) as {
+      messages: Array<{ role: string; content: unknown }>;
+      tools?: unknown;
+      tool_choice?: unknown;
+    };
+    expect(prefilled.messages).toHaveLength(2);
+    expect(prefilled.messages[0]).toMatchObject({ role: "user" });
+    expect(prefilled.messages[1]).toEqual({
+      role: "assistant",
+      content: '{"partial":"半截文本"',
+    });
+    expect(prefilled.tools).toBeDefined();
+    expect(prefilled.tool_choice).toBeDefined();
+
+    for (const emptyPrefill of ["", "   \n\t"]) {
+      const body = buildMessagesRequestBody(
+        { ...base, continuationPrefill: emptyPrefill },
+        "m",
+        1024,
+      ) as { messages: Array<{ role: string }> };
+      expect(body.messages).toHaveLength(1);
+      expect(body.messages[0]?.role).toBe("user");
+    }
+
+    const noToolsBody = buildMessagesRequestBody(
+      { ...base, availableToolDescriptors: [], continuationPrefill: "续写片段" },
+      "m",
+      1024,
+    ) as { messages: Array<{ role: string }>; tools?: unknown; tool_choice?: unknown };
+    expect(noToolsBody.messages.at(-1)).toEqual({ role: "assistant", content: "续写片段" });
+    expect("tools" in noToolsBody).toBe(false);
+    expect("tool_choice" in noToolsBody).toBe(false);
+  });
+});

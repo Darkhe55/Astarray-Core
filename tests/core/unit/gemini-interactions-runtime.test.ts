@@ -21,6 +21,7 @@ import {
   GEMINI_INTERACTIONS_PROTOCOL,
   GEMINI_INTERACTIONS_RUNTIME_PROTOCOL_VERSION,
   GeminiInteractionsRuntime,
+  buildGeminiInteractionsRequestBody,
 } from "../../../packages/core/src/runtime/gemini-interactions-runtime.js";
 import { resolveProviderProtocol } from "../../../packages/tui/src/cli/runtime-selection.js";
 
@@ -595,5 +596,49 @@ describe("gemini-interactions 注册与协议选择", () => {
       caught = error;
     }
     expect(caught).toMatchObject({ errorCode: "provider-protocol-unsupported" });
+  });
+});
+
+describe("Gemini continuationPrefill 原生续写", () => {
+  it("能力位为 true；prefill 作末条 model 原文传入，空串/纯空白不追加，无工具仍省略 tools", () => {
+    const runtime = new GeminiInteractionsRuntime({
+      baseUrl: "https://example.test/gemini/",
+      apiKey: "test-key",
+      model: "gemini-2.5-flash",
+      requestTimeoutMilliseconds: 5_000,
+      fetchImpl: createFakeFetch(() => sseResponse("")).fetchImpl,
+    });
+    expect(runtime.supportsContinuationPrefill).toBe(true);
+
+    const prefilled = buildGeminiInteractionsRequestBody(
+      buildRunInput({ continuationPrefill: '{"partial":"半截文本"}  ' }),
+      1024,
+    ) as {
+      contents: Array<{ role: string; parts: Array<{ text: string }> }>;
+      tools?: unknown;
+    };
+    expect(prefilled.contents).toHaveLength(2);
+    expect(prefilled.contents[0]?.role).toBe("user");
+    expect(prefilled.contents[1]).toEqual({
+      role: "model",
+      parts: [{ text: '{"partial":"半截文本"}  ' }],
+    });
+    expect(prefilled.tools).toBeDefined();
+
+    for (const emptyPrefill of ["", "   "]) {
+      const body = buildGeminiInteractionsRequestBody(
+        buildRunInput({ continuationPrefill: emptyPrefill }),
+        1024,
+      ) as { contents: Array<{ role: string }> };
+      expect(body.contents).toHaveLength(1);
+      expect(body.contents[0]?.role).toBe("user");
+    }
+
+    const noToolsBody = buildGeminiInteractionsRequestBody(
+      buildRunInput({ availableToolDescriptors: [], continuationPrefill: "续写片段" }),
+      1024,
+    ) as { contents: Array<{ role: string }>; tools?: unknown };
+    expect(noToolsBody.contents.at(-1)).toEqual({ role: "model", parts: [{ text: "续写片段" }] });
+    expect("tools" in noToolsBody).toBe(false);
   });
 });

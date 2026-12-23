@@ -6519,7 +6519,8 @@ export class MainController {
      * 长度截断有界续跑（上限 2 次，共最多 3 次模型请求）：
      * - OpenAI 系返回 runFinished(error) 且 detail 带 provider-output-truncated marker；
      * - Anthropic / Gemini 抛 stop_reason=max_tokens / finishReason=MAX_TOKENS；
-     * - 续跑关闭工具只收文本断点拼接；已发出工具调用的段不续跑（避免副作用重放）。
+     * - 续跑关闭工具只收文本；支持原生 prefill 的运行时以 assistant/model 末条消息续写，
+     *   其余回退「只从断点继续」prompt 拼接；已发出工具调用的段不续跑（避免副作用重放）。
      * 超上限仍截断则抛错，由外层按回合失败落 blocked。
      */
     const maxLengthContinuations = 2;
@@ -6536,8 +6537,12 @@ export class MainController {
     while (isTruncated && segmentToolCallCount === 0 && continuationCount < maxLengthContinuations) {
       continuationCount += 1;
       const charsBefore = answerText.length;
+      // 运行时支持且已有可见片段时走原生 prefill 续写；否则回退 prompt 拼接续跑
+      const usePrefill =
+        runtime.supportsContinuationPrefill === true && answerText.trim() !== "";
       const note =
-        `[长度续跑] 第 ${String(continuationCount)} 次续跑，截断时已产出 ${String(charsBefore)} 字符`;
+        `[长度续跑] 第 ${String(continuationCount)} 次续跑，截断时已产出 ${String(charsBefore)} 字符` +
+        (usePrefill ? "（prefill）" : "（prompt）");
       if (input.onLengthContinuationNote !== undefined) {
         try {
           await input.onLengthContinuationNote(note);
@@ -6557,12 +6562,20 @@ export class MainController {
       let contError: unknown = null;
       try {
         const continuationEvents = runtime.run(
-          {
-            ...runInput,
-            availableToolDescriptors: [],
-            maxLoopIterations: 1,
-            userPrompt: continuationPrompt,
-          },
+          usePrefill
+            ? {
+                ...runInput,
+                userPrompt: input.userPrompt,
+                continuationPrefill: answerText,
+                availableToolDescriptors: [],
+                maxLoopIterations: 1,
+              }
+            : {
+                ...runInput,
+                availableToolDescriptors: [],
+                maxLoopIterations: 1,
+                userPrompt: continuationPrompt,
+              },
           signal,
         );
         for await (const event of continuationEvents) {

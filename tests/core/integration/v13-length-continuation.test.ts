@@ -248,8 +248,10 @@ describe("D4-a：主回合 length 截断有界续跑", () => {
         "子任务 done",
       );
 
-      const turnBodies = server.bodies.filter((body) =>
-        getAllTextContent(body).includes("请安排这批材料处理"),
+      const turnBodies = server.bodies.filter(
+        (body) =>
+          getAllTextContent(body).includes("请安排这批材料处理") &&
+          !getAllTextContent(body).includes("的全部子任务已到达终态："),
       );
       expect(turnBodies).toHaveLength(2);
       expect(getAllTextContent(turnBodies[0]!)).not.toContain("请只从断点继续");
@@ -390,5 +392,154 @@ describe("D4-b：Worker length 截断续跑与诊断", () => {
     } finally {
       await facade.shutdown().catch(() => undefined);
     }
+  });
+});
+
+describe("原生 continuationPrefill 续跑与 prompt 回退", () => {
+  async function runPrefillScenario(supportsPrefill: boolean): Promise<{
+    stateDirectory: string;
+    missionIdentifier: string;
+    turnInputs: Array<{ userPrompt: string; continuationPrefill?: string; toolCount: number }>;
+  }> {
+    const stateDirectory = await makeTempDir(
+      supportsPrefill ? "astarray-v13-prefill-yes-" : "astarray-v13-prefill-no-",
+    );
+    const partial1 = '{"decision":"delegate","groups":[{"title":"原生续写组","description":"';
+    const part2 = '原生 prefill 拼合描述","assignedFileList":["docs/a.md"]}]}';
+    const receivedInputs: Array<{
+      systemPrompt: string;
+      userPrompt: string;
+      continuationPrefill?: string;
+      toolCount: number;
+    }> = [];
+    const fakeRuntime = {
+      ...(supportsPrefill ? { supportsContinuationPrefill: true } : {}),
+      async *run(input: {
+        systemPrompt: string;
+        userPrompt: string;
+        continuationPrefill?: string;
+        availableToolDescriptors: unknown[];
+      }): AsyncIterable<
+        | { kind: "textDelta"; deltaText: string }
+        | { kind: "runFinished"; agentId: string; reason: "success" | "error"; detail: string }
+      > {
+        receivedInputs.push({
+          systemPrompt: input.systemPrompt,
+          userPrompt: input.userPrompt,
+          ...(input.continuationPrefill === undefined
+            ? {}
+            : { continuationPrefill: input.continuationPrefill }),
+          toolCount: input.availableToolDescriptors.length,
+        });
+        if (input.systemPrompt.includes("你是项目主 Agent")) {
+          const isContinuation =
+            input.continuationPrefill !== undefined || input.userPrompt.includes("请只从断点继续");
+          if (isContinuation) {
+            yield { kind: "textDelta", deltaText: part2 };
+            yield { kind: "runFinished", agentId: input.systemPrompt, reason: "success", detail: "续写完成" };
+            return;
+          }
+          yield { kind: "textDelta", deltaText: partial1 };
+          yield {
+            kind: "runFinished",
+            agentId: input.systemPrompt,
+            reason: "error",
+            detail: "provider-output-truncated: 输出被长度截断（finish_reason=length）",
+          };
+          return;
+        }
+        yield { kind: "textDelta", deltaText: completionMarkerText() };
+        yield { kind: "runFinished", agentId: "worker", reason: "success", detail: "完成" };
+      },
+    };
+
+    const server = await startFakeProvider(() => sseText(completionMarkerText()));
+    const facade = await createFacade(stateDirectory, server.endpoint, {
+      isConversationMode: false,
+      isCheckpointResumeEnabled: true,
+    });
+    const controller = (
+      facade as unknown as {
+        runtime: {
+          controller: {
+            options: { mainRuntimeFactory: (agentInstanceId: string) => unknown };
+          };
+        };
+      }
+    ).runtime.controller;
+    controller.options.mainRuntimeFactory = () => fakeRuntime;
+    try {
+      const turn = await facade.submitConversationTurn({
+        sessionId: "session-v13-d4",
+        prompt: "请安排这批材料处理",
+        conversationIdentifier: supportsPrefill ? "conv-prefill-yes" : "conv-prefill-no",
+        targetAgentHierarchyLevel: 1,
+        waitForReply: false,
+      });
+      if (turn.kind !== "accepted") throw new Error("expected accepted");
+      let childMissionIds: string[] = [];
+      await waitForCondition(
+        async () => {
+          if ((await readSummaryStatus(stateDirectory, turn.missionIdentifier)) !== "done") return false;
+          const missions = await fs.readdir(path.join(stateDirectory, "missions"));
+          childMissionIds = missions.filter((id) => id !== turn.missionIdentifier);
+          return childMissionIds.length === 1;
+        },
+        "父回合 done 且生成 1 个子 mission",
+      );
+      await waitForCondition(
+        async () => (await readSummaryStatus(stateDirectory, childMissionIds[0]!)) === "done",
+        "子任务 done",
+      );
+      const turnInputs = receivedInputs
+        .filter(
+          (item) =>
+            !item.userPrompt.includes("的全部子任务已到达终态：") &&
+            (item.continuationPrefill !== undefined ||
+              item.userPrompt.includes("请只从断点继续") ||
+              (item.systemPrompt.includes("你是项目主 Agent") &&
+                item.userPrompt.includes("请安排这批材料处理"))),
+        )
+        .map((item) => ({
+          userPrompt: item.userPrompt,
+          ...(item.continuationPrefill === undefined
+            ? {}
+            : { continuationPrefill: item.continuationPrefill }),
+          toolCount: item.toolCount,
+        }));
+      return { stateDirectory, missionIdentifier: turn.missionIdentifier, turnInputs };
+    } finally {
+      await facade.shutdown().catch(() => undefined);
+    }
+  }
+
+  it("supportsContinuationPrefill=true 的运行时走原生 prefill：传半截文本、userPrompt 保持原文、诊断含（prefill）", async () => {
+    const partial1 = '{"decision":"delegate","groups":[{"title":"原生续写组","description":"';
+    const { stateDirectory, missionIdentifier, turnInputs } = await runPrefillScenario(true);
+    expect(turnInputs).toHaveLength(2);
+    expect(turnInputs[0]?.continuationPrefill).toBeUndefined();
+    expect(turnInputs[1]?.continuationPrefill).toBe(partial1);
+    expect(turnInputs[1]?.userPrompt).toBe(turnInputs[0]?.userPrompt);
+    expect(turnInputs[1]?.userPrompt).not.toContain("请只从断点继续");
+    expect(turnInputs[1]?.toolCount).toBe(0);
+
+    const texts = await readRunHistoryTexts(stateDirectory, missionIdentifier);
+    expect(texts.some((text) => text.includes("[长度续跑] 第 1 次续跑") && text.includes("（prefill）"))).toBe(true);
+    expect(texts.some((text) => text.startsWith("已安排 1 个任务组"))).toBe(true);
+    expect(texts.some((text) => text.includes("[委派纠偏]"))).toBe(false);
+  });
+
+  it("无能力位的运行时回退 prompt 续跑：input 不带 continuationPrefill、诊断含（prompt）", async () => {
+    const partial1 = '{"decision":"delegate","groups":[{"title":"原生续写组","description":"';
+    const { stateDirectory, missionIdentifier, turnInputs } = await runPrefillScenario(false);
+    expect(turnInputs).toHaveLength(2);
+    expect(turnInputs[1]?.continuationPrefill).toBeUndefined();
+    expect(turnInputs[1]?.userPrompt).toContain("请只从断点继续");
+    expect(turnInputs[1]?.userPrompt).toContain(partial1);
+
+    const texts = await readRunHistoryTexts(stateDirectory, missionIdentifier);
+    expect(texts.some((text) => text.includes("[长度续跑] 第 1 次续跑") && text.includes("（prompt）"))).toBe(true);
+    expect(texts.some((text) => text.includes("（prefill）"))).toBe(false);
+    expect(texts.some((text) => text.startsWith("已安排 1 个任务组"))).toBe(true);
   });
 });

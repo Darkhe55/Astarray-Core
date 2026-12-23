@@ -656,6 +656,12 @@ export interface AgentRunInput {
    * 格式由 Runtime 定义（OpenAI 兼容：role=function 消息）。
    */
   toolResultMessages?: unknown[];
+  /**
+   * 长度截断续跑的原生 prefill（已产出的 assistant 片段）。
+   * 支持的运行时把它作为末条 assistant/model 消息发出做 token 级续写；
+   * 不支持的运行时忽略此字段，由调用方回退到 prompt 拼接续跑。
+   */
+  readonly continuationPrefill?: string;
 }
 
 /**
@@ -707,6 +713,8 @@ export interface RequestLifecycleEvent {
 }
 
 export interface AgentRuntime {
+  /** 是否支持 continuationPrefill 原生续写（缺省视为不支持）。 */
+  readonly supportsContinuationPrefill?: boolean;
   run(
     agentRunInput: AgentRunInput,
     cancellationSignal: AbortSignal,
