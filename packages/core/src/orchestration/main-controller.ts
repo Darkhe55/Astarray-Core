@@ -1709,7 +1709,7 @@ export class MainController {
        */
       readonly responsibleSecondaryAgentInstanceId?: string;
       /**
-       * 2026-12-21（V6 验收 P0-3）：次级规划为三级执行者划定的分配文件清单
+       * 2026-12-21（V6 验收 P0-3）：上级为执行者划定的分配文件清单
        * （项目相对路径）。随中心任务种子落盘，读写边界门禁据此 fail-closed。
        */
       readonly assignedFileList?: ReadonlyArray<string>;
@@ -3158,6 +3158,36 @@ export class MainController {
         await this.maybeNotifyParentTurnAllChildrenTerminal(missionId, "blocked");
       })
       .catch(() => undefined);
+  }
+
+  /** 段 3 扇出护栏用：统计本 mission 名下仍处非终态的子 Agent 标识集合（去重；门禁中断 blocked 仍算活跃）。 */
+  private async collectActiveChildAgentIds(missionId: string): Promise<ReadonlyArray<string>> {
+    const children = this.delegatedChildMissionIdentifiers.get(missionId);
+    if (children === undefined || children.size === 0) return [];
+    const activeIds = new Set<string>();
+    for (const childMissionId of children) {
+      const summary = await this.options.missionManager
+        .getMissionStatus(childMissionId)
+        .then((st) => st.summary ?? null)
+        .catch(() => null);
+      if (summary === null) continue;
+      const status = summary.status;
+      const isTerminal =
+        status !== null &&
+        ["done", "cancelled", "blocked"].includes(status) &&
+        !(status === "blocked" && this.interruptedBlockedMissionIds.has(childMissionId));
+      if (isTerminal) continue;
+      const targetId =
+        typeof summary.targetAgentInstanceIdentifier === "string" &&
+        summary.targetAgentInstanceIdentifier.trim() !== ""
+          ? summary.targetAgentInstanceIdentifier.trim()
+          : typeof summary.responsibleSecondaryAgentInstanceId === "string" &&
+              summary.responsibleSecondaryAgentInstanceId.trim() !== ""
+            ? summary.responsibleSecondaryAgentInstanceId.trim()
+            : childMissionId;
+      activeIds.add(targetId);
+    }
+    return [...activeIds];
   }
 
   /** 幂等地向活跃编排器发「终态后停循环」信号（不直接删 activeOrchestrators，仍由 start() Promise 收口删除）。 */
@@ -6832,8 +6862,8 @@ export class MainController {
    * - 要执行：只输出约定 JSON，由宿主校验后再投递，主 Agent 不直接执行。
    */
   /**
-   * 2026-12-02（S4）：次级规划回合。
-   * 只跑模型文本，不暴露工具；输出由调用方校验成任务分解。
+   * 2026-12-02（S4）：通用规划回合（主决策回合与宿主规划调用共用）。
+   * 默认纯模型文本；调用方传入 tools 时才带工具面，输出由调用方校验。
    */
   async runAgentPlanningTurn(input: {
     readonly agentInstanceId: string;
@@ -7436,6 +7466,9 @@ export class MainController {
         : {}),
       readonlyToolNames: this.getMainAgentToolProjection(),
       delegationPort: {
+        getActiveChildFanout: async () => ({
+          activeChildAgentIds: await this.collectActiveChildAgentIds(missionId),
+        }),
         delegate: async (delegateInput) => {
           const mapDelegatorProfile = this.missionAgentIdentityProfiles.get(missionId) ?? null;
           // 拉一次完整档案以拿到最新 delegates 直属下级列表（mission 内存档案可能是 submitTask 精简版）。

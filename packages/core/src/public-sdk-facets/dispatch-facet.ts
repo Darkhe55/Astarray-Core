@@ -101,8 +101,8 @@ async dispatchMainAgentGroups(
           ? group.targetSecondary.trim()
           : null;
       /**
-       * 2026-12-21（V7-4）：组级可选边界声明（主 Agent 粗粒度划定）。
-       * 正式边界由次级规划产出；这里只作为规划失败直达兜底时的下限。
+       * 组级边界声明：有 targetSecondary 时随 L2 mission 直接下发；
+       * 无 targetSecondary 直达兜底时作为执行者边界。
        */
       const groupAssignedFileList = Array.isArray(group.assignedFileList)
         ? group.assignedFileList.filter(

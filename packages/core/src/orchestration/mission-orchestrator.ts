@@ -223,6 +223,9 @@ export interface GitIntegrationPartialOptions {
   integrationTestCommands: string[];
 }
 
+/** 段 3 扇出护栏：单个 Agent 名下同时活跃（非终态）的子 Agent 默认数量上限（可调常量）。 */
+export const MAX_ACTIVE_CHILD_AGENTS_PER_AGENT = 8;
+
 export interface MissionOrchestratorOptions {
   missionId: string;
   /**
@@ -421,6 +424,11 @@ export interface MissionOrchestratorOptions {
       readonly missionIdentifiers: ReadonlyArray<string>;
       readonly action: "cancel";
     }): Promise<{ readonly cancelled: ReadonlyArray<string> }>;
+    /** 段 3 扇出护栏快照（可选；未提供 ⇒ 不启用扇出上限拦截，保持旧行为）。 */
+    getActiveChildFanout?: () => Promise<{
+      readonly activeChildAgentIds: ReadonlyArray<string>;
+      readonly limit?: number;
+    }>;
   };
   /**
    * 产物对账的工作区根（2026-10-02）：必须与工具实际写入的工作区一致，
@@ -2310,6 +2318,40 @@ export class MissionOrchestrator {
                     errorMessage: "delegate 至少需要一个非空 description。",
                     isIdempotencyConfirmed: true,
                   };
+                }
+                if (delegationPort.getActiveChildFanout !== undefined) {
+                  const fanoutSnapshot = await delegationPort.getActiveChildFanout();
+                  const limit = fanoutSnapshot.limit ?? MAX_ACTIVE_CHILD_AGENTS_PER_AGENT;
+                  const activeCount = fanoutSnapshot.activeChildAgentIds.length;
+                  const projectedTargetIds = new Set(fanoutSnapshot.activeChildAgentIds);
+                  let newSpawnCount = 0;
+                  for (const task of tasks) {
+                    if (
+                      toolName === "agent_spawn" &&
+                      (task.targetAgentInstanceIdentifier === undefined ||
+                        task.targetAgentInstanceIdentifier.trim() === "")
+                    ) {
+                      newSpawnCount += 1;
+                    } else if (
+                      task.targetAgentInstanceIdentifier !== undefined &&
+                      task.targetAgentInstanceIdentifier.trim() !== ""
+                    ) {
+                      projectedTargetIds.add(task.targetAgentInstanceIdentifier.trim());
+                    }
+                  }
+                  const projectedCount = projectedTargetIds.size + newSpawnCount;
+                  if (projectedCount > limit) {
+                    return {
+                      kind: "error" as const,
+                      callId,
+                      errorCode: "delegation-fanout-limit",
+                      errorMessage:
+                        `委派扇出超出上限：当前活跃子级数 ${String(activeCount)}，上限 ${String(limit)}，` +
+                        `本批次派完后预计活跃子级数达 ${String(projectedCount)}，已整批拒绝派发（未创建任何子任务）；` +
+                        "请等待部分子任务收口或用 agent_manage 取消部分子任务后减小批次重试。",
+                      isIdempotencyConfirmed: true,
+                    };
+                  }
                 }
                 const result = await delegationPort.delegate({
                   spawn: toolName === "agent_spawn",
