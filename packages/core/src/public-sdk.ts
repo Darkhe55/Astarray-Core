@@ -339,6 +339,7 @@ import { RecoveryFacet } from "./public-sdk-facets/recovery-facet.js";
 import { PermissionAskFacet } from "./public-sdk-facets/permission-ask-facet.js";
 import { ExplicitCommandFacet } from "./public-sdk-facets/explicit-command-facet.js";
 import { InboxFacet } from "./public-sdk-facets/inbox-facet.js";
+import { CompletionSummaryFacet } from "./public-sdk-facets/completion-summary-facet.js";
 import { EscalationFacet } from "./public-sdk-facets/escalation-facet.js";
 import { DecisionFacet } from "./public-sdk-facets/decision-facet.js";
 import { ProjectLocationFacet } from "./public-sdk-facets/project-location-facet.js";
@@ -4177,6 +4178,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private explicitCommandFacetInstance: ExplicitCommandFacet | null = null;
   /** Agent 收件箱投递与唤醒子门面（2026-12-24，拆分自本类）。 */
   private inboxFacetInstance: InboxFacet | null = null;
+  /** 主 Agent 完成汇总投递子门面（2026-12-24，拆分自本类）。 */
+  private completionSummaryFacetInstance: CompletionSummaryFacet | null = null;
   /** 升级请示子门面（2026-12-24，拆分自本类）。 */
   private escalationFacetInstance: EscalationFacet | null = null;
   /** 决策提交/用户裁决子门面（2026-12-24，拆分自本类）。 */
@@ -4791,7 +4794,25 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return this.projectLocationFacetInstance;
   }
 
-  private createExplicitCommandFacet(): ExplicitCommandFacet {
+  private createCompletionSummaryFacet(): CompletionSummaryFacet {
+    if (this.completionSummaryFacetInstance === null) {
+      this.completionSummaryFacetInstance = new CompletionSummaryFacet({
+        sessionStates: this.sessionStates,
+        createSession: (input) => this.createSession(input),
+        runtime: {
+          controller: { getCurrentMode: () => this.runtime.controller.getCurrentMode() },
+        },
+        resolveProjectWorkspaceRootPath: async (projectIdentifier) =>
+          await this.resolveProjectWorkspaceRootPath(projectIdentifier),
+        submitConversationTurn: async (input) => await this.submitConversationTurn(input),
+        stateDirectory: this.stateDirectory,
+        getSharedRunHistoryStore: () => this.getSharedRunHistoryStore(),
+      });
+    }
+    return this.completionSummaryFacetInstance;
+  }
+
+    private createExplicitCommandFacet(): ExplicitCommandFacet {
     if (this.explicitCommandFacetInstance === null) {
       this.explicitCommandFacetInstance = new ExplicitCommandFacet({
         submitMainAgentReply: async (input) => await this.submitMainAgentReply(input),
@@ -5033,12 +5054,21 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       this.longRunReportFacetInstance = new LongRunReportFacet({
         stateDirectory: this.stateDirectory,
         longRunReportThresholdMs: this.longRunReportThresholdMs,
-        produceLongRunReport: async (input) => await this.produceLongRunReport(input),
+        sessionStates: this.sessionStates,
+        createSession: (input) => this.createSession(input),
+        runtime: {
+          controller: {
+            getCurrentMode: () => this.runtime.controller.getCurrentMode(),
+            cancelMission: async (missionId: string) =>
+              await this.runtime.controller.cancelMission(missionId),
+          },
+        },
+        runMainAgentDecision: async (input) => await this.runMainAgentDecision(input),
+        submitMainAgentReply: async (input) => await this.submitMainAgentReply(input),
       });
     }
     return this.longRunReportFacetInstance;
   }
-
   private createCollaborationFacet(): CollaborationFacet {
     if (this.collaborationFacetInstance === null) {
       this.collaborationFacetInstance = new CollaborationFacet({
@@ -5060,6 +5090,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         },
         runtime: this.runtime,
         stateDirectory: this.stateDirectory,
+        parseMainAgentDelegationGroups: (raw: string) => this.parseMainAgentDelegationGroups(raw),
         createPublicError: (errorCode: string, message: string) =>
           new PublicApplicationError(errorCode, message),
       });
@@ -6681,7 +6712,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 重跑成合法委派 ⇒ 照常派发；仍 invalid 或变为非委派 ⇒ 用文本按普通回复处理。
    * 纠偏诊断以 [种类] 前缀记录供 run-history 落盘，绝不作为给用户正文。
    */
-  private async parseAndMaybeRetryMainAgentDelegation(input: {
+  async parseAndMaybeRetryMainAgentDelegation(input: {
     readonly raw: string;
     readonly firstDecision: {
       readonly toolEvents: ReadonlyArray<{
@@ -6708,57 +6739,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     }>;
     readonly correctionDiagnostic: string | null;
   }> {
-    const firstParsed = this.parseMainAgentDelegationGroups(input.raw);
-    if (firstParsed.kind === "delegation") {
-      return {
-        groups: firstParsed.groups,
-        plainReplyText: null,
-        toolEvents: input.firstDecision.toolEvents,
-        correctionDiagnostic: null,
-      };
-    }
-    if (firstParsed.kind === "non-delegate") {
-      return {
-        groups: [],
-        plainReplyText: input.raw,
-        toolEvents: input.firstDecision.toolEvents,
-        correctionDiagnostic: null,
-      };
-    }
-    const correctedPrompt =
-      "请只输出合法 JSON，不要追加任何尾注/标记、不要代码块围栏、不要输出解释散文。" +
-      '若需要派发任务，输出 {"decision":"delegate","groups":[{"title":"标题","description":"说明"}]}（groups 非空数组）；若直接回答用户则输出普通自然语言文本。' +
-      "\n上一轮解析错误：" +
-      firstParsed.errorMessage.slice(0, 200);
-    const retryDecision = await input.retryDecision(correctedPrompt);
-    const retryRaw = retryDecision.answerText.trim();
-    const retryParsed = this.parseMainAgentDelegationGroups(retryRaw);
-    const outcomeLabel =
-      retryParsed.kind === "delegation"
-        ? "纠偏后委派解析成功"
-        : retryParsed.kind === "invalid"
-          ? "重跑后仍非合法委派，按普通回复处理"
-          : "重跑后变为非委派，按普通回复处理";
-    const correctionDiagnostic =
-      "[委派纠偏] 首次形似委派但解析失败（" +
-      firstParsed.errorMessage.slice(0, 120) +
-      "），已纠偏重跑 1 次：" +
-      outcomeLabel;
-    const mergedToolEvents = [...input.firstDecision.toolEvents, ...retryDecision.toolEvents];
-    if (retryParsed.kind === "delegation") {
-      return {
-        groups: retryParsed.groups,
-        plainReplyText: null,
-        toolEvents: mergedToolEvents,
-        correctionDiagnostic,
-      };
-    }
-    return {
-      groups: [],
-      plainReplyText: retryRaw === "" ? input.raw : retryRaw,
-      toolEvents: mergedToolEvents,
-      correctionDiagnostic,
-    };
+    return await this.createMainAgentFacet().parseAndMaybeRetryMainAgentDelegation(input);
   }
 
   private sharedRunHistoryStore: { baseDirectory: string; store: RunHistoryStore } | null = null;
@@ -7293,67 +7274,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     /** 启动恢复补扫触发的汇总（重启窗口期漏报）；提示词据此如实标注来源。 */
     readonly isPostRestartRecovery?: boolean;
   }): Promise<void> {
-    const sessionId = "completion-summary";
-    if (!this.sessionStates.has(sessionId)) {
-      this.createSession({ sessionId, mode: this.runtime.controller.getCurrentMode() });
-    }
-    const outcomesText = input.childOutcomes
-      .map((outcome) => `- ${outcome.missionIdentifier}：${outcome.status}`)
-      .join("\n");
-    const prompt = [
-      input.isPostRestartRecovery === true
-        ? `你在软件重启前派发的任务组（父回合 ${input.parentMissionIdentifier}）的全部子任务已到达终态（本次为重启后的补汇报）：`
-        : `你之前派发的任务组（父回合 ${input.parentMissionIdentifier}）的全部子任务已到达终态：`,
-      outcomesText,
-      "请只向用户做一次汇总回复：概述各子任务的最终状态与关键结果。",
-      "不要委派新任务，不要调用任何任务委派/管理工具；若用户需要后续动作，等用户明确指示。",
-    ].join("\n");
-    const summaryWorkspaceRoot =
-      typeof input.workspaceRootPath === "string" && input.workspaceRootPath.trim() !== ""
-        ? input.workspaceRootPath
-        : await this.resolveProjectWorkspaceRootPath(input.projectIdentifier);
-    const submitted = await this.submitConversationTurn({
-      sessionId,
-      prompt,
-      waitForReply: false,
-      ...(summaryWorkspaceRoot !== undefined
-        ? { workspaceRootPath: summaryWorkspaceRoot }
-        : {}),
-      ...(input.projectIdentifier === null
-        ? {}
-        : { projectIdentifier: input.projectIdentifier }),
-      ...(input.conversationIdentifier === null
-        ? {}
-        : { conversationIdentifier: input.conversationIdentifier }),
-      ...(input.mainAgentInstanceIdentifier === null
-        ? {}
-        : { targetAgentInstanceIdentifier: input.mainAgentInstanceIdentifier }),
-      targetAgentHierarchyLevel: 1,
-    });
-    // 根解析不到仍照常汇总（现状语义），但写 model-note 暴露工具基于登记根的事实，不再静默。
-    if (summaryWorkspaceRoot === undefined && this.stateDirectory !== null) {
-      const summaryMissionIdentifier =
-        "missionIdentifier" in submitted && typeof submitted.missionIdentifier === "string"
-          ? submitted.missionIdentifier
-          : null;
-      if (summaryMissionIdentifier !== null) {
-        const nowIso = new Date().toISOString();
-        await this.getSharedRunHistoryStore()
-          .appendEvent({
-            missionIdentifier: summaryMissionIdentifier,
-            event: {
-              eventIdentifier:
-                "summary-workspace-root-missing:" + summaryMissionIdentifier + ":" + nowIso,
-              kind: "model-note",
-              recordedAtIso: nowIso,
-              payloadJson: JSON.stringify({
-                text: "工作区根未解析到，汇总工具基于登记根",
-              }),
-            },
-          })
-          .catch(() => undefined);
-      }
-    }
+    return await this.createCompletionSummaryFacet().deliverMainAgentCompletionSummary(input);
   }
 
   /**
@@ -8183,87 +8104,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return await this.createLongRunReportFacet().runLongRunReportSweep();
   }
 
-  private async produceLongRunReport(input: {
+  async produceLongRunReport(input: {
     readonly missionIdentifier: string;
     readonly promptText: string;
     readonly projectIdentifier?: string;
     readonly conversationIdentifier?: string;
     readonly elapsedMs: number;
   }): Promise<void> {
-    const sessionId = "long-run-report";
-    if (!this.sessionStates.has(sessionId)) {
-      this.createSession({ sessionId, mode: this.runtime.controller.getCurrentMode() });
-    }
-    const elapsedHours = (input.elapsedMs / 3_600_000).toFixed(1);
-    const prompt =
-      "长任务周期汇报：任务 " +
-      input.missionIdentifier +
-      "（" +
-      input.promptText.slice(0, 200) +
-      "）已连续运行 " +
-      elapsedHours +
-      " 小时，目前仍在执行。" +
-      "请向用户汇报：目前进展、接下来的安排、需要用户决定的问题（只写这三类，不带下级执行细节）。" +
-      "如确需取消某个下级任务来纠正方向，只输出一行 JSON：" +
-      '{"report":"汇报正文","cancelMissionIdentifiers":["mission-..."]}；否则直接输出汇报正文。';
-    const decision = await this.runMainAgentDecision({
-      sessionId,
-      prompt,
-      ...(input.projectIdentifier === undefined
-        ? {}
-        : { projectIdentifier: input.projectIdentifier }),
-      ...(input.conversationIdentifier === undefined
-        ? {}
-        : { conversationIdentifier: input.conversationIdentifier }),
-    });
-    const raw = decision.answerText.trim();
-    if (raw === "") return;
-    let reportText = raw;
-    let cancelMissionIdentifiers: string[] = [];
-    const reportJsonObjectText = extractFirstJsonObject(raw);
-    if (reportJsonObjectText !== null) {
-      try {
-        const parsed = JSON.parse(reportJsonObjectText) as {
-          report?: unknown;
-          cancelMissionIdentifiers?: unknown;
-        };
-        if (typeof parsed.report === "string" && parsed.report.trim() !== "") {
-          reportText = parsed.report.trim();
-          if (Array.isArray(parsed.cancelMissionIdentifiers)) {
-            cancelMissionIdentifiers = parsed.cancelMissionIdentifiers.filter(
-              (identifier): identifier is string =>
-                typeof identifier === "string" &&
-                identifier.startsWith("mission-") &&
-                /** 汇报调整对象是下级任务；不得取消被汇报的任务本身。 */
-                identifier !== input.missionIdentifier,
-            );
-          }
-        }
-      } catch {
-        /* 非 JSON 按纯文本汇报 */
-      }
-    }
-    for (const cancelMissionIdentifier of cancelMissionIdentifiers) {
-      await this.runtime.controller
-        .cancelMission(cancelMissionIdentifier)
-        .catch(() => undefined);
-    }
-    await this.submitMainAgentReply({
-      sessionId,
-      prompt:
-        "长任务周期汇报（" +
-        input.missionIdentifier +
-        "，已运行 " +
-        elapsedHours +
-        " 小时）",
-      replyText: reportText,
-      ...(input.projectIdentifier === undefined
-        ? {}
-        : { projectIdentifier: input.projectIdentifier }),
-      ...(input.conversationIdentifier === undefined
-        ? {}
-        : { conversationIdentifier: input.conversationIdentifier }),
-    });
+    return await this.createLongRunReportFacet().produceLongRunReport(input);
   }
 
   async shutdown(): Promise<void> {

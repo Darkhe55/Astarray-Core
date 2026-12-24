@@ -242,5 +242,12 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   验证：typecheck 0、verify:decoupling-imports 通过、6 个相关测试文件 36 tests 通过。
   - 顺带修正：`permission-ask-facet` 的 host 对可变配置（projectRootPath / csrfToken / authorityPort）改用
     getter 读取（避免工厂创建时快照旧值）。
+- 第 15 刀（2026-12-24，批量）：`deliverMainAgentCompletionSummary` → 新 `completion-summary-facet.ts`；
+  `produceLongRunReport` → 并入 `long-run-report-facet.ts`（host 扩 sessionStates/createSession/窄 controller/
+  runMainAgentDecision/submitMainAgentReply；runLongRunReportSweep 改为调用本类方法）；
+  `parseAndMaybeRetryMainAgentDelegation` → 并入 `main-agent-facet.ts`（host 增 parseMainAgentDelegationGroups）；
+  `public-sdk.ts` 8,886 → 8,734 行；验证：typecheck 0、verify:decoupling-imports 通过、
+  v14-tool-and-summary-fixes / long-run-report / main-agent-self-delegation /
+  v10-reasoning-and-delegation-boundary / public-sdk.test / public-sdk-surface-guard 6 files/27 tests 通过。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。

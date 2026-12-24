@@ -42,11 +42,25 @@ export interface MainAgentFacetRuntime {
   };
 }
 
+type MainAgentDelegationGroup = {
+  title?: unknown;
+  description?: unknown;
+  targetSecondary?: unknown;
+  executionPath?: unknown;
+  assignedFileList?: unknown;
+};
+
+type MainAgentDelegationParseResult =
+  | { readonly kind: "non-delegate" }
+  | { readonly kind: "delegation"; readonly groups: ReadonlyArray<MainAgentDelegationGroup> }
+  | { readonly kind: "invalid"; readonly errorMessage: string };
+
 export interface MainAgentFacetHost {
   assertOpen(): void;
   requireSession(sessionId: string): void;
   readonly runtime: MainAgentFacetRuntime;
   readonly stateDirectory: string | null;
+  parseMainAgentDelegationGroups(raw: string): MainAgentDelegationParseResult;
   createPublicError(errorCode: string, message: string): Error;
 }
 
@@ -209,6 +223,86 @@ async submitMainAgentReply(input: {
       },
     });
     return { missionIdentifier, taskIdentifier: "main-reply-" + missionIdentifier };
+  }
+
+async parseAndMaybeRetryMainAgentDelegation(input: {
+    readonly raw: string;
+    readonly firstDecision: {
+      readonly toolEvents: ReadonlyArray<{
+        readonly toolName: string;
+        readonly result: "success" | "error";
+        readonly outputSummary: string;
+      }>;
+    };
+    readonly retryDecision: (correctedPrompt: string) => Promise<{
+      readonly answerText: string;
+      readonly toolEvents: ReadonlyArray<{
+        readonly toolName: string;
+        readonly result: "success" | "error";
+        readonly outputSummary: string;
+      }>;
+    }>;
+  }): Promise<{
+    readonly groups: ReadonlyArray<MainAgentDelegationGroup>;
+    readonly plainReplyText: string | null;
+    readonly toolEvents: ReadonlyArray<{
+      readonly toolName: string;
+      readonly result: "success" | "error";
+      readonly outputSummary: string;
+    }>;
+    readonly correctionDiagnostic: string | null;
+  }> {
+    const firstParsed = this.host.parseMainAgentDelegationGroups(input.raw);
+    if (firstParsed.kind === "delegation") {
+      return {
+        groups: firstParsed.groups,
+        plainReplyText: null,
+        toolEvents: input.firstDecision.toolEvents,
+        correctionDiagnostic: null,
+      };
+    }
+    if (firstParsed.kind === "non-delegate") {
+      return {
+        groups: [],
+        plainReplyText: input.raw,
+        toolEvents: input.firstDecision.toolEvents,
+        correctionDiagnostic: null,
+      };
+    }
+    const correctedPrompt =
+      "请只输出合法 JSON，不要追加任何尾注/标记、不要代码块围栏、不要输出解释散文。" +
+      '若需要派发任务，输出 {"decision":"delegate","groups":[{"title":"标题","description":"说明"}]}（groups 非空数组）；若直接回答用户则输出普通自然语言文本。' +
+      "\n上一轮解析错误：" +
+      firstParsed.errorMessage.slice(0, 200);
+    const retryDecision = await input.retryDecision(correctedPrompt);
+    const retryRaw = retryDecision.answerText.trim();
+    const retryParsed = this.host.parseMainAgentDelegationGroups(retryRaw);
+    const outcomeLabel =
+      retryParsed.kind === "delegation"
+        ? "纠偏后委派解析成功"
+        : retryParsed.kind === "invalid"
+          ? "重跑后仍非合法委派，按普通回复处理"
+          : "重跑后变为非委派，按普通回复处理";
+    const correctionDiagnostic =
+      "[委派纠偏] 首次形似委派但解析失败（" +
+      firstParsed.errorMessage.slice(0, 120) +
+      "），已纠偏重跑 1 次：" +
+      outcomeLabel;
+    const mergedToolEvents = [...input.firstDecision.toolEvents, ...retryDecision.toolEvents];
+    if (retryParsed.kind === "delegation") {
+      return {
+        groups: retryParsed.groups,
+        plainReplyText: null,
+        toolEvents: mergedToolEvents,
+        correctionDiagnostic,
+      };
+    }
+    return {
+      groups: [],
+      plainReplyText: retryRaw === "" ? input.raw : retryRaw,
+      toolEvents: mergedToolEvents,
+      correctionDiagnostic,
+    };
   }
 }
 
