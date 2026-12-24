@@ -207,5 +207,11 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
 - 第 8 刀（2026-12-24）：`setProjectPlanningLayer` 合并进既有 `settings-facet.ts`；`answerClarification` 抽出到
   `public-sdk-facets/clarification-facet.ts`；`public-sdk.ts` 10,078 → 10,069 行；
   验证：typecheck 0、verify:decoupling-imports 通过、public-sdk.test.ts 11 tests 通过。
+- 第 9 刀（2026-12-24）：抽出最大剩余方法 `submitConversationTurn`（316 行）到
+  `public-sdk-facets/conversation-facet.ts`；host 暴露会话回合状态 map 与回合生命周期 helper
+  （mainAgentTurnKey / beginMainAgentTurnMission / runMainAgentTurnInBackground / abortMainAgentTurn /
+  loadConversationContext / parseAndMaybeRetryMainAgentDelegation / dispatchMainAgentGroups 等），
+  子门面不 import application/facade；`public-sdk.ts` 10,069 → 9,862 行；
+  验证：typecheck 0、verify:decoupling-imports 通过、6 个对话回合相关测试文件 20 tests 通过。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。

@@ -333,6 +333,7 @@ import { EnvironmentFacet } from "./public-sdk-facets/environment-facet.js";
 import { SubmissionFacet } from "./public-sdk-facets/submission-facet.js";
 import { InstructionFacet } from "./public-sdk-facets/instruction-facet.js";
 import { ClarificationFacet } from "./public-sdk-facets/clarification-facet.js";
+import { ConversationFacet } from "./public-sdk-facets/conversation-facet.js";
 import { SettingsFacet } from "./public-sdk-facets/settings-facet.js";
 import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
@@ -4227,6 +4228,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private instructionFacetInstance: InstructionFacet | null = null;
   /** 用户澄清子门面（2026-12-24，拆分自本类）。 */
   private clarificationFacetInstance: ClarificationFacet | null = null;
+  /** 主 Agent 对话回合子门面（2026-12-24，拆分自本类）。 */
+  private conversationFacetInstance: ConversationFacet | null = null;
   private settingsFacetInstance: SettingsFacet | null = null;
   private crossProjectFacetInstance: CrossProjectFacet | null = null;
 
@@ -4772,6 +4775,63 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
     }
     return this.crossProjectFacetInstance;
+  }
+
+  private createConversationFacet(): ConversationFacet {
+    if (this.conversationFacetInstance === null) {
+      this.conversationFacetInstance = new ConversationFacet({
+        assertOpen: () => this.assertOpen(),
+        requireSession: (sessionId: string) => {
+          this.requireSession(sessionId);
+        },
+        stateDirectory: this.stateDirectory,
+        mainAgentTurnsByConversation: this.mainAgentTurnsByConversation,
+        recordUserInstructionGuidanceBestEffort: async (messageText, sessionProjectIdentifier) =>
+          await this.recordUserInstructionGuidanceBestEffort(messageText, sessionProjectIdentifier),
+        submitTask: async (input) => await this.submitTask(input),
+        tryExplicitMainAgentCommand: async (input) => await this.tryExplicitMainAgentCommand(input),
+        mainAgentTurnKey: (input) => this.mainAgentTurnKey(input),
+        readPlanningLayer: async (projectIdentifier) => await this.readPlanningLayer(projectIdentifier),
+        beginMainAgentTurnMission: async (input) => await this.beginMainAgentTurnMission(input),
+        runMainAgentTurnInBackground: async (
+          input,
+          missionIdentifier,
+          turnKey,
+          abortController,
+          planningLayer,
+          interjectionQueue,
+        ) => {
+          await this.runMainAgentTurnInBackground(
+            input,
+            missionIdentifier,
+            turnKey,
+            abortController,
+            planningLayer,
+            interjectionQueue,
+          );
+        },
+        abortMainAgentTurn: (turnKey) => this.abortMainAgentTurn(turnKey),
+        loadConversationContext: async (conversationIdentifier, projectIdentifier) =>
+          await this.loadConversationContext(conversationIdentifier, projectIdentifier),
+        runMainAgentDecision: async (input) => await this.runMainAgentDecision(input),
+        parseAndMaybeRetryMainAgentDelegation: async (input) =>
+          await this.parseAndMaybeRetryMainAgentDelegation(input),
+        submitMainAgentReply: async (input) => await this.submitMainAgentReply(input),
+        appendDelegationCorrectionRunHistory: async (missionIdentifier, diagnosticText) =>
+          await this.appendDelegationCorrectionRunHistory(missionIdentifier, diagnosticText),
+        appendLengthContinuationRunHistory: async (missionIdentifier, noteText) =>
+          await this.appendLengthContinuationRunHistory(missionIdentifier, noteText),
+        dispatchMainAgentGroups: async (input, groups) => await this.dispatchMainAgentGroups(input, groups),
+        registerDelegatedChildrenAndCheckSummary: async (missionIdentifier, childMissionIdentifiers) =>
+          await this.runtime.controller.registerDelegatedChildrenAndCheckSummary(
+            missionIdentifier,
+            childMissionIdentifiers,
+          ),
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.conversationFacetInstance;
   }
 
   private createClarificationFacet(): ClarificationFacet {
@@ -6994,274 +7054,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         readonly taskIdentifier: string;
       }
   > {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    // §13.10 用户授意惯例：即发即弃，不阻塞也不改变会话回合结果。
-    void this.recordUserInstructionGuidanceBestEffort(
-      input.prompt,
-      input.projectIdentifier ?? null,
-    ).catch(() => {});
-    /**
-     * 目标层级优先以核心 AgentProfileRegistry 档案为准（GUI 可能只传目标 id 或传旧层级）；
-     * 只有目标是 L1 主 Agent 才走主回合流，L2/L3 等持久个体走 submitTask 由其本人身份执行。
-     */
-    let targetHierarchyLevel = input.targetAgentHierarchyLevel;
-    if (input.targetAgentInstanceIdentifier !== undefined && this.stateDirectory !== null) {
-      const targetProfile = await new AgentProfileRegistry({ stateDirectory: this.stateDirectory })
-        .get(input.targetAgentInstanceIdentifier)
-        .catch(() => null);
-      if (targetProfile !== null) targetHierarchyLevel = targetProfile.hierarchyLevel;
-    }
-    const isMainAgentTarget = targetHierarchyLevel === 1;
-    if (!isMainAgentTarget) {
-      const submitted = await this.submitTask({
-        sessionId: input.sessionId,
-        taskIdentifier: "gui-task-" + Date.now().toString(36),
-        prompt: input.prompt,
-        ...(input.projectIdentifier === undefined
-          ? {}
-          : { projectIdentifier: input.projectIdentifier }),
-        ...(input.conversationIdentifier === undefined
-          ? {}
-          : { conversationIdentifier: input.conversationIdentifier }),
-        ...(input.workspaceRootPath === undefined
-          ? {}
-          : { workspaceRootPath: input.workspaceRootPath }),
-        ...(input.targetAgentInstanceIdentifier === undefined
-          ? {}
-          : {
-              targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier,
-              ...(input.targetAgentDisplayName === undefined
-                ? {}
-                : { targetAgentDisplayName: input.targetAgentDisplayName }),
-              ...(input.targetAgentHierarchyLevel === undefined
-                ? {}
-                : { targetAgentHierarchyLevel: input.targetAgentHierarchyLevel }),
-              ...(input.targetAgentParentIdentifier === undefined
-                ? {}
-                : { targetAgentParentIdentifier: input.targetAgentParentIdentifier }),
-            }),
-      });
-      return {
-        kind: "task",
-        missionIdentifier: submitted.missionIdentifier ?? null,
-        taskIdentifier: submitted.taskIdentifier,
-      };
-    }
-    const explicitCommand = await this.tryExplicitMainAgentCommand(input);
-    if (explicitCommand !== null) return explicitCommand;
-    const turnKey = this.mainAgentTurnKey(input);
-    const planningLayer = await this.readPlanningLayer(input.projectIdentifier);
-    /**
-     * P1（2026-12-15，全双工即发即答）：异步受理——同步路径下调用方要等
-     * runMainAgentDecision 整轮模型调用跑完（GUI 用户实测：发送后长时间停
-     * 「正在处理这条消息…」）。这里先落 running 主回合 mission 信封立即返回；
-     * 决策/委派在后台收尾，回复与失败经 run-history 升格为气泡（GUI 轮询对账）。
-     *
-     * G4（2026-12-19）：同会话已有进行中的回合 ⇒ 话语入队续跑（不抢占）；
-     * 无进行中回合 ⇒ 登记新回合（携带本键的插话队列）。
-     */
-    if (input.waitForReply === false) {
-      const inFlight = this.mainAgentTurnsByConversation.get(turnKey);
-      if (inFlight !== undefined) {
-        /**
-         * 回合进行中：话语入队，由工具循环在安全点补进上下文末尾续跑本回合。
-         * 返回进行中回合的 mission——该回合的回复会经由同一 mission 的
-         * run-history 对账升格为气泡，调用方无需感知差异。
-         * 竞态兜底：后台回合若在入队前恰完成并注销，get 已返回 undefined
-         * （走下方新回合路径）；入队与回合收尾的「排空 + 注销」同步段互斥，
-         * 不存在"入了队却再无人排空"的窗口。
-         */
-        inFlight.interjectionQueue.enqueue(input.prompt);
-        return {
-          kind: "accepted",
-          missionIdentifier: inFlight.missionIdentifier,
-          taskIdentifier: "main-reply-" + inFlight.missionIdentifier,
-        };
-      }
-      const envelope = await this.beginMainAgentTurnMission({
-        prompt: input.prompt,
-        ...(input.projectIdentifier === undefined
-          ? {}
-          : { projectIdentifier: input.projectIdentifier }),
-        ...(input.conversationIdentifier === undefined
-          ? {}
-          : { conversationIdentifier: input.conversationIdentifier }),
-        ...(input.targetAgentInstanceIdentifier === undefined
-          ? {}
-          : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
-        ...(input.workspaceRootPath === undefined
-          ? {}
-          : { workspaceRootPath: input.workspaceRootPath }),
-      });
-      const abortController = new AbortController();
-      const interjectionQueue = new InterjectionQueue();
-      this.mainAgentTurnsByConversation.set(turnKey, {
-        abortController,
-        missionIdentifier: envelope.missionIdentifier,
-        interjectionQueue,
-      });
-      void this.runMainAgentTurnInBackground(
-        input,
-        envelope.missionIdentifier,
-        turnKey,
-        abortController,
-        planningLayer,
-        interjectionQueue,
-      ).catch(() => undefined);
-      return {
-        kind: "accepted",
-        missionIdentifier: envelope.missionIdentifier,
-        taskIdentifier: "main-reply-" + envelope.missionIdentifier,
-      };
-    }
-    /**
-     * 同步路径（TUI 等）：调用方阻塞等待、无法在本回合内插话，保留 R1-b
-     * 抢占语义——先打断同会话残留的后台回合，自身不登记。
-     */
-    this.abortMainAgentTurn(turnKey);
-    const interimReplies: Array<{
-      readonly text: string;
-      readonly kind: "answer" | "progress" | "ack";
-    }> = [];
-    const lengthContinuationNotes: string[] = [];
-    const conversationContext = await this.loadConversationContext(
-      input.conversationIdentifier,
-      input.projectIdentifier,
-    );
-    const decision = await this.runMainAgentDecision({
-      sessionId: input.sessionId,
-      prompt: input.prompt,
-      ...(conversationContext === undefined ? {} : { conversationContext }),
-      ...(input.projectIdentifier === undefined
-        ? {}
-        : { projectIdentifier: input.projectIdentifier }),
-      ...(input.workspaceRootPath === undefined
-        ? {}
-        : { workspaceRootPath: input.workspaceRootPath }),
-      ...(input.conversationIdentifier === undefined
-        ? {}
-        : { conversationIdentifier: input.conversationIdentifier }),
-      ...(input.targetAgentInstanceIdentifier === undefined
-        ? {}
-        : { agentInstanceId: input.targetAgentInstanceIdentifier }),
-      planningLayer,
-      onInterimReply: async (reply) => {
-        interimReplies.push(reply);
-      },
-      onLengthContinuationNote: (note) => {
-        lengthContinuationNotes.push(note);
-      },
-    });
-    const raw = decision.answerText.trim();
-    if (raw === "" && decision.toolEvents.length === 0) {
-      throw new PublicApplicationError(
-        "main-agent-empty-reply",
-        "主 Agent 没有返回内容。请重试；若持续为空，请检查当前模型账户是否可用。",
-      );
-    }
-    // 模型跑完工具但未给最终文本时给占位说明，不把工具结果 JSON 原样当作给用户的回复。
-    const delegationOutcome = await this.parseAndMaybeRetryMainAgentDelegation({
-      raw,
-      firstDecision: decision,
-      retryDecision: (correctedPrompt) =>
-        this.runMainAgentDecision({
-          sessionId: input.sessionId,
-          prompt: correctedPrompt,
-          ...(conversationContext === undefined ? {} : { conversationContext }),
-          ...(input.projectIdentifier === undefined
-            ? {}
-            : { projectIdentifier: input.projectIdentifier }),
-          ...(input.workspaceRootPath === undefined
-            ? {}
-            : { workspaceRootPath: input.workspaceRootPath }),
-          ...(input.conversationIdentifier === undefined
-            ? {}
-            : { conversationIdentifier: input.conversationIdentifier }),
-          ...(input.targetAgentInstanceIdentifier === undefined
-            ? {}
-            : { agentInstanceId: input.targetAgentInstanceIdentifier }),
-          planningLayer,
-          onLengthContinuationNote: (note) => {
-            lengthContinuationNotes.push(note);
-          },
-        }),
-    });
-    if (delegationOutcome.groups.length === 0) {
-      const plainReplyText =
-        raw === ""
-          ? "已完成工具调用，详见执行过程。"
-          : (delegationOutcome.plainReplyText ?? raw);
-      const reply = await this.submitMainAgentReply({
-        sessionId: input.sessionId,
-        prompt: input.prompt,
-        replyText: plainReplyText,
-        ...(interimReplies.length === 0 ? {} : { interimReplies }),
-        ...(delegationOutcome.toolEvents.length === 0
-          ? {}
-          : { toolEvents: delegationOutcome.toolEvents }),
-        ...(input.projectIdentifier === undefined
-          ? {}
-          : { projectIdentifier: input.projectIdentifier }),
-        ...(input.conversationIdentifier === undefined
-          ? {}
-          : { conversationIdentifier: input.conversationIdentifier }),
-        ...(input.targetAgentInstanceIdentifier === undefined
-          ? {}
-          : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
-      });
-      if (delegationOutcome.correctionDiagnostic !== null) {
-        await this.appendDelegationCorrectionRunHistory(
-          reply.missionIdentifier,
-          delegationOutcome.correctionDiagnostic,
-        );
-      }
-      for (const note of lengthContinuationNotes) {
-        await this.appendLengthContinuationRunHistory(reply.missionIdentifier, note);
-      }
-      return { kind: "reply", ...reply, replyText: plainReplyText };
-    }
-    const dispatched = await this.dispatchMainAgentGroups(input, delegationOutcome.groups);
-    const summary = await this.submitMainAgentReply({
-      sessionId: input.sessionId,
-      prompt: input.prompt,
-      replyText: dispatched.summaryText,
-      ...(interimReplies.length === 0 ? {} : { interimReplies }),
-      ...(delegationOutcome.toolEvents.length === 0
-        ? {}
-        : { toolEvents: delegationOutcome.toolEvents }),
-      ...(input.projectIdentifier === undefined
-        ? {}
-        : { projectIdentifier: input.projectIdentifier }),
-      ...(input.conversationIdentifier === undefined
-        ? {}
-        : { conversationIdentifier: input.conversationIdentifier }),
-      ...(input.targetAgentInstanceIdentifier === undefined
-        ? {}
-        : { agentInstanceId: input.targetAgentInstanceIdentifier }),
-      ...(input.targetAgentInstanceIdentifier === undefined
-        ? {}
-        : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
-    });
-    if (delegationOutcome.correctionDiagnostic !== null) {
-      await this.appendDelegationCorrectionRunHistory(
-        summary.missionIdentifier,
-        delegationOutcome.correctionDiagnostic,
-      );
-    }
-    for (const note of lengthContinuationNotes) {
-      await this.appendLengthContinuationRunHistory(summary.missionIdentifier, note);
-    }
-    // 子 mission 在父摘要之前创建，拿到父 mission id 后补登关系并核对一次全终态（含 blocked/failed/cancelled）。
-    await this.runtime.controller.registerDelegatedChildrenAndCheckSummary(
-      summary.missionIdentifier,
-      dispatched.childMissionIdentifiers,
-    );
-    return {
-      kind: "delegated",
-      ...summary,
-      childMissionIdentifiers: dispatched.childMissionIdentifiers,
-    };
+    return await this.createConversationFacet().submitConversationTurn(input);
   }
 
   /**
