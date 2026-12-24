@@ -331,6 +331,7 @@ import { CollaborationFacet } from "./public-sdk-facets/collaboration-facet.js";
 import { LongRunReportFacet } from "./public-sdk-facets/long-run-report-facet.js";
 import { EnvironmentFacet } from "./public-sdk-facets/environment-facet.js";
 import { SubmissionFacet } from "./public-sdk-facets/submission-facet.js";
+import { InstructionFacet } from "./public-sdk-facets/instruction-facet.js";
 import { SettingsFacet } from "./public-sdk-facets/settings-facet.js";
 import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
@@ -2747,68 +2748,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly closed: string[];
     readonly failed: Array<{ readonly instructionIdentifier: string; readonly reason: string }>;
   }> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    const report = {
-      resumed: [] as string[],
-      restarted: [] as string[],
-      closed: [] as string[],
-      failed: [] as Array<{ instructionIdentifier: string; reason: string }>,
-    };
-    if (this.stateDirectory === null) return report;
-    const store = await this.getInstructionWindowStore();
-    const takeover = await store.reconcileAfterRestart();
-    const perProjectCount = new Map<string, number>();
-    const limit = input.maximumPerProject ?? Number.POSITIVE_INFINITY;
-    for (const record of takeover.records) {
-      const projectKey = record.projectIdentifier ?? "";
-      const used = perProjectCount.get(projectKey) ?? 0;
-      if (used >= limit) {
-        report.failed.push({
-          instructionIdentifier: record.instructionIdentifier,
-          reason: "超过该项目本次恢复上限",
-        });
-        continue;
-      }
-      try {
-        if (record.missionIdentifier) {
-          const status = await this.runtime.controller
-            .queryMissionStatus(record.missionIdentifier)
-            .catch(() => null);
-          const missionStatus = String(status?.summary?.status ?? "");
-          if (missionStatus === "done" || missionStatus === "cancelled" || missionStatus === "failed") {
-            report.closed.push(record.instructionIdentifier);
-            continue;
-          }
-          try {
-            await this.runtime.controller.resumeMission(record.missionIdentifier);
-            report.resumed.push(record.instructionIdentifier);
-            perProjectCount.set(projectKey, used + 1);
-            continue;
-          } catch {
-            // 不可直接续接：带上下文重新派发。
-          }
-        }
-        const prompt = await this.buildInstructionRecoveryPrompt(record);
-        await this.submitTask({
-          sessionId: input.sessionId,
-          taskIdentifier: "gui-recovery-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
-          prompt,
-          ...(record.projectIdentifier === null
-            ? {}
-            : { projectIdentifier: record.projectIdentifier }),
-          idempotencyKey: "window-recovery:" + record.instructionIdentifier,
-        });
-        report.restarted.push(record.instructionIdentifier);
-        perProjectCount.set(projectKey, used + 1);
-      } catch (error) {
-        report.failed.push({
-          instructionIdentifier: record.instructionIdentifier,
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-    return report;
+    return await this.createInstructionFacet().recoverInterruptedInstructions(input);
   }
 
   /** 恢复 prompt 使用的历史文本：只取常见可读字段，解析失败则原样返回。 */
@@ -2835,60 +2775,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly instructionIdentifier: string;
     readonly action: "continue" | "cancel";
   }): Promise<{ readonly status: "resumed" | "restarted" | "cancelled"; readonly detail: string }> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
-    }
-    const store = await this.getInstructionWindowStore();
-    const record = await store.getInstruction(input.instructionIdentifier);
-    if (record === null) {
-      throw new PublicApplicationError("instruction-not-found", "指令不存在: " + input.instructionIdentifier);
-    }
-    if (["completed", "failed", "cancelled", "rejected", "handed-off"].includes(record.state)) {
-      return { status: "cancelled", detail: "指令已是终态，无需处理。" };
-    }
-    if (input.action === "cancel") {
-      if (record.missionIdentifier) {
-        await this.runtime.controller
-          .cancelMission(record.missionIdentifier)
-          .catch(() => undefined);
-      }
-      await store.cancelInstruction(input.instructionIdentifier);
-      return { status: "cancelled", detail: "已取消该指令并释放项目槽位。" };
-    }
-    if (record.missionIdentifier) {
-      const status = await this.runtime.controller
-        .queryMissionStatus(record.missionIdentifier)
-        .catch(() => null);
-      const missionStatus = String(status?.summary?.status ?? "");
-      if (!["done", "cancelled", "failed"].includes(missionStatus)) {
-        try {
-          await this.runtime.controller.resumeMission(record.missionIdentifier);
-          await store.markHeartbeat(input.instructionIdentifier);
-          return { status: "resumed", detail: "已继续原 mission。" };
-        } catch {
-          // 不可续接：取消旧 mission 后带上下文重启。
-        }
-      }
-      await this.runtime.controller
-        .cancelMission(record.missionIdentifier)
-        .catch(() => undefined);
-    }
-    const prompt = await this.buildInstructionRecoveryPrompt(record);
-    await store.cancelInstruction(input.instructionIdentifier);
-    await this.submitTask({
-      sessionId: input.sessionId,
-      taskIdentifier:
-        "gui-recovery-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
-      prompt,
-      ...(record.projectIdentifier === null
-        ? {}
-        : { projectIdentifier: record.projectIdentifier }),
-      idempotencyKey:
-        "window-resolve:" + input.instructionIdentifier + ":" + Date.now().toString(36),
-    });
-    return { status: "restarted", detail: "已带上下文重新派发。" };
+    return await this.createInstructionFacet().resolveInstruction(input);
   }
 
   /** 把上次中断时的可见进度拼进恢复 prompt；没有进度就只带原始要求。 */
@@ -4348,6 +4235,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private environmentFacetInstance: EnvironmentFacet | null = null;
   /** 任务提交子门面（2026-12-19，拆分自本类）。 */
   private submissionFacetInstance: SubmissionFacet | null = null;
+  /** 指令窗口子门面（2026-12-19，拆分自本类）。 */
+  private instructionFacetInstance: InstructionFacet | null = null;
   private settingsFacetInstance: SettingsFacet | null = null;
   private crossProjectFacetInstance: CrossProjectFacet | null = null;
 
@@ -4911,6 +4800,33 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** P2 续：人工核验子门面的窄接口装配（首次构造后缓存）。 */
+  private createInstructionFacet(): InstructionFacet {
+    if (this.instructionFacetInstance === null) {
+      this.instructionFacetInstance = new InstructionFacet({
+        assertOpen: () => this.assertOpen(),
+        requireSession: (sessionId: string) => {
+          this.requireSession(sessionId);
+        },
+        stateDirectory: this.stateDirectory,
+        getInstructionWindowStore: async () => await this.getInstructionWindowStore(),
+        runtime: {
+          controller: {
+            cancelMission: async (missionId: string) => await this.runtime.controller.cancelMission(missionId),
+            queryMissionStatus: async (missionId: string) =>
+              await this.runtime.controller.queryMissionStatus(missionId),
+            resumeMission: async (missionId: string) => await this.runtime.controller.resumeMission(missionId),
+          },
+        },
+        buildInstructionRecoveryPrompt: async (record) =>
+          await this.buildInstructionRecoveryPrompt(record),
+        submitTask: async (input) => await this.submitTask(input),
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.instructionFacetInstance;
+  }
+
   private createSubmissionFacet(): SubmissionFacet {
     if (this.submissionFacetInstance === null) {
       this.submissionFacetInstance = new SubmissionFacet({

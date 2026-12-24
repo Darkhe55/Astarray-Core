@@ -200,5 +200,9 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
 - 第 6 刀（2026-12-24）：抽出 `submitTask` 到新子门面 `public-sdk-facets/submission-facet.ts`
   （host：stateDirectory + getMissionSubmissionService）；验证：typecheck 0、verify:decoupling-imports 通过、
   mission-submission / mission-task-registry / b9-mission-lifecycle-e2e / reliability-sdk-idempotency 4 files/36 tests 通过。
+- 第 7 刀（2026-12-24）：抽出 `resolveInstruction` / `recoverInterruptedInstructions` 到
+  `public-sdk-facets/instruction-facet.ts`（host：getInstructionWindowStore / 窄 controller /
+  buildInstructionRecoveryPrompt / submitTask / createPublicError）；`public-sdk.ts` 10,162 → 10,078 行；
+  验证：typecheck 0、verify:decoupling-imports 通过、instruction-window-recovery 2 tests 通过。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。
