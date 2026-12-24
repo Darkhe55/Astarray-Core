@@ -12,6 +12,7 @@ import { AgentProfileRegistry } from "../orchestration/agent-profile-registry.js
 import { ArtifactManifestStore } from "../orchestration/artifact-manifest-store.js";
 import { formatConversationContext } from "../orchestration/conversation-context.js";
 import type { PlanningLayer } from "../orchestration/project-settings-store.js";
+import type { RunHistoryStore } from "../orchestration/run-history-store.js";
 import { InterjectionQueue } from "../runtime/interjection-queue.js";
 import type { MainAgentFacet } from "./main-agent-facet.js";
 import type { SubmissionFacet } from "./submission-facet.js";
@@ -127,6 +128,14 @@ export interface ConversationFacetHost {
     missionIdentifier: string,
     childMissionIdentifiers: ReadonlyArray<string>,
   ): Promise<unknown>;
+  completeMainAgentTurnMission(input: {
+    readonly missionIdentifier: string;
+    readonly replyText: string;
+    readonly toolEvents: ReadonlyArray<ToolEvent>;
+  }): Promise<void>;
+  failMainAgentTurnMission(missionIdentifier: string, error: unknown): Promise<void>;
+  interruptMainAgentTurnMission(missionIdentifier: string): Promise<void>;
+  getSharedRunHistoryStore(): RunHistoryStore;
   createPublicError(errorCode: string, message: string): Error;
 }
 
@@ -560,5 +569,152 @@ async loadConversationContext(
       });
     }
     return formatConversationContext(turns);
+  }
+
+  /** 主 Agent 单回合执行（从 public-sdk.ts 迁入，行为逐字保留）。 */
+async runOneMainAgentTurn(
+    input: {
+      readonly sessionId: string;
+      readonly projectIdentifier?: string;
+      readonly conversationIdentifier?: string;
+      readonly workspaceRootPath?: string;
+      readonly targetAgentInstanceIdentifier?: string;
+    },
+    prompt: string,
+    missionIdentifier: string,
+    abortController: AbortController,
+    planningLayer: PlanningLayer,
+    interjectionQueue: InterjectionQueue,
+  ): Promise<void> {
+    let interimSequence = 0;
+    try {
+      const conversationContext = await this.host.loadConversationContext(
+        input.conversationIdentifier,
+        input.projectIdentifier,
+      );
+      const decision = await this.host.runMainAgentDecision({
+        sessionId: input.sessionId,
+        prompt,
+        ...(conversationContext === undefined ? {} : { conversationContext }),
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { projectIdentifier: input.projectIdentifier }),
+        ...(input.workspaceRootPath === undefined
+          ? {}
+          : { workspaceRootPath: input.workspaceRootPath }),
+        ...(input.conversationIdentifier === undefined
+          ? {}
+          : { conversationIdentifier: input.conversationIdentifier }),
+        ...(input.targetAgentInstanceIdentifier === undefined
+          ? {}
+          : { agentInstanceId: input.targetAgentInstanceIdentifier }),
+        planningLayer,
+        cancellationSignal: abortController.signal,
+        onLengthContinuationNote: (note) =>
+          this.host.appendLengthContinuationRunHistory(missionIdentifier, note),
+        /** G4：插话源——回合进行中的用户话语在模型调用前安全点补入上下文末尾。 */
+        interjectionSource: interjectionQueue,
+        /**
+         * R1-a：replyToUser 的投递端 —— 中途回复**立即**落 run-history，
+         * GUI 轮询对账后即升格为气泡，不等回合末。
+         */
+        onInterimReply: async (reply) => {
+          if (this.host.stateDirectory === null) return;
+          interimSequence += 1;
+          const nowIso = new Date().toISOString();
+          await this.host.getSharedRunHistoryStore().appendEvent({
+            missionIdentifier,
+            event: {
+              eventIdentifier:
+                "main-interim:" + missionIdentifier + ":" + nowIso + ":" + interimSequence,
+              kind: "model-note",
+              recordedAtIso: nowIso,
+              payloadJson: JSON.stringify({
+                text: reply.text,
+                kind: reply.kind,
+                interim: true,
+              }),
+            },
+          });
+        },
+      });
+      /** 决策期间插话已到达：回复作废走打断收尾（用户已有新回合，不出气泡）。 */
+      if (abortController.signal.aborted) {
+        await this.host.interruptMainAgentTurnMission(missionIdentifier);
+        return;
+      }
+      const raw = decision.answerText.trim();
+      if (raw === "" && decision.toolEvents.length === 0) {
+        throw this.host.createPublicError(
+          "main-agent-empty-reply",
+          "主 Agent 没有返回内容。请重试；若持续为空，请检查当前模型账户是否可用。",
+        );
+      }
+      const delegationOutcome = await this.host.parseAndMaybeRetryMainAgentDelegation({
+        raw,
+        firstDecision: decision,
+        retryDecision: (correctedPrompt) =>
+          this.host.runMainAgentDecision({
+            sessionId: input.sessionId,
+            prompt: correctedPrompt,
+            ...(conversationContext === undefined ? {} : { conversationContext }),
+            ...(input.projectIdentifier === undefined
+              ? {}
+              : { projectIdentifier: input.projectIdentifier }),
+            ...(input.workspaceRootPath === undefined
+              ? {}
+              : { workspaceRootPath: input.workspaceRootPath }),
+            ...(input.conversationIdentifier === undefined
+              ? {}
+              : { conversationIdentifier: input.conversationIdentifier }),
+            ...(input.targetAgentInstanceIdentifier === undefined
+              ? {}
+              : { agentInstanceId: input.targetAgentInstanceIdentifier }),
+            planningLayer,
+            cancellationSignal: abortController.signal,
+            onLengthContinuationNote: (note) =>
+              this.host.appendLengthContinuationRunHistory(missionIdentifier, note),
+          }),
+      });
+      const groups = delegationOutcome.groups;
+      const dispatched =
+        groups.length === 0
+          ? null
+          : await this.host.dispatchMainAgentGroups(input, groups);
+      const replyText =
+        dispatched !== null
+          ? dispatched.summaryText
+          : raw === ""
+            ? "已完成工具调用，详见执行过程。"
+            : (delegationOutcome.plainReplyText ?? raw);
+      if (abortController.signal.aborted) {
+        await this.host.interruptMainAgentTurnMission(missionIdentifier);
+        return;
+      }
+      await this.host.completeMainAgentTurnMission({
+        missionIdentifier,
+        replyText,
+        toolEvents: delegationOutcome.toolEvents,
+      });
+      if (delegationOutcome.correctionDiagnostic !== null) {
+        await this.host.appendDelegationCorrectionRunHistory(
+          missionIdentifier,
+          delegationOutcome.correctionDiagnostic,
+        );
+      }
+      if (dispatched !== null) {
+        // 委派子任务全部终态（含 blocked/failed/cancelled）后唤醒主 Agent 汇总；先落父 done 再核对。
+        await this.host.registerDelegatedChildrenAndCheckSummary(
+          missionIdentifier,
+          dispatched.childMissionIdentifiers,
+        );
+      }
+    } catch (error) {
+      if (abortController.signal.aborted) {
+        await this.host.interruptMainAgentTurnMission(missionIdentifier).catch(() => undefined);
+      } else {
+        await this.host.failMainAgentTurnMission(missionIdentifier, error).catch(() => undefined);
+      }
+    }
   }
 }

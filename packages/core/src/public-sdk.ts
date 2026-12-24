@@ -335,6 +335,10 @@ import { InstructionFacet } from "./public-sdk-facets/instruction-facet.js";
 import { ClarificationFacet } from "./public-sdk-facets/clarification-facet.js";
 import { ConversationFacet } from "./public-sdk-facets/conversation-facet.js";
 import { DispatchFacet } from "./public-sdk-facets/dispatch-facet.js";
+import { RecoveryFacet } from "./public-sdk-facets/recovery-facet.js";
+import { PermissionAskFacet } from "./public-sdk-facets/permission-ask-facet.js";
+import { ExplicitCommandFacet } from "./public-sdk-facets/explicit-command-facet.js";
+import { InboxFacet } from "./public-sdk-facets/inbox-facet.js";
 import { SettingsFacet } from "./public-sdk-facets/settings-facet.js";
 import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
@@ -4080,86 +4084,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         requiredReauthorizationTypes: string[];
         blockedDecisionItems: string[] }
   > {
-    this.assertOpen();
-    const missionIdentifier = input.missionIdentifier;
-    /**
-     * **第一道门必须在任何核心查找之前**（2026-11-08 反例②实测纠正）。
-     *
-     * 我最初把"显式确认"判在 mission 存在性检查**之后**，于是"未确认 + 未知 mission"
-     * 会返回 `recovery-blocked-by-core` —— 那说明"显式"这道门**形同虚设**
-     * （用户还没表态，系统就已经先替他去核心查了一圈）。
-     * 现改为：**先判显式**，再谈其它。
-     */
-    if (input.hasExplicitUserConfirmation !== true) {
-      return {
-        outcome: "recovery-not-explicitly-confirmed",
-        missionIdentifier,
-        detail: "恢复必须由你显式确认（不提供「点开即恢复」）",
-        requiredReauthorizationTypes: [],
-        blockedDecisionItems: [],
-      };
-    }
-    const controller = await this.createRecoveryCenterController();
-
-    // 再取只读视图，作为**对账**这道门的依据（不触碰状态）。
-    const overview = await controller.listMissions();
-    const missionView = overview.missions.find(
-      (mission) => mission.missionIdentifier === missionIdentifier,
-    );
-    if (missionView === undefined) {
-      return {
-        outcome: "recovery-blocked-by-core",
-        missionIdentifier,
-        detail: "恢复概览里没有该 mission（不得对未知 mission 执行恢复）",
-        requiredReauthorizationTypes: [],
-        blockedDecisionItems: ["mission-not-found-in-recovery-overview"],
-      };
-    }
-
-    /**
-     * 第二道门：**先对账**。
-     *
-     * `requiredReauthorizationTypes` **不在这里预判**：它由核心的分类结果给出
-     * （`listMissions()` 不携带该信息）。照搬一个"先假装满足、再靠核心兜底"的写法
-     * 会让这道门看起来存在、实际不生效 —— 那正是要避免的空断言。
-     * 故此处**只**做可验证的两道门，第三道（重新鉴权）**由核心 `resumeMission` 强制**：
-     * 核心只在 `hasBlockingItems` 与未决冲突均为空时才给 `resumed: true`，
-     * 而一次性授权不随恢复延续会被计为阻塞项 ⇒ 未重新鉴权**不可能**得到 `resumed: true`。
-     */
-    if (missionView.reconciliationRequired === true) {
-      return {
-        outcome: "recovery-reconciliation-required",
-        missionIdentifier,
-        detail: "恢复前必须先完成对账（未知状态不得当成已恢复）",
-        requiredReauthorizationTypes: [],
-        blockedDecisionItems: [],
-      };
-    }
-
-    // 前两道门已过 ⇒ 才调用核心；第三道门（重新鉴权）由核心强制。
-    const resumeResult = await controller.resumeMission(missionIdentifier);
-    if (resumeResult.resumed) {
-      return {
-        outcome: "resumed",
-        missionIdentifier,
-        recoveredSafeNodes: resumeResult.recoveredSafeNodes,
-        requiresHandoffIdentity: resumeResult.requiresHandoffIdentity,
-        requiredReauthorizationTypes: resumeResult.reauthorizationRequiredTypes,
-      };
-    }
-    // 核心拒绝 ⇒ **原样回报**，不美化成"已恢复"。
-    return {
-      outcome: "recovery-blocked-by-core",
-      missionIdentifier,
-      detail:
-        resumeResult.blockedDecisionItems.length > 0
-          ? resumeResult.blockedDecisionItems
-              .map((item) => item.item + ": " + item.reason)
-              .join(" | ")
-          : "核心恢复未成立（未给出具体理由 ⇒ 视为未知，不当作成功）",
-      requiredReauthorizationTypes: resumeResult.reauthorizationRequiredTypes,
-      blockedDecisionItems: resumeResult.blockedDecisionItems.map((item) => item.item),
-    };
+    return await this.createRecoveryFacet().resumeRecoveredMission(input);
   }
 
   /** GUI-01-R-03：恢复中心只读概览（真实 RecoveryCenterController）。 */
@@ -4233,6 +4158,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private conversationFacetInstance: ConversationFacet | null = null;
   /** 主 Agent 委派组调度子门面（2026-12-24，拆分自本类）。 */
   private dispatchFacetInstance: DispatchFacet | null = null;
+  /** 恢复中心子门面（2026-12-24，拆分自本类）。 */
+  private recoveryFacetInstance: RecoveryFacet | null = null;
+  /** 待决权限询问列表子门面（2026-12-24，拆分自本类）。 */
+  private permissionAskFacetInstance: PermissionAskFacet | null = null;
+  /** 显式管理/通信命令子门面（2026-12-24，拆分自本类）。 */
+  private explicitCommandFacetInstance: ExplicitCommandFacet | null = null;
+  /** Agent 收件箱投递与唤醒子门面（2026-12-24，拆分自本类）。 */
+  private inboxFacetInstance: InboxFacet | null = null;
   private settingsFacetInstance: SettingsFacet | null = null;
   private crossProjectFacetInstance: CrossProjectFacet | null = null;
 
@@ -4780,6 +4713,69 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return this.crossProjectFacetInstance;
   }
 
+  private createExplicitCommandFacet(): ExplicitCommandFacet {
+    if (this.explicitCommandFacetInstance === null) {
+      this.explicitCommandFacetInstance = new ExplicitCommandFacet({
+        submitMainAgentReply: async (input) => await this.submitMainAgentReply(input),
+        sendCrossProjectMessage: async (input) => await this.sendCrossProjectMessage(input),
+        sendAgentMessage: async (input) => await this.sendAgentMessage(input),
+        readAgentInbox: async (input) => await this.readAgentInbox(input),
+        createSecondaryAgentDirect: async (input) => await this.createSecondaryAgentDirect(input),
+        removeAgentDirect: async (input) => await this.removeAgentDirect(input),
+        listAgentProfiles: async (projectIdentifier) => await this.listAgentProfiles(projectIdentifier),
+      });
+    }
+    return this.explicitCommandFacetInstance;
+  }
+
+  private createInboxFacet(): InboxFacet {
+    if (this.inboxFacetInstance === null) {
+      this.inboxFacetInstance = new InboxFacet({
+        stateDirectory: this.stateDirectory,
+        sessionStates: this.sessionStates,
+        agentInboxWakeInFlightMessageIds: this.agentInboxWakeInFlightMessageIds,
+        createSession: (input) => this.createSession(input),
+        runtime: {
+          controller: { getCurrentMode: () => this.runtime.controller.getCurrentMode() },
+        },
+        resolveProjectWorkspaceRootPath: async (projectIdentifier) =>
+          await this.resolveProjectWorkspaceRootPath(projectIdentifier),
+        submitTask: async (input) => await this.submitTask(input),
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.inboxFacetInstance;
+  }
+
+  private createRecoveryFacet(): RecoveryFacet {
+    if (this.recoveryFacetInstance === null) {
+      this.recoveryFacetInstance = new RecoveryFacet({
+        assertOpen: () => this.assertOpen(),
+        createRecoveryCenterController: async () => await this.createRecoveryCenterController(),
+      });
+    }
+    return this.recoveryFacetInstance;
+  }
+
+  private createPermissionAskFacet(): PermissionAskFacet {
+    if (this.permissionAskFacetInstance === null) {
+      this.permissionAskFacetInstance = new PermissionAskFacet({
+        assertOpen: () => this.assertOpen(),
+        createPermissionAskRequestStore: () => this.createPermissionAskRequestStore(),
+        listAgentMemoryOwners: async () => await this.listAgentMemoryOwners(),
+        permissionAskProjectRootPath: this.permissionAskProjectRootPath,
+        runtime: {
+          controller: {
+            queryMissionStatus: async (missionId: string) =>
+              await this.runtime.controller.queryMissionStatus(missionId),
+          },
+        },
+      });
+    }
+    return this.permissionAskFacetInstance;
+  }
+
   private createDispatchFacet(): DispatchFacet {
     if (this.dispatchFacetInstance === null) {
       this.dispatchFacetInstance = new DispatchFacet({
@@ -4843,6 +4839,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             missionIdentifier,
             childMissionIdentifiers,
           ),
+        completeMainAgentTurnMission: async (input) => await this.completeMainAgentTurnMission(input),
+        failMainAgentTurnMission: async (missionIdentifier, error) =>
+          await this.failMainAgentTurnMission(missionIdentifier, error),
+        interruptMainAgentTurnMission: async (missionIdentifier) =>
+          await this.interruptMainAgentTurnMission(missionIdentifier),
+        getSharedRunHistoryStore: () => this.getSharedRunHistoryStore(),
         createPublicError: (errorCode: string, message: string) =>
           new PublicApplicationError(errorCode, message),
       });
@@ -5254,81 +5256,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       }
     >
   > {
-    this.assertOpen();
-    const store = this.createPermissionAskRequestStore();
-    const results: Array<
-      PermissionAskRequestRecord & {
-        ownerAgentInstanceId: string;
-        preview: Record<string, unknown>;
-        action: string;
-        missionIdentifier: string | null;
-        projectIdentifier: string | null;
-      }
-    > = [];
-    /** 同一 mission 的项目解析只读一次（pending 列表通常多条同 mission）。 */
-    const projectIdentifierByMission = new Map<string, string | null>();
-    const resolveProjectIdentifier = async (
-      missionIdentifier: string | null,
-    ): Promise<string | null> => {
-      if (missionIdentifier === null) {
-        return null;
-      }
-      const cached = projectIdentifierByMission.get(missionIdentifier);
-      if (cached !== undefined) {
-        return cached;
-      }
-      let resolved: string | null = null;
-      try {
-        const status = await this.runtime.controller.queryMissionStatus(missionIdentifier);
-        resolved = status?.summary?.projectIdentifier ?? null;
-      } catch {
-        /** mission 已删/summary 不可读 ⇒ 未知项目（null），不伪造归属。 */
-        resolved = null;
-      }
-      projectIdentifierByMission.set(missionIdentifier, resolved);
-      return resolved;
-    };
-    for (const ownerDirectoryName of await this.listAgentMemoryOwners()) {
-      /**
-       * **必须解码**：存档域目录名是 `sanitizePathSegment(agentInstanceId)` 的**转义形式**
-       * （`:` → `~003a`）。若把目录名原样当 `agentInstanceId` 返回，
-       * GUI 拿它去裁决会**找不到该 Agent 的存档域**（身份不能往返）。
-       */
-      const ownerAgentInstanceId = decodePathSegment(ownerDirectoryName);
-      /** owner 身份内嵌 mission：`worker:<missionIdentifier>:<taskIdentifier>:<instanceIndex>`。 */
-      const ownerSegments = ownerAgentInstanceId.split(":");
-      const missionIdentifier =
-        ownerSegments[0] === "worker" &&
-        typeof ownerSegments[1] === "string" &&
-        ownerSegments[1].startsWith("mission-")
-          ? ownerSegments[1]
-          : null;
-      const projectIdentifier = await resolveProjectIdentifier(missionIdentifier);
-      for (const record of await store.listRequestsForOwner(ownerAgentInstanceId)) {
-        if (record.status !== "pending") {
-          continue;
-        }
-        /**
-         * 界面所需的安全预览在**核心**本地生成（脱敏 + 限长 + 敏感路径回退受控详情），
-         * 调用方（GUI/CLI）**不得**自行拼装或回传原始参数。
-         */
-        const safePreview = buildPermissionAskSafePreview({
-          toolName: record.toolName,
-          argumentsJson: record.argumentsJson,
-          explanation: record.explanation,
-          projectRootPath: this.permissionAskProjectRootPath,
-        });
-        results.push({
-          ...record,
-          ownerAgentInstanceId,
-          preview: safePreview as unknown as Record<string, unknown>,
-          action: safePreview.action,
-          missionIdentifier,
-          projectIdentifier,
-        });
-      }
-    }
-    return results;
+    return await this.createPermissionAskFacet().listPendingPermissionAskRequests();
   }
 
   /**
@@ -6389,138 +6317,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * - 收件人未在创建登记处登记或已回收时不强行建任务（收件箱落盘仍保留，跨项目 profile-only
    *   收件人历史兼容路径不受影响）；只有新建消息才触发一次唤醒，处理回信不会自动再触发空唤醒。
    */
-  private async deliverAgentInboxMessageAndWake(input: {
+  async deliverAgentInboxMessageAndWake(input: {
     readonly sessionId: string;
     readonly fromAgentInstanceIdentifier: string;
     readonly toAgentInstanceIdentifier: string;
     readonly text: string;
     readonly workspaceRootPath?: string;
   }): Promise<{ readonly messageIdentifier: string }> {
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
-    }
-    const stateDirectory = this.stateDirectory;
-    if (!this.sessionStates.has(input.sessionId)) {
-      this.createSession({ sessionId: input.sessionId, mode: this.runtime.controller.getCurrentMode() });
-    }
-    const store = new CollaborationInboxStore({ baseDirectory: stateDirectory });
-    const current = await store.read(input.toAgentInstanceIdentifier);
-    if (current.kind === "invalid") {
-      throw new PublicApplicationError("inbox-corrupted", "收件箱损坏：" + current.reason);
-    }
-    const { randomUUID } = await import("node:crypto");
-    const messageIdentifier = "agent-message-" + randomUUID().slice(0, 8);
-    const nowIso = new Date().toISOString();
-    await store.save(input.toAgentInstanceIdentifier, {
-      expectedRevision: current.kind === "valid" ? current.snapshot.revision : 0,
-      updatedAtIso: nowIso,
-      messages: [
-        ...(current.kind === "valid" ? current.snapshot.messages : []),
-        {
-          messageIdentifier,
-          correlationIdentifier: messageIdentifier,
-          recipientAgentInstanceId: input.toAgentInstanceIdentifier,
-          senderAgentInstanceId: input.fromAgentInstanceIdentifier,
-          originalSourceAgentInstanceId: input.fromAgentInstanceIdentifier,
-          isRelayedRequest: false,
-          taskIdentifier: "agent-message-" + messageIdentifier,
-          missionIdentifier: null,
-          replyToMessageIdentifier: null,
-          artifactReferenceStatus: "not-provided",
-          summary: input.text,
-          receivedAtIso: nowIso,
-          authorizationEpoch: 0,
-          state: "received",
-          deliveryAttemptCount: 0,
-          lastFailureAtIso: null,
-          deliveredAtIso: null,
-          processedAtIso: null,
-          completedAtIso: null,
-          duplicateDeliveryCount: 0,
-        },
-      ],
-    });
-
-    const creationRecord = await new AgentCreationRegistry({ stateDirectory })
-      .getRecord(input.toAgentInstanceIdentifier)
-      .catch(() => null);
-    if (creationRecord === null || creationRecord.recycledAtIso !== null) {
-      return { messageIdentifier };
-    }
-    if (this.agentInboxWakeInFlightMessageIds.has(messageIdentifier)) {
-      return { messageIdentifier };
-    }
-    this.agentInboxWakeInFlightMessageIds.add(messageIdentifier);
-    try {
-      const wakeSessionId = "agent-inbox-wake";
-      if (!this.sessionStates.has(wakeSessionId)) {
-        this.createSession({
-          sessionId: wakeSessionId,
-          mode: this.runtime.controller.getCurrentMode(),
-        });
-      }
-      const recipientProfile = await new AgentProfileRegistry({ stateDirectory })
-        .get(input.toAgentInstanceIdentifier)
-        .catch(() => null);
-      const wakePrompt = [
-        `请处理发给你的收件箱消息（消息编号 ${messageIdentifier}，发件人 ${input.fromAgentInstanceIdentifier}）：`,
-        input.text,
-        "这是本次唤醒你处理的任务内容；请据此执行与答复，不要仅复述收件动作。",
-      ].join("\n");
-      const resolvedWakeWorkspaceRoot =
-        input.workspaceRootPath ??
-        (await this.resolveProjectWorkspaceRootPath(
-          recipientProfile?.projectIdentifier ?? null,
-        ));
-      const submitted = await this.submitTask({
-        sessionId: wakeSessionId,
-        taskIdentifier: "inbox-wake-" + messageIdentifier,
-        prompt: wakePrompt,
-        idempotencyKey: "agent-inbox-wake:" + messageIdentifier,
-        origin: {
-          kind: "agent-delegation",
-          agentInstanceId: input.fromAgentInstanceIdentifier,
-        },
-        targetAgentInstanceIdentifier: input.toAgentInstanceIdentifier,
-        ...(recipientProfile?.projectIdentifier !== null &&
-        recipientProfile?.projectIdentifier !== undefined
-          ? { projectIdentifier: recipientProfile.projectIdentifier }
-          : {}),
-        ...(resolvedWakeWorkspaceRoot !== undefined
-          ? { workspaceRootPath: resolvedWakeWorkspaceRoot }
-          : {}),
-        ...(recipientProfile !== null &&
-        recipientProfile !== undefined &&
-        recipientProfile.hierarchyLevel >= 2
-          ? { responsibleSecondaryAgentInstanceId: input.toAgentInstanceIdentifier }
-          : {}),
-      });
-      if (submitted.missionIdentifier !== null && submitted.missionIdentifier !== undefined) {
-        const wakeMissionIdentifier = submitted.missionIdentifier;
-        // 回写关联失败不推翻已建好的 mission（只影响观察关联，不影响执行）。
-        await (async () => {
-          const latest = await store.read(input.toAgentInstanceIdentifier);
-          if (latest.kind !== "valid") return;
-          await store.save(input.toAgentInstanceIdentifier, {
-            expectedRevision: latest.snapshot.revision,
-            updatedAtIso: new Date().toISOString(),
-            messages: latest.snapshot.messages.map((message) =>
-              message.messageIdentifier === messageIdentifier
-                ? {
-                    ...message,
-                    missionIdentifier: wakeMissionIdentifier,
-                    state: "delivered",
-                    deliveredAtIso: new Date().toISOString(),
-                  }
-                : message,
-            ),
-          });
-        })().catch(() => undefined);
-      }
-    } finally {
-      this.agentInboxWakeInFlightMessageIds.delete(messageIdentifier);
-    }
-    return { messageIdentifier };
+    return await this.createInboxFacet().deliverAgentInboxMessageAndWake(input);
   }
 
   /**
@@ -6793,131 +6597,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 2026-12-03：显式管理/通信命令的确定性通道。
    * Provider 不可靠地忽略 tool_choice 时，明确动作不交给模型自由发挥。
    */
-  private async tryExplicitMainAgentCommand(input: {
+  async tryExplicitMainAgentCommand(input: {
     readonly sessionId: string;
     readonly prompt: string;
     readonly projectIdentifier?: string;
     readonly conversationIdentifier?: string;
     readonly targetAgentInstanceIdentifier?: string;
   }): Promise<{ readonly kind: "reply"; readonly missionIdentifier: string; readonly taskIdentifier: string; readonly replyText: string } | null> {
-    const text = input.prompt;
-    const fromAgent = input.targetAgentInstanceIdentifier ?? "main-agent";
-    const targetAgentMatch = text.match(/agent-[A-Za-z0-9-]+/i);
-    const reply = async (
-      replyText: string,
-      toolEvents?: ReadonlyArray<{
-        readonly toolName: string;
-        readonly result: "success" | "error";
-        readonly outputSummary: string;
-      }>,
-    ) => {
-      const record = await this.submitMainAgentReply({
-        sessionId: input.sessionId,
-        prompt: text,
-        replyText,
-        ...(input.projectIdentifier === undefined
-          ? {}
-          : { projectIdentifier: input.projectIdentifier }),
-        ...(input.conversationIdentifier === undefined
-          ? {}
-          : { conversationIdentifier: input.conversationIdentifier }),
-        ...(input.targetAgentInstanceIdentifier === undefined
-          ? {}
-          : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
-        ...(toolEvents === undefined ? {} : { toolEvents }),
-      });
-      return { kind: "reply" as const, ...record, replyText };
-    };
-
-    if (/跨项目/.test(text) && targetAgentMatch !== null) {
-      const targetProjectMatch = text.match(/project-[A-Za-z0-9-]+/i);
-      const targetProjectIdentifier =
-        targetProjectMatch?.[0] ?? input.projectIdentifier ?? "";
-      const afterColon = text.split(/[：:]/).slice(1).join("：").trim();
-      if (targetProjectIdentifier === "" || afterColon === "") {
-        return await reply("跨项目发送需要目标项目和正文。");
-      }
-      const sent = await this.sendCrossProjectMessage({
-        sessionId: input.sessionId,
-        fromAgentInstanceIdentifier: fromAgent,
-        ...(input.projectIdentifier === undefined
-          ? {}
-          : { fromProjectIdentifier: input.projectIdentifier }),
-        targetProjectIdentifier,
-        toAgentInstanceIdentifier: targetAgentMatch[0],
-        text: afterColon,
-      });
-      return await reply("已跨项目发送消息 " + sent.messageIdentifier + " 给 " + targetAgentMatch[0] + "。", [
-        { toolName: "requestCrossProjectCommunication", result: "success", outputSummary: sent.messageIdentifier },
-      ]);
-    }
-    if (/发送|发给/.test(text) && targetAgentMatch !== null) {
-      const afterColon = text.split(/[：:]/).slice(1).join("：").trim();
-      const messageText = afterColon === "" ? text : afterColon;
-      const sent = await this.sendAgentMessage({
-        sessionId: input.sessionId,
-        fromAgentInstanceIdentifier: fromAgent,
-        toAgentInstanceIdentifier: targetAgentMatch[0],
-        text: messageText,
-      });
-      return await reply("已发送消息 " + sent.messageIdentifier + " 给 " + targetAgentMatch[0] + "。", [
-        { toolName: "sendAgentMessage", result: "success", outputSummary: sent.messageIdentifier },
-      ]);
-    }
-    if (/收件箱|读取消息/.test(text)) {
-      const inbox = await this.readAgentInbox({
-        sessionId: input.sessionId,
-        agentInstanceIdentifier: fromAgent,
-      });
-      return await reply(
-        inbox.length === 0
-          ? "收件箱为空。"
-          : "收件箱共 " + String(inbox.length) + " 条：\n" +
-            inbox.map((message) => "- " + message.senderAgentInstanceIdentifier + "：" + message.summary).join("\n"),
-      );
-    }
-    if (/创建|新建|添加/.test(text) && /agent|次级/i.test(text)) {
-      const nameMatch = text.match(/(?:名字叫|名称[:：=]?|叫)\s*([^\s，。]+)/);
-      const displayName = nameMatch?.[1]?.trim() || "新次级";
-      const created = await this.createSecondaryAgentDirect({
-        sessionId: input.sessionId,
-        ...(input.projectIdentifier === undefined
-          ? {}
-          : { projectIdentifier: input.projectIdentifier }),
-        parentAgentInstanceIdentifier: fromAgent,
-        displayName,
-      });
-      return await reply("已创建次级 Agent：" + displayName + "（" + created.agentInstanceIdentifier + "）。", [
-        { toolName: "createSecondaryAgent", result: "success", outputSummary: created.agentInstanceIdentifier },
-      ]);
-    }
-    if (/移除|删除|移出/.test(text) && targetAgentMatch !== null) {
-      await this.removeAgentDirect({
-        sessionId: input.sessionId,
-        agentInstanceIdentifier: targetAgentMatch[0],
-      });
-      return await reply("已移出工作流：" + targetAgentMatch[0] + "。", [
-        { toolName: "removeSecondaryAgent", result: "success", outputSummary: targetAgentMatch[0] },
-      ]);
-    }
-    if (/列出|哪些|查看/.test(text) && /agent|次级/i.test(text)) {
-      const profiles = await this.listAgentProfiles(input.projectIdentifier);
-      const listText =
-        profiles.length === 0
-          ? "项目内没有活跃 Agent。"
-          : "项目内 Agent：\n" +
-            profiles
-              .map((profile) => "- " + profile.displayName + "（L" + String(profile.hierarchyLevel) + "，" + profile.agentInstanceIdentifier + "）")
-              .join("\n");
-      return await reply(listText, [
-        {
-          toolName: "listProjectAgents",
-          result: "success",
-          outputSummary: listText,
-        },
-      ]);
-    }
-    return null;
+    return await this.createExplicitCommandFacet().tryExplicitMainAgentCommand(input);
   }
   async submitConversationTurn(input: {
     readonly sessionId: string;
@@ -7489,7 +7176,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** 单回合体：决策 → 回复/委派 → 收尾；任何异常都如实落到 mission，绝不静默。 */
-  private async runOneMainAgentTurn(
+  async runOneMainAgentTurn(
     input: {
       readonly sessionId: string;
       readonly projectIdentifier?: string;
@@ -7503,136 +7190,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     planningLayer: PlanningLayer,
     interjectionQueue: InterjectionQueue,
   ): Promise<void> {
-    let interimSequence = 0;
-    try {
-      const conversationContext = await this.loadConversationContext(
-        input.conversationIdentifier,
-        input.projectIdentifier,
-      );
-      const decision = await this.runMainAgentDecision({
-        sessionId: input.sessionId,
-        prompt,
-        ...(conversationContext === undefined ? {} : { conversationContext }),
-        ...(input.projectIdentifier === undefined
-          ? {}
-          : { projectIdentifier: input.projectIdentifier }),
-        ...(input.workspaceRootPath === undefined
-          ? {}
-          : { workspaceRootPath: input.workspaceRootPath }),
-        ...(input.conversationIdentifier === undefined
-          ? {}
-          : { conversationIdentifier: input.conversationIdentifier }),
-        ...(input.targetAgentInstanceIdentifier === undefined
-          ? {}
-          : { agentInstanceId: input.targetAgentInstanceIdentifier }),
-        planningLayer,
-        cancellationSignal: abortController.signal,
-        onLengthContinuationNote: (note) =>
-          this.appendLengthContinuationRunHistory(missionIdentifier, note),
-        /** G4：插话源——回合进行中的用户话语在模型调用前安全点补入上下文末尾。 */
-        interjectionSource: interjectionQueue,
-        /**
-         * R1-a：replyToUser 的投递端 —— 中途回复**立即**落 run-history，
-         * GUI 轮询对账后即升格为气泡，不等回合末。
-         */
-        onInterimReply: async (reply) => {
-          if (this.stateDirectory === null) return;
-          interimSequence += 1;
-          const nowIso = new Date().toISOString();
-          await this.getSharedRunHistoryStore().appendEvent({
-            missionIdentifier,
-            event: {
-              eventIdentifier:
-                "main-interim:" + missionIdentifier + ":" + nowIso + ":" + interimSequence,
-              kind: "model-note",
-              recordedAtIso: nowIso,
-              payloadJson: JSON.stringify({
-                text: reply.text,
-                kind: reply.kind,
-                interim: true,
-              }),
-            },
-          });
-        },
-      });
-      /** 决策期间插话已到达：回复作废走打断收尾（用户已有新回合，不出气泡）。 */
-      if (abortController.signal.aborted) {
-        await this.interruptMainAgentTurnMission(missionIdentifier);
-        return;
-      }
-      const raw = decision.answerText.trim();
-      if (raw === "" && decision.toolEvents.length === 0) {
-        throw new PublicApplicationError(
-          "main-agent-empty-reply",
-          "主 Agent 没有返回内容。请重试；若持续为空，请检查当前模型账户是否可用。",
-        );
-      }
-      const delegationOutcome = await this.parseAndMaybeRetryMainAgentDelegation({
-        raw,
-        firstDecision: decision,
-        retryDecision: (correctedPrompt) =>
-          this.runMainAgentDecision({
-            sessionId: input.sessionId,
-            prompt: correctedPrompt,
-            ...(conversationContext === undefined ? {} : { conversationContext }),
-            ...(input.projectIdentifier === undefined
-              ? {}
-              : { projectIdentifier: input.projectIdentifier }),
-            ...(input.workspaceRootPath === undefined
-              ? {}
-              : { workspaceRootPath: input.workspaceRootPath }),
-            ...(input.conversationIdentifier === undefined
-              ? {}
-              : { conversationIdentifier: input.conversationIdentifier }),
-            ...(input.targetAgentInstanceIdentifier === undefined
-              ? {}
-              : { agentInstanceId: input.targetAgentInstanceIdentifier }),
-            planningLayer,
-            cancellationSignal: abortController.signal,
-            onLengthContinuationNote: (note) =>
-              this.appendLengthContinuationRunHistory(missionIdentifier, note),
-          }),
-      });
-      const groups = delegationOutcome.groups;
-      const dispatched =
-        groups.length === 0
-          ? null
-          : await this.dispatchMainAgentGroups(input, groups);
-      const replyText =
-        dispatched !== null
-          ? dispatched.summaryText
-          : raw === ""
-            ? "已完成工具调用，详见执行过程。"
-            : (delegationOutcome.plainReplyText ?? raw);
-      if (abortController.signal.aborted) {
-        await this.interruptMainAgentTurnMission(missionIdentifier);
-        return;
-      }
-      await this.completeMainAgentTurnMission({
-        missionIdentifier,
-        replyText,
-        toolEvents: delegationOutcome.toolEvents,
-      });
-      if (delegationOutcome.correctionDiagnostic !== null) {
-        await this.appendDelegationCorrectionRunHistory(
-          missionIdentifier,
-          delegationOutcome.correctionDiagnostic,
-        );
-      }
-      if (dispatched !== null) {
-        // 委派子任务全部终态（含 blocked/failed/cancelled）后唤醒主 Agent 汇总；先落父 done 再核对。
-        await this.runtime.controller.registerDelegatedChildrenAndCheckSummary(
-          missionIdentifier,
-          dispatched.childMissionIdentifiers,
-        );
-      }
-    } catch (error) {
-      if (abortController.signal.aborted) {
-        await this.interruptMainAgentTurnMission(missionIdentifier).catch(() => undefined);
-      } else {
-        await this.failMainAgentTurnMission(missionIdentifier, error).catch(() => undefined);
-      }
-    }
+    return await this.createConversationFacet().runOneMainAgentTurn(
+      input,
+      prompt,
+      missionIdentifier,
+      abortController,
+      planningLayer,
+      interjectionQueue,
+    );
   }
   async submitTask(input: {
     sessionId: string;

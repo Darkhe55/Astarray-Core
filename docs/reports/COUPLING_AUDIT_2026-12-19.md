@@ -221,5 +221,11 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   `conversation-facet.ts`；facade 保留私有签名、一行委派；`public-sdk.ts` 9,625 → 9,515 行；
   验证：typecheck 0、verify:decoupling-imports 通过、conversation-context-project-isolation 1 +
   conversation-context 3 tests 通过。
+- 第 12 刀（2026-12-24，批量）：依次抽出 5 个方法并全部通过验证：
+  `resumeRecoveredMission` → `recovery-facet.ts`；`listPendingPermissionAskRequests` → `permission-ask-facet.ts`；
+  `tryExplicitMainAgentCommand` → `explicit-command-facet.ts`；`deliverAgentInboxMessageAndWake` → `inbox-facet.ts`；
+  `runOneMainAgentTurn` → 并入 `conversation-facet.ts`（host 扩 complete/fail/interruptMission + getSharedRunHistoryStore）；
+  `public-sdk.ts` 9,515 → 9,080 行（−435）；验证：typecheck 0、verify:decoupling-imports 通过、
+  6 个相关测试文件 37 tests 通过。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。
