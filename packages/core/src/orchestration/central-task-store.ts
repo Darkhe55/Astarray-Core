@@ -62,6 +62,12 @@ export interface CentralTaskNode {
    * 仅 adjust 替代任务可携带；缺失 ⇒ 未声明（读取边界不收紧）。
    */
   readonly assignedFileList?: ReadonlyArray<string>;
+  /**
+   * 读门禁依据的允许读取文件/目录清单（L3+ readFile/listDirectory 据此 fail-closed）。
+   * 向后兼容：节点未写本字段而只有旧 `assignedFileList` 时，读取侧把 `assignedFileList` 视为可读清单；
+   * 写侧边界仍由 `executionPath` 与可写侧门禁决定，不读本字段。
+   */
+  readonly readableFileList?: ReadonlyArray<string>;
   /** 本任务允许写入的项目相对目录（可选；与 assignedFileList 一样随种子落盘）。 */
   readonly executionPath?: string;
   readonly retryState?: RetryState;
@@ -312,10 +318,13 @@ export class CentralTaskStore {
     readonly expectedRevision: number;
     readonly taskId: string;
     readonly assignedFileList?: ReadonlyArray<string>;
+    readonly readableFileList?: ReadonlyArray<string>;
     readonly executionPath?: string;
   }): Promise<CentralTaskSequenceDocument> {
     const fillFiles =
       input.assignedFileList !== undefined && input.assignedFileList.length > 0;
+    const fillReadableFiles =
+      input.readableFileList !== undefined;
     const fillExecutionPath =
       input.executionPath !== undefined && input.executionPath.trim() !== "";
     return await this.update(input, (current) => {
@@ -325,6 +334,10 @@ export class CentralTaskStore {
         const next = { ...node };
         if (node.assignedFileList === undefined && fillFiles) {
           next.assignedFileList = [...input.assignedFileList!];
+          changed = true;
+        }
+        if (node.readableFileList === undefined && fillReadableFiles) {
+          next.readableFileList = [...input.readableFileList!];
           changed = true;
         }
         if (node.executionPath === undefined && fillExecutionPath) {

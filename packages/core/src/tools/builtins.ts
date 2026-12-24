@@ -1025,6 +1025,60 @@ export async function executeBuiltinTool(
       }
       await resolveAndAssertAccess(executionContext, directoryPath, "list");
       const resolvedPath = await resolveAndAssertAccess(executionContext, directoryPath, "list");
+      /**
+       * 目录枚举同样过 L3+ 读侧边界门禁：目标目录必须是声明清单成员（目录）本身或在其子树内；
+       * 声明文件成员所在但未被声明的父目录不自动放开（避免顺带枚举兄弟文件名）。未声明清单不收紧。
+       */
+      if (
+        executionContext.resolveCallerHierarchyLevel != null &&
+        executionContext.resolveAssignedFileList !== undefined &&
+        executionContext.resolveAssignedFileList !== null
+      ) {
+        const dirHierarchyLevel = await executionContext.resolveCallerHierarchyLevel(
+          executionContext.requestingAgentInstanceId,
+        );
+        if (dirHierarchyLevel !== null && dirHierarchyLevel >= 3) {
+          const dirAllowedList = await executionContext.resolveAssignedFileList(
+            executionContext.requestingAgentInstanceId,
+          );
+          if (dirAllowedList !== null) {
+            const wsRoot = executionContext.workspaceBoundary.getWorkspaceRoot();
+            const relDir = path.relative(wsRoot, resolvedPath).split(path.sep).join("/");
+            const isInside =
+              relDir !== "" &&
+              relDir !== ".." &&
+              !relDir.startsWith("../") &&
+              !path.isAbsolute(relDir);
+            const dirAllowed =
+              isInside &&
+              dirAllowedList.some((declared) => {
+                const member = declared
+                  .replace(/\\/g, "/")
+                  .replace(/^\.\//, "")
+                  .replace(/\/+$/, "");
+                return member !== "" && (relDir === member || relDir.startsWith(member + "/"));
+              });
+            if (!dirAllowed) {
+              if (executionContext.recordReadViewEvent != null) {
+                await executionContext.recordReadViewEvent({
+                  kind: "boundary-denied",
+                  agentInstanceId: executionContext.requestingAgentInstanceId,
+                  hierarchyLevel: dirHierarchyLevel,
+                  realPath: resolvedPath,
+                  view: "original",
+                  atIso: new Date().toISOString(),
+                });
+              }
+              throw new Error(
+                "listDirectory 越出任务分配文件清单：" +
+                  relDir +
+                  " 不在本任务的文件清单内。须上级通过任务调整" +
+                  "（closeCentralTask adjust / 任务包修订）追加清单条目后才能列出该目录。",
+              );
+            }
+          }
+        }
+      }
       const { readdir } = await import("node:fs/promises");
       const entries = await readdir(resolvedPath, { withFileTypes: true });
       // AR-01/AR-01a：仅当目录是受保护根所在的状态目录时过滤受保护条目

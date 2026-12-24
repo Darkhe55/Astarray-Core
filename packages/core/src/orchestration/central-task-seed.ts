@@ -23,6 +23,8 @@ export interface CentralTaskSeedInput {
      * 缺省 ⇒ 未声明（不收紧）。
      */
     readonly assignedFileList?: ReadonlyArray<string>;
+    /** 显式读清单（读门禁依据；未给时读取侧回退把 assignedFileList 视为可读清单）。 */
+    readonly readableFileList?: ReadonlyArray<string>;
     /** 允许写入的项目相对目录（可选，随种子落盘并参与回填）。 */
     readonly executionPath?: string;
   };
@@ -56,6 +58,9 @@ export async function ensureCentralTaskSeeded(input: CentralTaskSeedInput): Prom
           ...(seed.assignedFileList === undefined
             ? {}
             : { assignedFileList: [...seed.assignedFileList] }),
+          ...(seed.readableFileList === undefined
+            ? {}
+            : { readableFileList: [...seed.readableFileList] }),
           ...(seed.executionPath === undefined
             ? {}
             : { executionPath: seed.executionPath }),
@@ -73,6 +78,7 @@ export async function ensureCentralTaskSeeded(input: CentralTaskSeedInput): Prom
     ((node.assignedFileList === undefined &&
       seed.assignedFileList !== undefined &&
       seed.assignedFileList.length > 0) ||
+      (node.readableFileList === undefined && seed.readableFileList !== undefined) ||
       (node.executionPath === undefined &&
         seed.executionPath !== undefined &&
         seed.executionPath.trim() !== ""))
@@ -86,6 +92,9 @@ export async function ensureCentralTaskSeeded(input: CentralTaskSeedInput): Prom
         ...(seed.assignedFileList === undefined
           ? {}
           : { assignedFileList: seed.assignedFileList }),
+        ...(seed.readableFileList === undefined
+          ? {}
+          : { readableFileList: seed.readableFileList }),
         ...(seed.executionPath === undefined
           ? {}
           : { executionPath: seed.executionPath }),

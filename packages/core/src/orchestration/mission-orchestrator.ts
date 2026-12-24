@@ -412,6 +412,8 @@ export interface MissionOrchestratorOptions {
         readonly thinkingIntensity?: DelegatedThinkingIntensity;
         /** 子任务分配文件/目录清单（项目相对路径），落 central task 结构化边界。 */
         readonly assignedFileList?: ReadonlyArray<string>;
+        /** 子任务允许读取的项目相对文件/目录清单（L3+ 读门禁依据；prompt 可读范围由本字段同源生成）。 */
+        readonly readableFileList?: ReadonlyArray<string>;
         /** 子任务允许写入的项目相对目录。 */
         readonly executionPath?: string;
       }>;
@@ -443,6 +445,7 @@ export interface MissionOrchestratorOptions {
     readonly task: TaskDependencyNode;
     readonly missionIdentifier: string;
     readonly assignedFileList?: ReadonlyArray<string>;
+    readonly readableFileList?: ReadonlyArray<string>;
     readonly executionPath?: string;
   }) => Promise<string | null>;
   /** COORD-01-03 §5（审查报告 P1 第二步）：协调上下文投递端口（缺省不携带）。 */
@@ -2138,7 +2141,12 @@ export class MissionOrchestrator {
                       assignedFileList: {
                         type: "array",
                         items: { type: "string" },
-                        description: "子任务允许读写的项目相对文件或目录清单（前缀覆盖子目录），用于落结构化文件边界。",
+                        description: "子任务分配文件/目录清单（前缀覆盖子目录）；未给 readableFileList 时兼容视为可读范围。",
+                      },
+                      readableFileList: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: "子任务允许读取的项目相对文件/目录清单（L3+ 读门禁依据，前缀覆盖子目录）；prompt 的可读范围由本字段自动生成。",
                       },
                       executionPath: {
                         type: "string",
@@ -2259,6 +2267,7 @@ export class MissionOrchestrator {
                     allowedToolNames?: unknown;
                     thinkingIntensity?: unknown;
                     assignedFileList?: unknown;
+                    readableFileList?: unknown;
                     executionPath?: unknown;
                     displayName?: unknown;
                   }>;
@@ -2271,6 +2280,7 @@ export class MissionOrchestrator {
                       allowedToolNames?: ReadonlyArray<string>;
                       thinkingIntensity?: unknown;
                       assignedFileList?: unknown;
+                      readableFileList?: unknown;
                       executionPath?: unknown;
                       displayName?: unknown;
                     } =>
@@ -2301,6 +2311,16 @@ export class MissionOrchestrator {
                         : {}),
                       ...(thinkingIntensity === undefined ? {} : { thinkingIntensity }),
                       ...(assignedFileList.length === 0 ? {} : { assignedFileList }),
+                      ...(Array.isArray(task.readableFileList)
+                        ? {
+                            readableFileList: task.readableFileList
+                              .filter(
+                                (entry): entry is string =>
+                                  typeof entry === "string" && entry.trim() !== "",
+                              )
+                              .map((entry) => entry.trim()),
+                          }
+                        : {}),
                       ...(typeof task.executionPath === "string" &&
                       task.executionPath.trim() !== ""
                         ? { executionPath: task.executionPath.trim() }

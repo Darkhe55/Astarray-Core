@@ -4448,6 +4448,7 @@ export async function createApplicationRuntime(
       readonly dependsOn: ReadonlyArray<string>;
       /** 2026-12-21（V6 P0-3）：分配文件清单（项目相对路径；缺省未声明不收紧）。 */
       readonly assignedFileList?: ReadonlyArray<string>;
+      readonly readableFileList?: ReadonlyArray<string>;
       readonly executionPath?: string;
     };
     /** REPAIR（T07E-04）：任务链累计读取预算与其链标识（可选；不传则不生效）。 */
@@ -4697,17 +4698,28 @@ export async function createApplicationRuntime(
       recordReadViewEvent: (event) =>
         new ReadViewEventLedger({ stateDirectory }).record(event),
       /**
-       * 二级详略 P2（R4 边界门禁）：解析 L3+ 调用者当前任务的分配文件清单。
-       * 语义边界（如实、不猜）：
-       * - 无 taskIdentifier / 找不到节点 / 节点无 contextPack ⇒ null（未声明，不收紧）；
-       * - 包内无 file 成员 ⇒ null（清单未声明，不收紧——避免把只携带
-       *   user/agent 成员的包误判为"空清单全禁"）；
-       * - 包内有 file 成员 ⇒ 返回清单（fail-closed 比对在 readFile 侧）。
+       * 读侧边界门禁清单解析（L3+ readFile/listDirectory 共用；L1/L2 在工具侧不受门禁）：
+       * 优先级 ① central seed 节点的显式 readableFileList → ② 序列 contextPack 非空 file 成员 →
+       * ③ central seed 节点的旧 assignedFileList（向后兼容：旧单一 assignedFileList 视为可读清单）→ null。
+       * 关键修复（V15）：contextPack 无 file 成员时**不再提前 return null**，继续落到 central seed 查询；
+       * 全部来源均无声明才返回 null（未声明不收紧）。
        */
       resolveAssignedFileList: async (agentInstanceId: string) => {
         const taskIdentifier = input.taskIdentifier ?? null;
         if (taskIdentifier === null) {
           return null;
+        }
+        const centralDocument = await centralTaskStore
+          .read(agentInstanceId, "central-" + agentInstanceId)
+          .catch(() => null);
+        const centralNode = centralDocument?.nodes.find(
+          (candidate) => candidate.taskId === taskIdentifier,
+        );
+        // central seed 闭包源：工具端口构造时已从本 mission 的清单映射注入，不依赖懒播种时机或 owner 目录键命名。
+        const explicitReadable =
+          centralNode?.readableFileList ?? input.centralTaskSeed?.readableFileList;
+        if (explicitReadable !== undefined) {
+          return [...explicitReadable];
         }
         const ownedSequences = await agentTaskSequenceStore.listAllSequences();
         for (const entry of ownedSequences) {
@@ -4723,21 +4735,15 @@ export async function createApplicationRuntime(
           const fileMembers = node.contextPack.members
             .filter((member) => member.sourceKind === "file")
             .map((member) => member.memberIdentifier);
-          return fileMembers.length > 0 ? fileMembers : null;
+          if (fileMembers.length > 0) {
+            return fileMembers;
+          }
         }
-        /**
-         * 扩界链路回退：closeCentralTask adjust 的替代任务节点携带的
-         * assignedFileList 落在**中心序列**（central-<owner>）上，
-         * 与 agent-memory 序列是同一任务在两个文档族的投影，一并查询。
-         */
-        const centralDocument = await centralTaskStore.read(
-          agentInstanceId,
-          "central-" + agentInstanceId,
-        );
-        const centralNode = centralDocument?.nodes.find(
-          (candidate) => candidate.taskId === taskIdentifier,
-        );
-        return centralNode?.assignedFileList ?? null;
+        const legacyAssigned = centralNode?.assignedFileList ?? input.centralTaskSeed?.assignedFileList;
+        if (legacyAssigned !== undefined) {
+          return [...legacyAssigned];
+        }
+        return null;
       },
       submitTieredAuthorizationRequest: async (tieredInput: {
         authorizationIdentifier: string;
@@ -5581,6 +5587,7 @@ const controller = new MainController({
       agentInstanceId,
       task,
       assignedFileList,
+      readableFileList,
       executionPath,
     }) => {
       try {
@@ -5600,6 +5607,7 @@ const controller = new MainController({
             priorityTier: task.priorityTier ?? 0,
             dependsOn: task.dependsOn,
             ...(assignedFileList === undefined ? {} : { assignedFileList: [...assignedFileList] }),
+            ...(readableFileList === undefined ? {} : { readableFileList: [...readableFileList] }),
             ...(executionPath === undefined ? {} : { executionPath }),
           },
         });
@@ -6644,6 +6652,7 @@ const controller = new MainController({
       conversationIdentifier?: string,
       assignedFileList?: ReadonlyArray<string>,
       executionPath?: string,
+      readableFileList?: ReadonlyArray<string>,
     ) => {
       /**
        * AUDIT-REPAIR-01（2026-11-06）：**不再对 proposeGoal 走旁路**。
@@ -6696,6 +6705,7 @@ const controller = new MainController({
             dependsOn: task.dependsOn,
             /** 2026-12-21（V6 P0-3）：委派链路声明的分配文件清单随种子落盘。 */
             ...(assignedFileList === undefined ? {} : { assignedFileList }),
+            ...(readableFileList === undefined ? {} : { readableFileList }),
             ...(executionPath === undefined ? {} : { executionPath }),
           },
           /**

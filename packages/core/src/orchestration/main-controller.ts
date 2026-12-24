@@ -491,6 +491,7 @@ export interface MainControllerOptions {
     /** 2026-12-21（V6 P0-3）：本任务的分配文件清单（缺省不收紧）。 */
     assignedFileList?: ReadonlyArray<string>,
     executionPath?: string,
+    readableFileList?: ReadonlyArray<string>,
   ) => ToolPort;
   /**
    * E2E-01-03 S2b：把**恢复检查点装饰器**套在 worker 工具端口**最外层**。
@@ -1159,6 +1160,7 @@ export class MainController {
   private readonly missionWorkspaceRootPaths = new Map<string, string>();
   /** 2026-12-21（V6 P0-3）：mission → 分配文件清单（委派链路声明；缺省不收紧）。 */
   private readonly missionAssignedFileLists = new Map<string, string[]>();
+  private readonly missionReadableFileLists = new Map<string, ReadonlyArray<string>>();
   /** mission → 允许写入的项目相对目录（委派链路声明；缺省不写入 central task 种子）。 */
   private readonly missionExecutionPaths = new Map<string, string>();
   /** mission → 所属项目（文件夹授权按项目查询）。 */
@@ -1715,6 +1717,8 @@ export class MainController {
        * （项目相对路径）。随中心任务种子落盘，读写边界门禁据此 fail-closed。
        */
       readonly assignedFileList?: ReadonlyArray<string>;
+      /** 显式读门禁清单（透传 central seed readableFileList）；未给时读侧回退 assignedFileList。 */
+      readonly readableFileList?: ReadonlyArray<string>;
       /** 允许写入的项目相对目录（随 mission 落进 central task 种子）。 */
       readonly executionPath?: string;
       /** 构建 Worker 工具面时最终剔除的工具名集合（如验收回合剔除 taskSequenceStatus）。 */
@@ -2070,6 +2074,9 @@ export class MainController {
     /** 2026-12-21（V6 P0-3）：任务级分配文件清单（未声明不收紧）。 */
     if (options?.assignedFileList !== undefined && options.assignedFileList.length > 0) {
       this.missionAssignedFileLists.set(missionId, [...options.assignedFileList]);
+    }
+    if (options?.readableFileList !== undefined) {
+      this.missionReadableFileLists.set(missionId, [...options.readableFileList]);
     }
     if (options?.executionPath !== undefined && options.executionPath.trim() !== "") {
       this.missionExecutionPaths.set(missionId, options.executionPath.trim());
@@ -7626,7 +7633,16 @@ export class MainController {
               throw new DomainError("invalid-task-chain", "下级身份档案解析失败，未派发任务。");
             }
             const resolvedTargetId = profile.agentInstanceIdentifier;
-            const childMissionIdentifier = await this.handleUserMessage(task.description, {
+            // 同源生成：读门禁清单与 prompt 可读范围都来自同一 effectiveReadableList，杜绝正文另写一套范围。
+            const effectiveReadableList =
+              task.readableFileList !== undefined ? task.readableFileList : task.assignedFileList;
+            const childPromptWithReadableScope =
+              effectiveReadableList !== undefined && effectiveReadableList.length > 0
+                ? task.description +
+                  "\n\n【系统生成的可读文件范围（与读门禁同源，以本清单为准；如与正文其他范围描述冲突，一律以此清单为准）】\n" +
+                  effectiveReadableList.map((entry) => "- " + entry).join("\n")
+                : task.description;
+            const childMissionIdentifier = await this.handleUserMessage(childPromptWithReadableScope, {
               /**
                * COMM-ENVELOPE P0：这是上级 Agent 的派发，不是用户消息 ——
                * prompt 是上级扩充后的指令，来源必须如实落盘。
@@ -7655,6 +7671,9 @@ export class MainController {
               ...(task.assignedFileList !== undefined && task.assignedFileList.length > 0
                 ? { assignedFileList: task.assignedFileList }
                 : {}),
+              ...(effectiveReadableList === undefined
+                ? {}
+                : { readableFileList: effectiveReadableList }),
               ...(task.executionPath !== undefined && task.executionPath.trim() !== ""
                 ? { executionPath: task.executionPath.trim() }
                 : {}),
@@ -7832,10 +7851,12 @@ export class MainController {
               const provider = this.options.centralTaskContextProvider;
               if (provider === undefined) return null;
               const assignedFileList = this.missionAssignedFileLists.get(missionId);
+              const readableFileList = this.missionReadableFileLists.get(missionId);
               const executionPath = this.missionExecutionPaths.get(missionId);
               return provider({
                 ...input,
                 ...(assignedFileList === undefined ? {} : { assignedFileList }),
+                ...(readableFileList === undefined ? {} : { readableFileList }),
                 ...(executionPath === undefined ? {} : { executionPath }),
               });
             },
@@ -8178,10 +8199,12 @@ export class MainController {
               const provider = this.options.centralTaskContextProvider;
               if (provider === undefined) return null;
               const assignedFileList = this.missionAssignedFileLists.get(missionId);
+              const readableFileList = this.missionReadableFileLists.get(missionId);
               const executionPath = this.missionExecutionPaths.get(missionId);
               return provider({
                 ...input,
                 ...(assignedFileList === undefined ? {} : { assignedFileList }),
+                ...(readableFileList === undefined ? {} : { readableFileList }),
                 ...(executionPath === undefined ? {} : { executionPath }),
               });
             },
@@ -8442,6 +8465,7 @@ export class MainController {
       this.missionConversationIdentifiers.get(missionId),
       this.missionAssignedFileLists.get(missionId),
       this.missionExecutionPaths.get(missionId),
+      this.missionReadableFileLists.get(missionId),
     );
     const buildCheckpointingPort = this.options.buildRecoveryCheckpointingToolPort;
     const portWithCheckpointing =
