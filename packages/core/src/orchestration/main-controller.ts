@@ -5,6 +5,8 @@
  * 权限询问转达用户并记录会话授权。
  */
 import { createHash, randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import type { AgentIdentityProfile } from "./agent-identity-profile.js";
 import { resolveDelegatedToolScope } from "./delegated-tool-scope.js";
 import type { DelegatedThinkingIntensity } from "./delegated-tool-scope.js";
@@ -7557,9 +7559,78 @@ export class MainController {
             candidate.hierarchyLevel === expectedChildLevel &&
             candidate.parentAgentInstanceIdentifier === delegatorId;
 
+          // 修复 5 存在性预检（在循环与任何 spawn/handleUserMessage 之前，超限同风格整批拒绝不部分派发）：
+          // 显式 readableFileList 是输入读门禁清单，每条必须真实存在于项目工作区；
+          // 可写侧 assignedFileList / executionPath 允许尚待新建的产出路径，但必须是项目内相对路径不越界。
+          const delegateWorkspaceRoot =
+            this.missionWorkspaceRootPaths.get(missionId) ?? this.options.artifactWorkspaceRootPath;
+          const missingReadableEntries: string[] = [];
+          const invalidRelativeEntries: string[] = [];
+          const isEntryInsideWorkspace = (entry: string): boolean => {
+            const trimmed = entry.trim().replace(/\\/g, "/");
+            if (
+              trimmed === "" ||
+              trimmed.startsWith("/") ||
+              path.isAbsolute(trimmed) ||
+              /^[A-Za-z]:/.test(trimmed)
+            ) {
+              return false;
+            }
+            const root = path.resolve(delegateWorkspaceRoot ?? ".");
+            const abs = path.resolve(root, trimmed);
+            const rel = path.relative(root, abs);
+            return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+          };
+          const entryExistsInWorkspace = async (entry: string): Promise<boolean> => {
+            if (!isEntryInsideWorkspace(entry)) return false;
+            const root = delegateWorkspaceRoot;
+            if (root === undefined || root.trim() === "") return true;
+            return await fs
+              .stat(path.resolve(root, entry.trim()))
+              .then(() => true)
+              .catch(() => false);
+          };
+          for (const task of delegateInput.tasks) {
+            if (task.readableFileList !== undefined) {
+              for (const entry of task.readableFileList) {
+                if (!(await entryExistsInWorkspace(entry))) {
+                  missingReadableEntries.push(entry);
+                }
+              }
+            }
+            const writableEntries = [
+              ...(task.assignedFileList ?? []),
+              ...(task.executionPath !== undefined && task.executionPath.trim() !== ""
+                ? [task.executionPath]
+                : []),
+            ];
+            for (const entry of writableEntries) {
+              if (!isEntryInsideWorkspace(entry)) invalidRelativeEntries.push(entry);
+            }
+          }
+          if (missingReadableEntries.length > 0 || invalidRelativeEntries.length > 0) {
+            const parts: string[] = [];
+            if (missingReadableEntries.length > 0) {
+              parts.push(
+                `委派读清单 readableFileList 含项目工作区内不存在的条目（已整批拒绝，未派发任何任务）：` +
+                  [...new Set(missingReadableEntries)].join("、") +
+                  "。请上级核对修正为工作区真实存在的文件/目录路径后重新派发；若只是说明文字提及而非必读输入，请删去该条目。",
+              );
+            }
+            if (invalidRelativeEntries.length > 0) {
+              parts.push(
+                "委派清单含越出项目工作区或非相对路径的非法条目（已整批拒绝）：" +
+                  [...new Set(invalidRelativeEntries)].join("、") +
+                  "，请改为项目内相对路径后重新派发。",
+              );
+            }
+            throw new DomainError("invalid-task-chain", parts.join("；"));
+          }
+
           const missionIdentifiers: string[] = [];
           const targetAgentInstanceIdentifiers: string[] = [];
           const createdAgentInstanceIdentifiers: string[] = [];
+          const mentionedUnlistedPaths = new Set<string>();
           for (const task of delegateInput.tasks) {
             let profile: AgentIdentityProfile | null = null;
             const targetInputId = task.targetAgentInstanceIdentifier?.trim() ?? "";
@@ -7697,10 +7768,35 @@ export class MainController {
             missionIdentifiers.push(childMissionIdentifier);
             targetAgentInstanceIdentifiers.push(resolvedTargetId);
           }
+          // 提示性补列建议：正文里保守识别含 / 的路径 token，且在工作区真实存在、未落入读清单范围才提示。
+          for (const task of delegateInput.tasks) {
+            if (delegateWorkspaceRoot === undefined || delegateWorkspaceRoot.trim() === "") continue;
+            const effectiveReadable = task.readableFileList ?? task.assignedFileList ?? [];
+            const normalizedDeclared = effectiveReadable.map((d) =>
+              d.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, ""),
+            );
+            const candidates = task.description.match(/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)+/g) ?? [];
+            for (const rawCandidate of candidates) {
+              const token = rawCandidate.replace(/\/+$/, "");
+              if (token === "" || token.includes("..")) continue;
+              const covered = normalizedDeclared.some(
+                (m) => m !== "" && (token === m || token.startsWith(m + "/")),
+              );
+              if (covered || !isEntryInsideWorkspace(token)) continue;
+              if (await entryExistsInWorkspace(token)) mentionedUnlistedPaths.add(token);
+            }
+          }
+          const delegationHints =
+            mentionedUnlistedPaths.size === 0
+              ? []
+              : [
+                  `检测到正文提及但未列入可读清单的路径：${[...mentionedUnlistedPaths].join("、")}，如属任务必需输入请通过任务调整追加`,
+                ];
           return {
             missionIdentifiers,
             targetAgentInstanceIdentifiers,
             createdAgentInstanceIdentifiers,
+            ...(delegationHints.length === 0 ? {} : { delegationHints }),
           };
         },
         manage: async (manageInput) => {

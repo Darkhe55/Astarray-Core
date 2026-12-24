@@ -362,24 +362,49 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
     inputSchema: {
       type: "object",
       properties: {
-        artifactPath: { type: "string" },
-        title: { type: "string" },
-        summary: { type: "string" },
-        keyPoints: { type: "array", items: { type: "string" } },
+        artifactPath: {
+          type: "string",
+          description: '项目内相对文件路径（必须是已存在的文件，非绝对路径；示例："reports/summary.md"）。',
+        },
+        title: {
+          type: "string",
+          description: '非空文档标题（不超过 200 字符；示例："数据整理报告"）。',
+        },
+        summary: {
+          type: "string",
+          description: "非空摘要正文（不超过 1200 字符，写概述不要粘贴全文）。",
+        },
+        keyPoints: {
+          type: "array",
+          items: { type: "string" },
+          description: '1 到 7 条非空关键点字符串数组（示例：["核心结论一","核心结论二"]）。',
+        },
         sections: {
           type: "array",
+          description: "可选章节列表（不超过 50 个）。",
           items: {
             type: "object",
             properties: {
-              title: { type: "string" },
-              anchor: { type: "string" },
-              summary: { type: "string" },
+              title: { type: "string", description: '非空章节标题（示例："核心结论"）。' },
+              anchor: {
+                type: "string",
+                description:
+                  "章节锚点：匹配 ^[a-z0-9][a-z0-9-]*$（小写字母或数字开头，仅含小写字母、数字、连字符 -，禁止大写、下划线、中文或 UUID；合法示例：overview、section-1），同一文档内不可重复。",
+              },
+              summary: { type: "string", description: "可选章节摘要（不超过 400 字符）。" },
             },
             required: ["title", "anchor"],
           },
         },
-        mimeType: { type: "string" },
-        artifactIdentifier: { type: "string" },
+        mimeType: {
+          type: "string",
+          description: "可选 MIME 类型，格式 type/subtype（示例：text/markdown、application/json、text/csv；缺省 text/markdown）。",
+        },
+        artifactIdentifier: {
+          type: "string",
+          description:
+            "可选产物标识，必须匹配 ^artifact-[A-Za-z0-9][A-Za-z0-9-]*$（以 artifact- 开头、后接字母或数字、其余仅字母数字和连字符 -；合法示例：artifact-report-a、artifact-v1；禁止 UUID、urn 或裸 report-a）。可不传 artifactIdentifier，系统自动生成（artifact- 加短 uuid），建议不传。",
+        },
       },
       required: ["artifactPath", "title", "summary", "keyPoints"],
     },
@@ -1734,16 +1759,28 @@ async function executeRegisterArtifactManifest(
   const summary = args["summary"];
   const keyPoints = args["keyPoints"];
   if (typeof artifactPath !== "string" || artifactPath.trim() === "") {
-    throw new Error("registerArtifactManifest 参数 artifactPath 缺失或非法");
+    throw new Error(
+      'registerArtifactManifest 参数 artifactPath 缺失或非法：需为项目内相对文件路径字符串（示例："reports/summary.md"）。收到值：' +
+        JSON.stringify(artifactPath),
+    );
   }
   if (typeof title !== "string" || title.trim() === "") {
-    throw new Error("registerArtifactManifest 参数 title 缺失或非法");
+    throw new Error(
+      'registerArtifactManifest 参数 title 缺失或非法：title 需为非空字符串（示例："数据整理报告"，勿传对象/数字）。收到值：' +
+        JSON.stringify(title),
+    );
   }
   if (typeof summary !== "string" || summary.trim() === "") {
-    throw new Error("registerArtifactManifest 参数 summary 缺失或非法");
+    throw new Error(
+      'registerArtifactManifest 参数 summary 缺失或非法：summary 需为非空字符串（示例："完成数据汇总，核心指标见关键点"）。收到值：' +
+        JSON.stringify(summary),
+    );
   }
   if (!Array.isArray(keyPoints) || keyPoints.some((point) => typeof point !== "string")) {
-    throw new Error("registerArtifactManifest 参数 keyPoints 非法");
+    throw new Error(
+      'registerArtifactManifest 参数 keyPoints 非法：需为非空字符串数组、1-7 条（示例：["要点一","要点二"]）。收到值：' +
+        JSON.stringify(keyPoints),
+    );
   }
   const sections = Array.isArray(args["sections"])
     ? args["sections"].filter(

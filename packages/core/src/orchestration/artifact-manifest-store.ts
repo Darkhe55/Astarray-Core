@@ -54,9 +54,9 @@ export const ARTIFACT_MANIFEST_DEFAULT_LIMITS: ArtifactManifestLimits = {
   maxSectionSummaryCharacters: 400,
 };
 
-const ARTIFACT_IDENTIFIER_PATTERN = /^artifact-[A-Za-z0-9][A-Za-z0-9-]*$/;
-const ANCHOR_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
-const MIME_TYPE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9.+-]*\/[a-zA-Z0-9][a-zA-Z0-9.+-]*$/;
+export const ARTIFACT_IDENTIFIER_PATTERN = /^artifact-[A-Za-z0-9][A-Za-z0-9-]*$/;
+export const ANCHOR_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+export const MIME_TYPE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9.+-]*\/[a-zA-Z0-9][a-zA-Z0-9.+-]*$/;
 
 function fail(message: string): never {
   throw new DomainError("artifact-manifest-invalid", message);
@@ -206,22 +206,35 @@ export class ArtifactManifestStore {
     const artifactIdentifier =
       input.artifactIdentifier ?? "artifact-" + randomUUID().slice(0, 8);
     if (!ARTIFACT_IDENTIFIER_PATTERN.test(artifactIdentifier)) {
-      fail("artifactIdentifier 非法：" + artifactIdentifier);
+      fail(
+        "artifactIdentifier 非法：需匹配 ^artifact-[A-Za-z0-9][A-Za-z0-9-]*$" +
+          "（必须以 artifact- 开头、后接字母或数字，其余仅含字母、数字和连字符 -；" +
+          "合法示例：artifact-report-a、artifact-v1；不要传 UUID 或 urn）。可不传 artifactIdentifier 由系统自动生成。收到值：" +
+          JSON.stringify(artifactIdentifier),
+      );
     }
-    if (input.title.trim() === "") fail("标题不能为空。");
+    if (input.title.trim() === "") {
+      fail('标题不能为空：title 需为非空字符串（示例："数据整理报告"）。收到值：' + JSON.stringify(input.title));
+    }
     if (input.title.length > this.limits.maxTitleCharacters) {
-      fail("标题超过长度上限。");
+      fail(`标题超过长度上限（上限 ${String(this.limits.maxTitleCharacters)} 字符，当前 ${String(input.title.length)} 字符，示例：简短报告标题）。`);
     }
-    if (input.summary.trim() === "") fail("摘要不能为空。");
+    if (input.summary.trim() === "") {
+      fail('摘要不能为空：summary 需为非空字符串（示例："汇总了输入数据并生成三张图表"）。收到值：' + JSON.stringify(input.summary));
+    }
     if (input.summary.length > this.limits.maxSummaryCharacters) {
-      fail("摘要超过长度上限：主 Agent 不应接收全文。");
+      fail(
+        `摘要超过长度上限：主 Agent 不应接收全文（上限 ${String(this.limits.maxSummaryCharacters)} 字符，当前 ${String(input.summary.length)} 字符，请压缩为要点概述）。`,
+      );
     }
-    if (input.keyPoints.length === 0) fail("至少需要一个关键点。");
+    if (input.keyPoints.length === 0) {
+      fail('至少需要一个关键点：keyPoints 需为非空字符串数组（示例：["核心结论一"]）。');
+    }
     if (input.keyPoints.length > this.limits.maxKeyPoints) {
-      fail("关键点数量超过上限。");
+      fail(`关键点数量超过上限（最多 ${String(this.limits.maxKeyPoints)} 条，当前 ${String(input.keyPoints.length)} 条）。`);
     }
     for (const keyPoint of input.keyPoints) {
-      if (keyPoint.trim() === "") fail("关键点不能为空。");
+      if (keyPoint.trim() === "") fail('关键点不能为空：每条 keyPoints 需为非空字符串（示例："结论一"）。收到值：' + JSON.stringify(keyPoint));
     }
     const sections = input.sections ?? [];
     if (sections.length > this.limits.maxSections) {
@@ -230,22 +243,32 @@ export class ArtifactManifestStore {
     const seenAnchors = new Set<string>();
     for (const section of sections) {
       if (!ANCHOR_PATTERN.test(section.anchor)) {
-        fail("章节 anchor 非法：" + section.anchor);
+        fail(
+          "章节 anchor 非法：需匹配 ^[a-z0-9][a-z0-9-]*$" +
+            "（小写字母或数字开头，仅含小写字母、数字和连字符 -，不含大写/下划线/中文；合法示例：overview、section-1）。收到值：" +
+            JSON.stringify(section.anchor),
+        );
       }
       if (seenAnchors.has(section.anchor)) {
-        fail("章节 anchor 重复：" + section.anchor);
+        fail("章节 anchor 重复：" + section.anchor + "（同一文档内 anchor 需唯一，合法示例：overview、details-2）。");
       }
       seenAnchors.add(section.anchor);
-      if (section.title.trim() === "") fail("章节标题不能为空。");
+      if (section.title.trim() === "") fail('章节标题不能为空：sections.title 需为非空字符串（示例："核心结论"）。');
       if (section.summary.length > this.limits.maxSectionSummaryCharacters) {
-        fail("章节摘要超过长度上限。");
+        fail(`章节摘要超过长度上限（上限 ${String(this.limits.maxSectionSummaryCharacters)} 字符，当前 ${String(section.summary.length)} 字符）。`);
       }
     }
     const mimeType = input.mimeType ?? "text/markdown";
-    if (!MIME_TYPE_PATTERN.test(mimeType)) fail("mimeType 非法：" + mimeType);
+    if (!MIME_TYPE_PATTERN.test(mimeType)) {
+      fail(
+        "mimeType 非法：需匹配 ^[a-zA-Z0-9][a-zA-Z0-9.+-]*/[a-zA-Z0-9][a-zA-Z0-9.+-]*$" +
+          "（标准 type/subtype 形态；合法示例：text/markdown、application/json、text/csv）。收到值：" +
+          JSON.stringify(mimeType),
+      );
+    }
 
     if (path.isAbsolute(input.artifactPath)) {
-      fail("artifactPath 必须是项目内相对路径。");
+      fail('artifactPath 必须是项目内相对路径（示例："reports/summary.md"）。收到值：' + JSON.stringify(input.artifactPath));
     }
     const rootRealPath = await fs.realpath(input.projectRootPath).catch(() => null);
     if (rootRealPath === null) fail("项目根目录不存在。");

@@ -421,6 +421,8 @@ export interface MissionOrchestratorOptions {
       readonly missionIdentifiers: ReadonlyArray<string>;
       readonly targetAgentInstanceIdentifiers?: ReadonlyArray<string>;
       readonly createdAgentInstanceIdentifiers?: ReadonlyArray<string>;
+      /** 提示性补列建议（非阻断）：正文提及且真实存在但未列入读清单的路径。 */
+      readonly delegationHints?: ReadonlyArray<string>;
     }>;
     manage?(input: {
       readonly missionIdentifiers: ReadonlyArray<string>;
@@ -2388,6 +2390,9 @@ export class MissionOrchestrator {
                     ...(result.createdAgentInstanceIdentifiers === undefined
                       ? {}
                       : { createdAgentInstanceIdentifiers: result.createdAgentInstanceIdentifiers }),
+                    ...(result.delegationHints === undefined || result.delegationHints.length === 0
+                      ? {}
+                      : { delegationHints: result.delegationHints }),
                   }),
                   isSideEffectFree: false,
                 };
