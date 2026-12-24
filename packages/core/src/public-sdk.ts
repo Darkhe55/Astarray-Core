@@ -339,6 +339,9 @@ import { RecoveryFacet } from "./public-sdk-facets/recovery-facet.js";
 import { PermissionAskFacet } from "./public-sdk-facets/permission-ask-facet.js";
 import { ExplicitCommandFacet } from "./public-sdk-facets/explicit-command-facet.js";
 import { InboxFacet } from "./public-sdk-facets/inbox-facet.js";
+import { EscalationFacet } from "./public-sdk-facets/escalation-facet.js";
+import { DecisionFacet } from "./public-sdk-facets/decision-facet.js";
+import { ProjectLocationFacet } from "./public-sdk-facets/project-location-facet.js";
 import { SettingsFacet } from "./public-sdk-facets/settings-facet.js";
 import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
@@ -4166,6 +4169,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private explicitCommandFacetInstance: ExplicitCommandFacet | null = null;
   /** Agent 收件箱投递与唤醒子门面（2026-12-24，拆分自本类）。 */
   private inboxFacetInstance: InboxFacet | null = null;
+  /** 升级请示子门面（2026-12-24，拆分自本类）。 */
+  private escalationFacetInstance: EscalationFacet | null = null;
+  /** 决策提交/用户裁决子门面（2026-12-24，拆分自本类）。 */
+  private decisionFacetInstance: DecisionFacet | null = null;
+  /** 项目重定位登记子门面（2026-12-24，拆分自本类）。 */
+  private projectLocationFacetInstance: ProjectLocationFacet | null = null;
   private settingsFacetInstance: SettingsFacet | null = null;
   private crossProjectFacetInstance: CrossProjectFacet | null = null;
 
@@ -4711,6 +4720,47 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
     }
     return this.crossProjectFacetInstance;
+  }
+
+  private createEscalationFacet(): EscalationFacet {
+    if (this.escalationFacetInstance === null) {
+      this.escalationFacetInstance = new EscalationFacet({
+        assertOpen: () => this.assertOpen(),
+        requireStateDirectory: () => this.requireStateDirectory(),
+        createEscalationWorkflow: () => this.createEscalationWorkflow(),
+      });
+    }
+    return this.escalationFacetInstance;
+  }
+
+  private createDecisionFacet(): DecisionFacet {
+    if (this.decisionFacetInstance === null) {
+      this.decisionFacetInstance = new DecisionFacet({
+        assertOpen: () => this.assertOpen(),
+        requireStateDirectory: () => this.requireStateDirectory(),
+        runtime: {
+          controller: {
+            dispatchMissionTask: (targetMission, taskId) =>
+              this.runtime.controller.dispatchMissionTask(targetMission, taskId),
+            markDecisionAppliedForMission: (input) =>
+              this.runtime.controller.markDecisionAppliedForMission(input),
+          },
+        },
+      });
+    }
+    return this.decisionFacetInstance;
+  }
+
+  private createProjectLocationFacet(): ProjectLocationFacet {
+    if (this.projectLocationFacetInstance === null) {
+      this.projectLocationFacetInstance = new ProjectLocationFacet({
+        assertOpen: () => this.assertOpen(),
+        stateDirectory: this.stateDirectory,
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.projectLocationFacetInstance;
   }
 
   private createExplicitCommandFacet(): ExplicitCommandFacet {
@@ -7851,32 +7901,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     }>;
     readonly proposedRecipientAgentInstanceIdentifier?: string | null;
   }): Promise<EscalationOpenOutcome> {
-    this.assertOpen();
-    return this.createEscalationWorkflow().open({
-      requestIdentifier: input.requestIdentifier,
-      senderAgentInstanceId: input.senderAgentInstanceIdentifier,
-      ...(input.originalInitiatorAgentInstanceIdentifier === undefined ||
-      input.originalInitiatorAgentInstanceIdentifier === null
-        ? {}
-        : {
-            originalInitiatorAgentInstanceId:
-              input.originalInitiatorAgentInstanceIdentifier,
-          }),
-      projectIdentifier: input.projectIdentifier,
-      missionIdentifier: input.missionIdentifier,
-      taskIdentifier: input.taskIdentifier,
-      affectedStepIdentifiers: input.affectedStepIdentifiers,
-      questionSummary: input.questionSummary,
-      documentReferences: input.documentReferences,
-      ...(input.proposedRecipientAgentInstanceIdentifier === undefined ||
-      input.proposedRecipientAgentInstanceIdentifier === null
-        ? {}
-        : {
-            proposedRecipientAgentInstanceId:
-              input.proposedRecipientAgentInstanceIdentifier,
-          }),
-      nowIso: new Date().toISOString(),
-    });
+    return await this.createEscalationFacet().openEscalation(input);
   }
 
   /**
@@ -7911,44 +7936,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       readonly dispatcher: SecretaryDecisionDispatcher;
     };
   }): Promise<SubmitDecisionOutcome> {
-    this.assertOpen();
-    const stateDirectory = this.requireStateDirectory();
-    const nowIso = input.nowIso ?? new Date().toISOString();
-    const secretary = input.secretary;
-    return submitDecision(
-      {
-        store: new DecisionSubmissionStore({ baseDirectory: stateDirectory }),
-        isSecretaryActivated:
-          secretary === undefined ? async () => false : () => Promise.resolve(secretary.isActivated()),
-        secretaryChannel:
-          secretary === undefined
-            ? {
-                submit: async () => {
-                  throw new Error("秘书通道未配置");
-                },
-              }
-            : createSecretaryDecisionChannel({
-                isActivated: secretary.isActivated,
-                dispatcher: secretary.dispatcher,
-              }),
-        userChannel: createClarificationUserChannel({
-          store: new UserClarificationStore({ baseDirectory: stateDirectory }),
-          nowIso: () => nowIso,
-        }),
-      },
-      {
-        submissionIdentifier: input.submissionIdentifier,
-        projectIdentifier: input.projectIdentifier,
-        decisionId: input.decisionId,
-        ownerAgentInstanceId: input.ownerAgentInstanceId,
-        taskIdentifier: input.taskIdentifier,
-        summary: input.summary,
-        recommendedReason: input.recommendedReason ?? null,
-        affectedStepIdentifiers: input.affectedStepIdentifiers ?? [],
-        candidates: input.candidates ?? [],
-        nowIso,
-      },
-    );
+    return await this.createDecisionFacet().submitDecisionSummary(input);
   }
   async applyUserDecision(input: {
     readonly submissionIdentifier: string;
@@ -7959,40 +7947,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly answeredAtIso?: string;
     readonly escalationRequestIdentifier?: string | null;
   }): Promise<ApplyUserDecisionOutcome> {
-    this.assertOpen();
-    const stateDirectory = this.requireStateDirectory();
-    return applyUserDecisionUseCase(
-      {
-        submissionStore: new DecisionSubmissionStore({ baseDirectory: stateDirectory }),
-        writebackStore: new DecisionWritebackStore({ baseDirectory: stateDirectory }),
-        taskStore: new TaskStore({ baseDirectory: stateDirectory }),
-        advanceStep: async (missionIdentifier: string, stepIdentifier: string) =>
-          await advanceDecisionStep(
-            {
-              dispatchMissionTask: async (targetMission, taskId) =>
-                await this.runtime.controller.dispatchMissionTask(targetMission, taskId),
-            },
-            { missionIdentifier, stepIdentifier },
-          ),
-        onDecisionApplied: ({ missionIdentifier, decisionIdentifier }) => {
-          this.runtime.controller.markDecisionAppliedForMission({
-            missionIdentifier,
-            decisionIdentifier,
-          });
-        },
-      },
-      {
-        submissionIdentifier: input.submissionIdentifier,
-        projectIdentifier: input.projectIdentifier,
-        answer: input.answer,
-        answeredAtIso: input.answeredAtIso ?? new Date().toISOString(),
-        missionIdentifier: input.missionIdentifier,
-        taskIdentifier: input.taskIdentifier,
-        ...(input.escalationRequestIdentifier === undefined
-          ? {}
-          : { escalationRequestIdentifier: input.escalationRequestIdentifier }),
-      },
-    );
+    return await this.createDecisionFacet().applyUserDecision(input);
   }
   /** COORD-05：当前处理人追加处置结论（处理人 + 预期版本保护）。 */
   async handleEscalation(input: {
@@ -8023,9 +7978,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   async queryEscalation(input: {
     readonly requestIdentifier: string;
   }): Promise<EscalationRecord | null> {
-    this.assertOpen();
-    const store = new EscalationRequestStore({ baseDirectory: this.requireStateDirectory() });
-    return store.get(input.requestIdentifier);
+    return await this.createEscalationFacet().queryEscalation(input);
   }
 
   private createEscalationWorkflow(): EscalationWorkflow {
@@ -8279,23 +8232,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     isHumanConfirmed: boolean;
     confirmedAtIso?: string;
   }): Promise<RelocateProjectOutcome> {
-    this.assertOpen();
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError(
-        "missing-state-directory",
-        "未配置状态目录：无法落库重定位（拒绝隐式落盘到当前目录）",
-      );
-    }
-    return await relocateProjectRegistration({
-      store: new ProjectLocationRegistrationStore({ baseDirectory: this.stateDirectory }),
-      projectIdentifier: input.projectIdentifier,
-      newRootPath: input.newRootPath,
-      observedProjectIdentifierAtNewRoot: input.observedProjectIdentifierAtNewRoot,
-      isNewRootAccessible: input.isNewRootAccessible,
-      expectedLocationRevision: input.expectedLocationRevision,
-      isHumanConfirmed: input.isHumanConfirmed,
-      confirmedAtIso: input.confirmedAtIso ?? new Date().toISOString(),
-    });
+    return await this.createProjectLocationFacet().relocateProjectRegistration(input);
   }
 
   /** CLIENT-01 FOLDER-01-03（2026-11-30）：文件夹授权的公开入口（与工具共用同一存储与判定）。 */

@@ -227,5 +227,13 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   `runOneMainAgentTurn` → 并入 `conversation-facet.ts`（host 扩 complete/fail/interruptMission + getSharedRunHistoryStore）；
   `public-sdk.ts` 9,515 → 9,080 行（−435）；验证：typecheck 0、verify:decoupling-imports 通过、
   6 个相关测试文件 37 tests 通过。
+- 第 13 刀（2026-12-24，批量）：`queryEscalation` + `openEscalation` → `escalation-facet.ts`；
+  `submitDecisionSummary` + `applyUserDecision` → `decision-facet.ts`；
+  `relocateProjectRegistration` → `project-location-facet.ts`；`public-sdk.ts` 9,080 → 9,017 行。
+  验证：typecheck 0、verify:decoupling-imports 通过、6 个相关测试文件 29 tests 通过。
+  - **回退记录**：`queryMissionHistory` 迁出后新子门面需 `../gui/mission-history-reader.js`，触发
+    `tests/core/unit/public-sdk.test.ts` 的「Core 源码不得引用 ../gui」依赖方向断言（`public-sdk.ts` 内
+    写 `./gui/...` 未触发）；已回退该方法到 `public-sdk.ts` 并删除临时 facet，测试恢复全绿。该方法的
+    迁出需先解决 gui/mission-history-reader 的层级归属。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。
