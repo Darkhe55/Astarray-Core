@@ -235,5 +235,12 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
     `tests/core/unit/public-sdk.test.ts` 的「Core 源码不得引用 ../gui」依赖方向断言（`public-sdk.ts` 内
     写 `./gui/...` 未触发）；已回退该方法到 `public-sdk.ts` 并删除临时 facet，测试恢复全绿。该方法的
     迁出需先解决 gui/mission-history-reader 的层级归属。
+- 第 14 刀（2026-12-24，批量）：`acceptUserInstruction` + `evaluateInstructionHandlingDeadline` → 并入
+  `instruction-facet.ts`（host 增 userInstructionCounter）；`queryProcessExecution` + `cancelProcessExecution` →
+  新 `process-execution-facet.ts`；`registerPermissionAskRequest` + `decidePermissionAskRequest` → 并入
+  `permission-ask-facet.ts`；`public-sdk.ts` 9,017 → 8,886 行；
+  验证：typecheck 0、verify:decoupling-imports 通过、6 个相关测试文件 36 tests 通过。
+  - 顺带修正：`permission-ask-facet` 的 host 对可变配置（projectRootPath / csrfToken / authorityPort）改用
+    getter 读取（避免工厂创建时快照旧值）。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。

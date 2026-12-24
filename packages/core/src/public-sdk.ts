@@ -342,6 +342,7 @@ import { InboxFacet } from "./public-sdk-facets/inbox-facet.js";
 import { EscalationFacet } from "./public-sdk-facets/escalation-facet.js";
 import { DecisionFacet } from "./public-sdk-facets/decision-facet.js";
 import { ProjectLocationFacet } from "./public-sdk-facets/project-location-facet.js";
+import { ProcessExecutionFacet } from "./public-sdk-facets/process-execution-facet.js";
 import { SettingsFacet } from "./public-sdk-facets/settings-facet.js";
 import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
@@ -4182,6 +4183,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private decisionFacetInstance: DecisionFacet | null = null;
   /** 项目重定位登记子门面（2026-12-24，拆分自本类）。 */
   private projectLocationFacetInstance: ProjectLocationFacet | null = null;
+  /** 进程执行状态/取消子门面（2026-12-24，拆分自本类）。 */
+  private processExecutionFacetInstance: ProcessExecutionFacet | null = null;
   private settingsFacetInstance: SettingsFacet | null = null;
   private crossProjectFacetInstance: CrossProjectFacet | null = null;
 
@@ -4729,7 +4732,25 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return this.crossProjectFacetInstance;
   }
 
-  private createEscalationFacet(): EscalationFacet {
+  private createProcessExecutionFacet(): ProcessExecutionFacet {
+    if (this.processExecutionFacetInstance === null) {
+      this.processExecutionFacetInstance = new ProcessExecutionFacet({
+        assertOpen: () => this.assertOpen(),
+        requireSession: (sessionId: string) => {
+          this.requireSession(sessionId);
+        },
+        emitExecutionStatusIfChanged: (input) => this.emitExecutionStatusIfChanged(input),
+        toProcessExecutionPublicError: (error) => this.toProcessExecutionPublicError(error),
+        runtime: {
+          processExecutionController: this.runtime.processExecutionController,
+          mainAgentInstanceId: this.runtime.mainAgentInstanceId,
+        },
+      });
+    }
+    return this.processExecutionFacetInstance;
+  }
+
+    private createEscalationFacet(): EscalationFacet {
     if (this.escalationFacetInstance === null) {
       this.escalationFacetInstance = new EscalationFacet({
         assertOpen: () => this.assertOpen(),
@@ -4817,22 +4838,36 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   private createPermissionAskFacet(): PermissionAskFacet {
     if (this.permissionAskFacetInstance === null) {
+      const facade = this;
       this.permissionAskFacetInstance = new PermissionAskFacet({
         assertOpen: () => this.assertOpen(),
         createPermissionAskRequestStore: () => this.createPermissionAskRequestStore(),
         listAgentMemoryOwners: async () => await this.listAgentMemoryOwners(),
-        permissionAskProjectRootPath: this.permissionAskProjectRootPath,
+        get permissionAskProjectRootPath(): string {
+          return facade.permissionAskProjectRootPath;
+        },
+        get permissionAskCsrfToken(): string {
+          return facade.permissionAskCsrfToken;
+        },
+        get permissionAskAuthorityPort() {
+          return facade.permissionAskAuthorityPort;
+        },
+        stateDirectory: this.stateDirectory,
+        emit: (event) => this.emit(event),
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
         runtime: {
           controller: {
             queryMissionStatus: async (missionId: string) =>
               await this.runtime.controller.queryMissionStatus(missionId),
+            recordUserPermissionDecisionPrecedent: (input) =>
+              this.runtime.controller.recordUserPermissionDecisionPrecedent(input),
           },
         },
       });
     }
     return this.permissionAskFacetInstance;
   }
-
   private createDispatchFacet(): DispatchFacet {
     if (this.dispatchFacetInstance === null) {
       this.dispatchFacetInstance = new DispatchFacet({
@@ -4945,6 +4980,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         },
         stateDirectory: this.stateDirectory,
         getInstructionWindowStore: async () => await this.getInstructionWindowStore(),
+        userInstructionCounter: this.userInstructionCounter,
         runtime: {
           controller: {
             cancelMission: async (missionId: string) => await this.runtime.controller.cancelMission(missionId),
@@ -5265,25 +5301,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     projectRootPath?: string;
     lifetimeSeconds?: number;
   }): Promise<PermissionAskRequestRecord> {
-    this.assertOpen();
-    const record = await this.createPermissionAskRequestStore().registerRequest({
-      ownerAgentInstanceId: input.ownerAgentInstanceId,
-      taskIdentifier: input.taskIdentifier,
-      toolName: input.toolName,
-      argumentsJson: input.argumentsJson,
-      explanation: input.explanation,
-      ...(input.lifetimeSeconds === undefined
-        ? {}
-        : { lifetimeSeconds: input.lifetimeSeconds }),
-    });
-    const event = buildPermissionAskEvent({
-      record,
-      projectIdentifier: input.projectIdentifier,
-      sessionIdentifier: input.sessionIdentifier,
-      projectRootPath: input.projectRootPath ?? process.cwd(),
-    });
-    this.emit(event as unknown as PublicAstarrayEvent);
-    return record;
+    return await this.createPermissionAskFacet().registerPermissionAskRequest(input);
   }
 
   /**
@@ -5332,70 +5350,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     projectIdentifier: string;
     sessionIdentifier: string;
   }): Promise<{ record: PermissionAskRequestRecord }> {
-    this.assertOpen();
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError(
-        "permission-ask-unavailable",
-        "应用未绑定状态目录，无法裁决权限询问",
-      );
-    }
-    const store = new PermissionAskRequestStore({ baseDirectory: this.stateDirectory });
-    // 本地权威记录：`askIdentifier` 反查发生在**同一 owner 的独立存档域**内。
-    const requests = await store.listRequestsForOwner(input.ownerAgentInstanceId);
-    const target = requests.find((record) => record.askIdentifier === input.askIdentifier);
-    if (target === undefined) {
-      throw new PublicApplicationError(
-        "permission-ask-not-found",
-        "未找到该权限询问请求，可能已被撤销或不属于该 Agent 的存档域",
-      );
-    }
-    const service = new PermissionAskDecisionEntryService({
-      requestStore: store,
-      authorityPort: this.permissionAskAuthorityPort,
-      projectRootPath: this.permissionAskProjectRootPath,
-    });
-    const outcome = await service.decidePermissionAsk({
-      askIdentifier: input.askIdentifier,
-      decision: input.decision,
-      expectedRequestRevision: input.expectedRequestRevision,
-      expectedOperationFingerprint: input.expectedOperationFingerprint,
-      csrfToken: input.csrfToken,
-      expectedCsrfToken: this.permissionAskCsrfToken,
-      authenticatedAgentInstanceId: input.authenticatedAgentInstanceId,
-      projectIdentifier: input.projectIdentifier,
-      sessionIdentifier: input.sessionIdentifier,
-    });
-    // §13.10：用户卡片裁决回写惯例库（best-effort；记账失败不逆转已生效裁决，也不改变返回）。
-    try {
-      const ownerSegments = input.ownerAgentInstanceId.split(":");
-      const missionIdentifier =
-        ownerSegments[0] === "worker" &&
-        typeof ownerSegments[1] === "string" &&
-        ownerSegments[1].startsWith("mission-")
-          ? ownerSegments[1]
-          : null;
-      if (missionIdentifier !== null) {
-        let projectIdentifier: string | null = null;
-        try {
-          const status = await this.runtime.controller.queryMissionStatus(missionIdentifier);
-          projectIdentifier = status?.summary?.projectIdentifier ?? null;
-        } catch {
-          projectIdentifier = null;
-        }
-        if (projectIdentifier !== null) {
-          await this.runtime.controller.recordUserPermissionDecisionPrecedent({
-            projectIdentifier,
-            requesterAgentInstanceId: input.ownerAgentInstanceId,
-            toolName: outcome.record.toolName,
-            argumentsJson: outcome.record.argumentsJson,
-            decision: input.decision,
-          });
-        }
-      }
-    } catch {
-      // 惯例记账失败只丢一条先例，已生效的用户裁决照常返回。
-    }
-    return { record: outcome.record };
+    return await this.createPermissionAskFacet().decidePermissionAskRequest(input);
   }
 
   /**
@@ -7486,41 +7441,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     /** EXEC-01-03：终止原因分类（`null` = 尚未终止）。 */
     terminationKind: string | null;
   }> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    try {
-      const status = await this.runtime.processExecutionController.readStatus({
-        requestingAgentInstanceIdentifier: this.runtime.mainAgentInstanceId,
-        executionId: input.executionId,
-      });
-      /**
-       * EXEC-01-04：**观察即发布**。状态变化（含终态）在查询时对外发一条脱敏事件。
-       *
-       * 为什么在查询时发：SDK 没有执行生命周期钩子，而调用方是通过轮询观察状态的；
-       * 以"上次已发布状态"为基线，只在**真的变化**时发，避免每次轮询重复投递。
-       */
-      this.emitExecutionStatusIfChanged({
-        sessionId: input.sessionId,
-        executionId: status.executionId,
-        status: status.status,
-        exitCode: status.exitCode,
-        failureReason: status.failureReason,
-        terminationKind: status.terminationKind,
-      });
-      return {
-        executionId: status.executionId,
-        status: status.status,
-        exitCode: status.exitCode,
-        failureReason: status.failureReason,
-        environmentIdentifier: status.environmentIdentifier,
-        queuedAtIso: status.queuedAtIso,
-        startedAtIso: status.startedAtIso,
-        finishedAtIso: status.finishedAtIso,
-        terminationKind: status.terminationKind,
-      };
-    } catch (error) {
-      throw this.toProcessExecutionPublicError(error);
-    }
+    return await this.createProcessExecutionFacet().queryProcessExecution(input);
   }
 
   /**
@@ -7568,30 +7489,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     executionId: string;
     reason: string;
   }): Promise<{ executionId: string; status: string; failureReason: string | null }> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    try {
-      const status = await this.runtime.processExecutionController.cancel({
-        requestingAgentInstanceIdentifier: this.runtime.mainAgentInstanceId,
-        executionId: input.executionId,
-        reason: input.reason,
-      });
-      this.emitExecutionStatusIfChanged({
-        sessionId: input.sessionId,
-        executionId: status.executionId,
-        status: status.status,
-        exitCode: status.exitCode,
-        failureReason: status.failureReason,
-        terminationKind: status.terminationKind,
-      });
-      return {
-        executionId: status.executionId,
-        status: status.status,
-        failureReason: status.failureReason,
-      };
-    } catch (error) {
-      throw this.toProcessExecutionPublicError(error);
-    }
+    return await this.createProcessExecutionFacet().cancelProcessExecution(input);
   }
 
   /**
@@ -7690,42 +7588,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     activeInstructionCount: number;
     detail: string;
   }> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    const instructionText = input.instructionText.trim();
-    if (instructionText === "") {
-      throw new PublicApplicationError("invalid-arguments", "指令文本为空，拒绝接收");
-    }
-    if (input.idempotencyKey.trim() === "") {
-      throw new PublicApplicationError("invalid-arguments", "指令幂等键为空，拒绝接收");
-    }
-    const instructionRevision = input.instructionRevision ?? 1;
-    const nowIso = input.nowIso ?? new Date().toISOString();
-    this.userInstructionCounter += 1;
-    const defaultIdentifier =
-      "user-instruction-" + nowIso + "-" + String(this.userInstructionCounter);
-    const store = await this.getInstructionWindowStore();
-    const result = await store.admitInstruction({
-      instructionIdentifier: defaultIdentifier,
-      instructionRevision,
-      sourceKind: input.sourceKind ?? "user",
-      instructionText,
-      idempotencyKey: input.idempotencyKey,
-      nowIso,
-    });
-    const snapshot = await store.snapshot();
-    const admittedRecord = [...snapshot.activeInstructions, ...snapshot.queuedInstructions].find(
-      (record) => record.instructionIdentifier === result.instructionIdentifier,
-    );
-    return {
-      instructionIdentifier: result.instructionIdentifier,
-      instructionRevision,
-      admissionOutcome: result.outcome,
-      admittedAtIso: admittedRecord?.admittedAtIso ?? nowIso,
-      windowCapacity: snapshot.windowCapacity,
-      activeInstructionCount: snapshot.activeInstructions.length,
-      detail: result.detail,
-    };
+    return await this.createInstructionFacet().acceptUserInstruction(input);
   }
 
   /** SMART-01-04：指令窗口快照（窗口内 / 排队 / 终态；UI 据此区分"已派发"与"工作成果完成"）。 */
@@ -7755,43 +7618,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     isExplicitUserStop?: boolean;
     hasLongRunningSubordinateTask?: boolean;
   }): Promise<InstructionDeadlineEvaluation & { admittedAtIso: string }> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    const snapshot = await (await this.getInstructionWindowStore()).snapshot();
-    const allRecords = [
-      ...snapshot.activeInstructions,
-      ...snapshot.queuedInstructions,
-      ...snapshot.terminalInstructions,
-    ];
-    const record = allRecords.find(
-      (candidate) => candidate.idempotencyKey === input.idempotencyKey,
-    );
-    if (record === undefined) {
-      throw new PublicApplicationError(
-        "unknown-instruction",
-        "未知指令幂等键：拒绝评估（不得伪造一条指令）",
-      );
-    }
-    const evaluation = evaluateInstructionDeadline({
-      instructionIdentifier: record.instructionIdentifier,
-      acceptedAtIso: record.admittedAtIso,
-      nowIso: input.nowIso ?? new Date().toISOString(),
-      ...(input.dispatchedAtIso === undefined ? {} : { dispatchedAtIso: input.dispatchedAtIso }),
-      ...(input.isAwaitingClarification === undefined
-        ? {}
-        : { isAwaitingClarification: input.isAwaitingClarification }),
-      ...(input.isAwaitingPermissionDecision === undefined
-        ? {}
-        : { isAwaitingPermissionDecision: input.isAwaitingPermissionDecision }),
-      ...(input.isResting === undefined ? {} : { isResting: input.isResting }),
-      ...(input.isExplicitUserStop === undefined
-        ? {}
-        : { isExplicitUserStop: input.isExplicitUserStop }),
-      ...(input.hasLongRunningSubordinateTask === undefined
-        ? {}
-        : { hasLongRunningSubordinateTask: input.hasLongRunningSubordinateTask }),
-    });
-    return { ...evaluation, admittedAtIso: record.admittedAtIso };
+    return await this.createInstructionFacet().evaluateInstructionHandlingDeadline(input);
   }
 
   /** GUI-03-03：列出会话临时权限提升（只读）。 */

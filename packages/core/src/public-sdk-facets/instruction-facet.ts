@@ -4,6 +4,10 @@
  * 抽出 resolveInstruction / recoverInterruptedInstructions（行为/签名/错误码逐字保留）。
  * 恢复提示词生成与任务提交仍由 facade 回调注入（它们属于历史/提交域）。
  */
+import {
+  evaluateInstructionDeadline,
+  type InstructionDeadlineEvaluation,
+} from "../orchestration/main-agent-deadline-supervisor.js";
 import type { InstructionWindowStore } from "../orchestration/instruction-window-store.js";
 
 export interface InstructionFacetHost {
@@ -30,6 +34,7 @@ export interface InstructionFacetHost {
     readonly projectIdentifier?: string;
     readonly idempotencyKey?: string;
   }): Promise<unknown>;
+  userInstructionCounter: number;
   createPublicError(errorCode: string, message: string): Error;
 }
 
@@ -169,6 +174,113 @@ async recoverInterruptedInstructions(input: {
       }
     }
     return report;
+  }
+
+async acceptUserInstruction(input: {
+    sessionId: string;
+    instructionText: string;
+    idempotencyKey: string;
+    /** 指令 revision（修订绑定原指令；缺省 1）。 */
+    instructionRevision?: number;
+    /** 显式接收时间（缺省当前时间；供确定性判定与恢复对账使用）。 */
+    nowIso?: string;
+    /** 指令来源；默认 `user`。Agent 派生节点只能传 `agent`（层级 1 或以下，不能规避窗口计数）。 */
+    sourceKind?: "user" | "agent";
+  }): Promise<{
+    instructionIdentifier: string;
+    instructionRevision: number;
+    admissionOutcome: "admitted" | "queued" | "duplicate-idempotent" | "idempotency-conflict";
+    admittedAtIso: string;
+    windowCapacity: number;
+    activeInstructionCount: number;
+    detail: string;
+  }> {
+    this.host.assertOpen();
+    this.host.requireSession(input.sessionId);
+    const instructionText = input.instructionText.trim();
+    if (instructionText === "") {
+      throw this.host.createPublicError("invalid-arguments", "指令文本为空，拒绝接收");
+    }
+    if (input.idempotencyKey.trim() === "") {
+      throw this.host.createPublicError("invalid-arguments", "指令幂等键为空，拒绝接收");
+    }
+    const instructionRevision = input.instructionRevision ?? 1;
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    this.host.userInstructionCounter += 1;
+    const defaultIdentifier =
+      "user-instruction-" + nowIso + "-" + String(this.host.userInstructionCounter);
+    const store = await this.host.getInstructionWindowStore();
+    const result = await store.admitInstruction({
+      instructionIdentifier: defaultIdentifier,
+      instructionRevision,
+      sourceKind: input.sourceKind ?? "user",
+      instructionText,
+      idempotencyKey: input.idempotencyKey,
+      nowIso,
+    });
+    const snapshot = await store.snapshot();
+    const admittedRecord = [...snapshot.activeInstructions, ...snapshot.queuedInstructions].find(
+      (record) => record.instructionIdentifier === result.instructionIdentifier,
+    );
+    return {
+      instructionIdentifier: result.instructionIdentifier,
+      instructionRevision,
+      admissionOutcome: result.outcome,
+      admittedAtIso: admittedRecord?.admittedAtIso ?? nowIso,
+      windowCapacity: snapshot.windowCapacity,
+      activeInstructionCount: snapshot.activeInstructions.length,
+      detail: result.detail,
+    };
+  }
+
+async evaluateInstructionHandlingDeadline(input: {
+    sessionId: string;
+    idempotencyKey: string;
+    nowIso?: string;
+    dispatchedAtIso?: string | null;
+    isAwaitingClarification?: boolean;
+    isAwaitingPermissionDecision?: boolean;
+    isResting?: boolean;
+    isExplicitUserStop?: boolean;
+    hasLongRunningSubordinateTask?: boolean;
+  }): Promise<InstructionDeadlineEvaluation & { admittedAtIso: string }> {
+    this.host.assertOpen();
+    this.host.requireSession(input.sessionId);
+    const snapshot = await (await this.host.getInstructionWindowStore()).snapshot();
+    const allRecords = [
+      ...snapshot.activeInstructions,
+      ...snapshot.queuedInstructions,
+      ...snapshot.terminalInstructions,
+    ];
+    const record = allRecords.find(
+      (candidate) => candidate.idempotencyKey === input.idempotencyKey,
+    );
+    if (record === undefined) {
+      throw this.host.createPublicError(
+        "unknown-instruction",
+        "未知指令幂等键：拒绝评估（不得伪造一条指令）",
+      );
+    }
+    const evaluation = evaluateInstructionDeadline({
+      instructionIdentifier: record.instructionIdentifier,
+      acceptedAtIso: record.admittedAtIso,
+      nowIso: input.nowIso ?? new Date().toISOString(),
+      ...(input.dispatchedAtIso === undefined ? {} : { dispatchedAtIso: input.dispatchedAtIso }),
+      ...(input.isAwaitingClarification === undefined
+        ? {}
+        : { isAwaitingClarification: input.isAwaitingClarification }),
+      ...(input.isAwaitingPermissionDecision === undefined
+        ? {}
+        : { isAwaitingPermissionDecision: input.isAwaitingPermissionDecision }),
+      ...(input.isResting === undefined ? {} : { isResting: input.isResting }),
+      ...(input.isExplicitUserStop === undefined
+        ? {}
+        : { isExplicitUserStop: input.isExplicitUserStop }),
+      ...(input.hasLongRunningSubordinateTask === undefined
+        ? {}
+        : { hasLongRunningSubordinateTask: input.hasLongRunningSubordinateTask }),
+    });
+    return { ...evaluation, admittedAtIso: record.admittedAtIso };
   }
 }
 
