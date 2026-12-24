@@ -13,7 +13,14 @@ export interface CompletionSummaryFacetHost {
   readonly sessionStates: Map<string, PublicSessionState>;
   createSession(input: { sessionId: string; mode: AgentMode }): PublicSessionState;
   readonly runtime: {
-    readonly controller: { getCurrentMode(): AgentMode };
+    readonly controller: {
+      getCurrentMode(): AgentMode;
+      registerReviewMissionLink(
+        reviewMissionIdentifier: string,
+        parentMissionIdentifier: string,
+        reviewRound: number,
+      ): unknown;
+    };
   };
   resolveProjectWorkspaceRootPath(projectIdentifier: string | null | undefined): Promise<string | undefined>;
   submitConversationTurn(
@@ -102,5 +109,64 @@ async deliverMainAgentCompletionSummary(input: {
           .catch(() => undefined);
       }
     }
+  }
+
+async deliverAgentDelegatedChildrenReview(input: {
+    readonly parentMissionIdentifier: string;
+    readonly reviewRound: number;
+    readonly ownerAgentInstanceIdentifier: string;
+    readonly ownerHierarchyLevel: number;
+    readonly childMissionIdentifiers: ReadonlyArray<string>;
+    readonly childOutcomes: ReadonlyArray<{
+      missionIdentifier: string;
+      status: "done" | "cancelled" | "blocked";
+    }>;
+    readonly projectIdentifier: string | null;
+    readonly conversationIdentifier: string | null;
+    readonly workspaceRootPath?: string;
+    readonly isPostRestartRecovery?: boolean;
+  }): Promise<{ readonly reviewMissionIdentifier: string | null }> {
+    const sessionId = "agent-acceptance-review";
+    if (!this.host.sessionStates.has(sessionId)) {
+      this.host.createSession({ sessionId, mode: this.host.runtime.controller.getCurrentMode() });
+    }
+    const outcomesText = input.childOutcomes
+      .map((outcome) => `- ${outcome.missionIdentifier}：${outcome.status}`)
+      .join("\n");
+    const prompt = [
+      `你此前交办的任务组（原任务 ${input.parentMissionIdentifier}）的子任务已全部到达终态（第 ${String(input.reviewRound)} 轮验收）：`,
+      outcomesText,
+      "请验收产物、决定返工（继续 agent_delegate）或收口。",
+      "- 需要返工时：调用 agent_delegate / agent_spawn 派发具体返工子任务（返工子任务会挂回原任务名下，原任务继续待命）；完成派发后本轮验收即可结束。",
+      "- 验收通过无需返工时：直接说明验收结论后收口，不要再调用 agent_spawn / agent_delegate 或新建下级，原任务将按本轮验收结果收口并向上汇报。",
+    ].join("\n");
+    const reviewWorkspaceRoot =
+      typeof input.workspaceRootPath === "string" && input.workspaceRootPath.trim() !== ""
+        ? input.workspaceRootPath
+        : await this.host.resolveProjectWorkspaceRootPath(input.projectIdentifier);
+    const submitted = await this.host.submitConversationTurn({
+      sessionId,
+      prompt,
+      waitForReply: false,
+      targetAgentInstanceIdentifier: input.ownerAgentInstanceIdentifier,
+      targetAgentHierarchyLevel: input.ownerHierarchyLevel,
+      ...(reviewWorkspaceRoot !== undefined ? { workspaceRootPath: reviewWorkspaceRoot } : {}),
+      ...(input.projectIdentifier === null ? {} : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === null
+        ? {}
+        : { conversationIdentifier: input.conversationIdentifier }),
+    });
+    const reviewMissionIdentifier =
+      "missionIdentifier" in submitted && typeof submitted.missionIdentifier === "string"
+        ? submitted.missionIdentifier
+        : null;
+    if (reviewMissionIdentifier !== null) {
+      this.host.runtime.controller.registerReviewMissionLink(
+        reviewMissionIdentifier,
+        input.parentMissionIdentifier,
+        input.reviewRound,
+      );
+    }
+    return { reviewMissionIdentifier };
   }
 }

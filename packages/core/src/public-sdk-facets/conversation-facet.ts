@@ -14,6 +14,7 @@ import { formatConversationContext } from "../orchestration/conversation-context
 import type { PlanningLayer } from "../orchestration/project-settings-store.js";
 import type { RunHistoryStore } from "../orchestration/run-history-store.js";
 import { InterjectionQueue } from "../runtime/interjection-queue.js";
+import type { PublicAstarrayEvent } from "../public-sdk-types.js";
 import type { MainAgentFacet } from "./main-agent-facet.js";
 import type { SubmissionFacet } from "./submission-facet.js";
 
@@ -136,6 +137,8 @@ export interface ConversationFacetHost {
   failMainAgentTurnMission(missionIdentifier: string, error: unknown): Promise<void>;
   interruptMainAgentTurnMission(missionIdentifier: string): Promise<void>;
   getSharedRunHistoryStore(): RunHistoryStore;
+  emit(event: PublicAstarrayEvent): void;
+  nextEventIdempotencyId(): string;
   createPublicError(errorCode: string, message: string): Error;
 }
 
@@ -716,5 +719,226 @@ async runOneMainAgentTurn(
         await this.host.failMainAgentTurnMission(missionIdentifier, error).catch(() => undefined);
       }
     }
+  }
+
+async beginMainAgentTurnMission(input: {
+    readonly prompt: string;
+    readonly projectIdentifier?: string;
+    readonly conversationIdentifier?: string;
+    readonly targetAgentInstanceIdentifier?: string;
+    readonly workspaceRootPath?: string;
+  }): Promise<{ readonly missionIdentifier: string }> {
+    if (this.host.stateDirectory === null) {
+      throw this.host.createPublicError("missing-state-directory", "未配置状态目录");
+    }
+    const { randomUUID } = await import("node:crypto");
+    const { writeAtomicJson } = await import("../infra/atomic-json.js");
+    const missionIdentifier = "mission-main-" + randomUUID().slice(0, 8);
+    const nowIso = new Date().toISOString();
+    const missionDirectory = path.join(this.host.stateDirectory, "missions", missionIdentifier);
+    await fs.mkdir(missionDirectory, { recursive: true });
+    await writeAtomicJson(path.join(missionDirectory, "summary.json"), {
+      schemaVersion: 1,
+      missionId: missionIdentifier,
+      mode: "assist",
+      prompt: input.prompt,
+      createdAtIso: nowIso,
+      status: "running",
+      statusUpdatedAtIso: nowIso,
+      /** COMM-ENVELOPE P0：主回合 mission 的 prompt 就是用户原文，来源显式落盘。 */
+      origin: { kind: "user" },
+      ...(input.projectIdentifier === undefined
+        ? {}
+        : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === undefined
+        ? {}
+        : { conversationIdentifier: input.conversationIdentifier }),
+      ...(input.targetAgentInstanceIdentifier === undefined
+        ? {}
+        : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
+      ...(input.workspaceRootPath !== undefined && input.workspaceRootPath.trim() !== ""
+        ? { workspaceRootPath: input.workspaceRootPath }
+        : {}),
+      taskPlanningOutcome: "legacy-single-node",
+    });
+    return { missionIdentifier };
+  }
+
+async runMainAgentTurnInBackground(
+    input: {
+      readonly sessionId: string;
+      readonly prompt: string;
+      readonly projectIdentifier?: string;
+      readonly conversationIdentifier?: string;
+      readonly workspaceRootPath?: string;
+      readonly targetAgentInstanceIdentifier?: string;
+    },
+    missionIdentifier: string,
+    turnKey: string,
+    abortController: AbortController,
+    planningLayer: PlanningLayer,
+    interjectionQueue: InterjectionQueue,
+  ): Promise<void> {
+    let activeMissionIdentifier = missionIdentifier;
+    let activePrompt = input.prompt;
+    for (;;) {
+      await this.runOneMainAgentTurn(
+        input,
+        activePrompt,
+        activeMissionIdentifier,
+        abortController,
+        planningLayer,
+        interjectionQueue,
+      );
+      /**
+       * G4：回合收尾时队列仍非空 ⇒ 插话在回合结束后（或最后一次模型调用
+       * 安全点之后）到达，本回合已没有注入机会；另起后续回合处理。
+       * 被抢占（abort）时不再接力——抢占方（同步路径）已自带新话语。
+       */
+      const followUp = interjectionQueue.drainPendingInterjections();
+      if (followUp.length === 0 || abortController.signal.aborted) {
+        /** 只注销"自己"的登记；被抢占后注册表里已是新回合，不得误删。 */
+        const registered = this.host.mainAgentTurnsByConversation.get(turnKey);
+        if (registered?.missionIdentifier === activeMissionIdentifier) {
+          this.host.mainAgentTurnsByConversation.delete(turnKey);
+        }
+        return;
+      }
+      activePrompt = followUp.join("\n");
+      const envelope = await this.beginMainAgentTurnMission({
+        prompt: activePrompt,
+        ...(input.projectIdentifier === undefined
+          ? {}
+          : { projectIdentifier: input.projectIdentifier }),
+        ...(input.conversationIdentifier === undefined
+          ? {}
+          : { conversationIdentifier: input.conversationIdentifier }),
+        ...(input.targetAgentInstanceIdentifier === undefined
+          ? {}
+          : { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier }),
+        ...(input.workspaceRootPath === undefined
+          ? {}
+          : { workspaceRootPath: input.workspaceRootPath }),
+      });
+      activeMissionIdentifier = envelope.missionIdentifier;
+      /**
+       * 换棒：注册表指向后续回合（同一队列与同一 abortController）。
+       * 换棒 await 期间新到达的插话仍入同一队列，由下一迭代收尾排空。
+       */
+      this.host.mainAgentTurnsByConversation.set(turnKey, {
+        abortController,
+        missionIdentifier: activeMissionIdentifier,
+        interjectionQueue,
+      });
+    }
+  }
+
+async completeMainAgentTurnMission(input: {
+    readonly missionIdentifier: string;
+    readonly replyText: string;
+    readonly toolEvents: ReadonlyArray<{
+      readonly toolName: string;
+      readonly result: "success" | "error";
+      readonly outputSummary: string;
+    }>;
+  }): Promise<void> {
+    if (this.host.stateDirectory === null) return;
+    const { writeAtomicJson } = await import("../infra/atomic-json.js");
+    const missionDirectory = path.join(this.host.stateDirectory, "missions", input.missionIdentifier);
+    const summaryPath = path.join(missionDirectory, "summary.json");
+    const nowIso = new Date().toISOString();
+    let summary: Record<string, unknown>;
+    try {
+      summary = JSON.parse(await fs.readFile(summaryPath, "utf8")) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    /**
+     * 2026-12-15（R1-b 测试实测竞态）：**先落 run-history，再置终态**。
+     * 消费方（GUI 对账/测试轮询）以 summary 终态为"可读"信号；
+     * 先写摘要会出现"终态可见但历史未落"的窗口。
+     */
+    const historyStore = this.host.getSharedRunHistoryStore();
+    for (const toolEvent of input.toolEvents) {
+      await historyStore.appendEvent({
+        missionIdentifier: input.missionIdentifier,
+        event: {
+          eventIdentifier:
+            "main-tool:" + input.missionIdentifier + ":" + toolEvent.toolName + ":" + nowIso,
+          kind: toolEvent.result === "success" ? "tool-call" : "tool-failure",
+          recordedAtIso: nowIso,
+          payloadJson: JSON.stringify(
+            toolEvent.result === "success"
+              ? { toolName: toolEvent.toolName, outputText: toolEvent.outputSummary }
+              : { toolName: toolEvent.toolName, failureReason: toolEvent.outputSummary },
+          ),
+        },
+      });
+    }
+    await historyStore.appendEvent({
+      missionIdentifier: input.missionIdentifier,
+      event: {
+        eventIdentifier: "main-reply:" + input.missionIdentifier + ":" + nowIso,
+        kind: "model-note",
+        recordedAtIso: nowIso,
+        payloadJson: JSON.stringify({ text: input.replyText }),
+      },
+    });
+    await writeAtomicJson(summaryPath, {
+      ...summary,
+      status: "done",
+      statusUpdatedAtIso: nowIso,
+    });
+    // summary 已落 done（run-history 先于 summary 落盘）后发布主回合终态事件，供订阅方触发对账。
+    this.host.emit({
+      eventType: "main-turn-finished",
+      missionIdentifier: input.missionIdentifier,
+      status: "done",
+      revision: 1,
+      idempotencyId: this.host.nextEventIdempotencyId(),
+    });
+  }
+
+async failMainAgentTurnMission(
+    missionIdentifier: string,
+    error: unknown,
+  ): Promise<void> {
+    if (this.host.stateDirectory === null) return;
+    const reason = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+    const { writeAtomicJson } = await import("../infra/atomic-json.js");
+    const missionDirectory = path.join(this.host.stateDirectory, "missions", missionIdentifier);
+    const summaryPath = path.join(missionDirectory, "summary.json");
+    const nowIso = new Date().toISOString();
+    let summary: Record<string, unknown>;
+    try {
+      summary = JSON.parse(await fs.readFile(summaryPath, "utf8")) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    /** 与 done 收尾同一纪律：先落历史，再置终态（消费方以终态为可读信号）。 */
+    await this.host.getSharedRunHistoryStore().appendEvent({
+      missionIdentifier,
+      event: {
+        eventIdentifier: "main-reply-failed:" + missionIdentifier + ":" + nowIso,
+        kind: "model-note",
+        recordedAtIso: nowIso,
+        payloadJson: JSON.stringify({
+          text: "主 Agent 应答失败：" + reason + "。这条消息未得到有效处理，请重发。",
+        }),
+      },
+    });
+    await writeAtomicJson(summaryPath, {
+      ...summary,
+      status: "blocked",
+      statusUpdatedAtIso: nowIso,
+    });
+    // 先落 run-history 与 blocked summary，再发 blocked 终态事件（与 done 收尾同一可读信号纪律）。
+    this.host.emit({
+      eventType: "main-turn-finished",
+      missionIdentifier,
+      status: "blocked",
+      revision: 1,
+      idempotencyId: this.host.nextEventIdempotencyId(),
+    });
   }
 }

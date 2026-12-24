@@ -249,5 +249,11 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   `public-sdk.ts` 8,886 → 8,734 行；验证：typecheck 0、verify:decoupling-imports 通过、
   v14-tool-and-summary-fixes / long-run-report / main-agent-self-delegation /
   v10-reasoning-and-delegation-boundary / public-sdk.test / public-sdk-surface-guard 6 files/27 tests 通过。
+- 第 16 刀（2026-12-25，批量）：`beginMainAgentTurnMission` / `runMainAgentTurnInBackground` /
+  `completeMainAgentTurnMission` / `failMainAgentTurnMission` → 并入 `conversation-facet.ts`
+  （host 增 emit / nextEventIdempotencyId；动态 import 路径修正为 ../infra/atomic-json.js）；
+  `deliverAgentDelegatedChildrenReview` → 并入 `completion-summary-facet.ts`（host 增 registerReviewMissionLink）；
+  `public-sdk.ts` 8,734 → 8,529 行；验证：typecheck 0、verify:decoupling-imports 通过、
+  7 个相关测试文件 28+ tests 通过（含 v13-main-turn-and-window-fixes）。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。
