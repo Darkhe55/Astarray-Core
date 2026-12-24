@@ -197,5 +197,8 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   验证：typecheck 0、verify:decoupling-imports 通过、8 个 tiered/environment 测试文件通过。
   - 并行会话期间新增的 2 条债务已登记白名单（待还）：`tools/builtins.ts → orchestration/file-view-service.ts`（反向依赖）、
     `orchestration/worker-agent.ts`（1407 → 1583 行超 1500）；`public-sdk.ts` 因并行新增功能已增长至 10,173 行。
+- 第 6 刀（2026-12-24）：抽出 `submitTask` 到新子门面 `public-sdk-facets/submission-facet.ts`
+  （host：stateDirectory + getMissionSubmissionService）；验证：typecheck 0、verify:decoupling-imports 通过、
+  mission-submission / mission-task-registry / b9-mission-lifecycle-e2e / reliability-sdk-idempotency 4 files/36 tests 通过。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。

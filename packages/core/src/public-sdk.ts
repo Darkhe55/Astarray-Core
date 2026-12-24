@@ -330,6 +330,7 @@ import { MainAgentFacet } from "./public-sdk-facets/main-agent-facet.js";
 import { CollaborationFacet } from "./public-sdk-facets/collaboration-facet.js";
 import { LongRunReportFacet } from "./public-sdk-facets/long-run-report-facet.js";
 import { EnvironmentFacet } from "./public-sdk-facets/environment-facet.js";
+import { SubmissionFacet } from "./public-sdk-facets/submission-facet.js";
 import { SettingsFacet } from "./public-sdk-facets/settings-facet.js";
 import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
@@ -4345,6 +4346,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private longRunReportFacetInstance: LongRunReportFacet | null = null;
   /** 环境安装/探测与分层授权执行子门面（2026-12-19，拆分自本类）。 */
   private environmentFacetInstance: EnvironmentFacet | null = null;
+  /** 任务提交子门面（2026-12-19，拆分自本类）。 */
+  private submissionFacetInstance: SubmissionFacet | null = null;
   private settingsFacetInstance: SettingsFacet | null = null;
   private crossProjectFacetInstance: CrossProjectFacet | null = null;
 
@@ -4908,6 +4911,16 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** P2 续：人工核验子门面的窄接口装配（首次构造后缓存）。 */
+  private createSubmissionFacet(): SubmissionFacet {
+    if (this.submissionFacetInstance === null) {
+      this.submissionFacetInstance = new SubmissionFacet({
+        stateDirectory: this.stateDirectory,
+        getMissionSubmissionService: () => this.getMissionSubmissionService(),
+      });
+    }
+    return this.submissionFacetInstance;
+  }
+
   private createEnvironmentFacet(): EnvironmentFacet {
     if (this.environmentFacetInstance === null) {
       this.environmentFacetInstance = new EnvironmentFacet({
@@ -8322,31 +8335,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     /** 允许写入的项目相对目录（随 mission 落 central task 种子 executionPath）。 */
     executionPath?: string;
   }): Promise<PublicTaskResult> {
-    /** MISSION-WRITE-01 切片 3/4：编排已迁到 MissionSubmissionService（状态经端口注入）。 */
-    let resolvedInput = input;
-    if (input.targetAgentInstanceIdentifier !== undefined && this.stateDirectory !== null) {
-      const profile = await new AgentProfileRegistry({ stateDirectory: this.stateDirectory })
-        .get(input.targetAgentInstanceIdentifier)
-        .catch(() => null);
-      if (profile !== null) {
-        resolvedInput = {
-          ...input,
-          targetAgentDisplayName: profile.displayName,
-          targetAgentHierarchyLevel: profile.hierarchyLevel,
-          targetAgentParentIdentifier: profile.parentAgentInstanceIdentifier,
-          /**
-           * 用户直发给持久 L2/L3（或明确指定了 L2/L3 责任者）时，责任次级默认取该真实目标 id，
-           * 避免控制器只收到 targetAgentInstanceIdentifier 而生成虚拟 `secondary:mission-*`。
-           */
-          ...(input.responsibleSecondaryAgentInstanceId === undefined &&
-          profile.hierarchyLevel >= 2 &&
-          profile.hierarchyLevel <= 3
-            ? { responsibleSecondaryAgentInstanceId: input.targetAgentInstanceIdentifier }
-            : {}),
-        };
-      }
-    }
-    return await this.getMissionSubmissionService().submitTask(resolvedInput);
+    return await this.createSubmissionFacet().submitTask(input);
   }
 
   /**
