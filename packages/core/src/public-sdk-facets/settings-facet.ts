@@ -19,6 +19,7 @@ import {
 } from "../orchestration/config-chat-control-plane.js";
 import type { SettingChangeProposal } from "../orchestration/config-chat-contract.js";
 import type { PermissionProfileReference } from "../tools/permission-profile-store.js";
+import { ProjectSettingsStore, type PlanningLayer } from "../orchestration/project-settings-store.js";
 import { writeAtomicTextFile } from "../infra/atomic-json.js";
 
 export interface SettingsFacetHost {
@@ -128,5 +129,26 @@ export class SettingsFacet {
       );
     }
     return { outcome: result.outcome, ledger: result.ledger };
+  }
+
+async setProjectPlanningLayer(input: {
+    readonly projectIdentifier: string;
+    readonly planningLayer: PlanningLayer;
+    readonly expectedRevision: number;
+  }): Promise<{ readonly revision: number }> {
+    this.host.assertOpen();
+    if (this.host.stateDirectory === null) {
+      throw this.host.createPublicError(
+        "state-directory-missing",
+        "缺少状态目录，无法写入项目设置。",
+      );
+    }
+    return await new ProjectSettingsStore({
+      stateDirectory: this.host.stateDirectory,
+      projectIdentifier: input.projectIdentifier,
+    }).setPlanningLayer({
+      planningLayer: input.planningLayer,
+      expectedRevision: input.expectedRevision,
+    });
   }
 }

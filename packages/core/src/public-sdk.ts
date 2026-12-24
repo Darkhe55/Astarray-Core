@@ -332,6 +332,7 @@ import { LongRunReportFacet } from "./public-sdk-facets/long-run-report-facet.js
 import { EnvironmentFacet } from "./public-sdk-facets/environment-facet.js";
 import { SubmissionFacet } from "./public-sdk-facets/submission-facet.js";
 import { InstructionFacet } from "./public-sdk-facets/instruction-facet.js";
+import { ClarificationFacet } from "./public-sdk-facets/clarification-facet.js";
 import { SettingsFacet } from "./public-sdk-facets/settings-facet.js";
 import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
@@ -3067,20 +3068,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly planningLayer: PlanningLayer;
     readonly expectedRevision: number;
   }): Promise<{ readonly revision: number }> {
-    this.assertOpen();
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError(
-        "state-directory-missing",
-        "缺少状态目录，无法写入项目设置。",
-      );
-    }
-    return await new ProjectSettingsStore({
-      stateDirectory: this.stateDirectory,
-      projectIdentifier: input.projectIdentifier,
-    }).setPlanningLayer({
-      planningLayer: input.planningLayer,
-      expectedRevision: input.expectedRevision,
-    });
+    return await this.createSettingsFacet().setProjectPlanningLayer(input);
   }
 
   /** 检查点 B：需要人工授权/归属的公共操作必须先取得可信身份，否则立即拒绝（不等待）。 */
@@ -4237,6 +4225,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private submissionFacetInstance: SubmissionFacet | null = null;
   /** 指令窗口子门面（2026-12-19，拆分自本类）。 */
   private instructionFacetInstance: InstructionFacet | null = null;
+  /** 用户澄清子门面（2026-12-24，拆分自本类）。 */
+  private clarificationFacetInstance: ClarificationFacet | null = null;
   private settingsFacetInstance: SettingsFacet | null = null;
   private crossProjectFacetInstance: CrossProjectFacet | null = null;
 
@@ -4782,6 +4772,18 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
     }
     return this.crossProjectFacetInstance;
+  }
+
+  private createClarificationFacet(): ClarificationFacet {
+    if (this.clarificationFacetInstance === null) {
+      this.clarificationFacetInstance = new ClarificationFacet({
+        assertOpen: () => this.assertOpen(),
+        stateDirectory: this.stateDirectory,
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.clarificationFacetInstance;
   }
 
   private createSettingsFacet(): SettingsFacet {
@@ -5432,18 +5434,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     clarificationIdentifier: string;
     answer: string;
   }): Promise<UserClarificationRequest> {
-    this.assertOpen();
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError(
-        "clarifications-unavailable",
-        "应用未绑定状态目录，无法回答澄清请求",
-      );
-    }
-    return new UserClarificationStore({ baseDirectory: this.stateDirectory }).answer({
-      clarificationIdentifier: input.clarificationIdentifier,
-      answer: input.answer,
-      answeredAtIso: new Date().toISOString(),
-    });
+    return await this.createClarificationFacet().answerClarification(input);
   }
 
   private createPermissionAskRequestStore(): PermissionAskRequestStore {

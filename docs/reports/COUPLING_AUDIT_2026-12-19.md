@@ -204,5 +204,8 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   `public-sdk-facets/instruction-facet.ts`（host：getInstructionWindowStore / 窄 controller /
   buildInstructionRecoveryPrompt / submitTask / createPublicError）；`public-sdk.ts` 10,162 → 10,078 行；
   验证：typecheck 0、verify:decoupling-imports 通过、instruction-window-recovery 2 tests 通过。
+- 第 8 刀（2026-12-24）：`setProjectPlanningLayer` 合并进既有 `settings-facet.ts`；`answerClarification` 抽出到
+  `public-sdk-facets/clarification-facet.ts`；`public-sdk.ts` 10,078 → 10,069 行；
+  验证：typecheck 0、verify:decoupling-imports 通过、public-sdk.test.ts 11 tests 通过。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。
