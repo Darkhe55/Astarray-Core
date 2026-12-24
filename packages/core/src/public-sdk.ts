@@ -2528,6 +2528,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         }
         await completionSummaryDeliveryFacade.deliverMainAgentCompletionSummary(event);
       },
+      /** 段 2：agent-delegation 待命任务子任务全终态 ⇒ 唤醒属主验收回合。 */
+      onAgentDelegatedChildrenAllTerminal: async (event) => {
+        if (completionSummaryDeliveryFacade === null) {
+          throw new DomainError("temp-tool-delivery-unavailable", "验收唤醒桥尚未绑定门面");
+        }
+        return await completionSummaryDeliveryFacade.deliverAgentDelegatedChildrenReview(event);
+      },
       ...(missionRuntimePreparer === undefined ? {} : { missionRuntimePreparer }),
       ...(options.sandboxExecutionBackend === undefined
         ? {}
@@ -7392,6 +7399,70 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           .catch(() => undefined);
       }
     }
+  }
+
+  /**
+   * 段 2 待命-唤醒闭环：给原待命任务属主（L2/L3 等）投一个验收回合 mission。
+   * 走 submitConversationTurn（非 L1 目标自然落 submitTask 由其本人身份执行），
+   * 返回后立即向控制器登记 rollup→waiting 链接。
+   */
+  async deliverAgentDelegatedChildrenReview(input: {
+    readonly parentMissionIdentifier: string;
+    readonly reviewRound: number;
+    readonly ownerAgentInstanceIdentifier: string;
+    readonly ownerHierarchyLevel: number;
+    readonly childMissionIdentifiers: ReadonlyArray<string>;
+    readonly childOutcomes: ReadonlyArray<{
+      missionIdentifier: string;
+      status: "done" | "cancelled" | "blocked";
+    }>;
+    readonly projectIdentifier: string | null;
+    readonly conversationIdentifier: string | null;
+    readonly workspaceRootPath?: string;
+    readonly isPostRestartRecovery?: boolean;
+  }): Promise<{ readonly reviewMissionIdentifier: string | null }> {
+    const sessionId = "agent-acceptance-review";
+    if (!this.sessionStates.has(sessionId)) {
+      this.createSession({ sessionId, mode: this.runtime.controller.getCurrentMode() });
+    }
+    const outcomesText = input.childOutcomes
+      .map((outcome) => `- ${outcome.missionIdentifier}：${outcome.status}`)
+      .join("\n");
+    const prompt = [
+      `你此前交办的任务组（原任务 ${input.parentMissionIdentifier}）的子任务已全部到达终态（第 ${String(input.reviewRound)} 轮验收）：`,
+      outcomesText,
+      "请验收产物、决定返工（继续 agent_delegate）或收口。",
+      "- 需要返工时：调用 agent_delegate / agent_spawn 派发具体返工子任务（返工子任务会挂回原任务名下，原任务继续待命）；完成派发后本轮验收即可结束。",
+      "- 验收通过无需返工时：直接说明验收结论后收口，不要再调用 agent_spawn / agent_delegate 或新建下级，原任务将按本轮验收结果收口并向上汇报。",
+    ].join("\n");
+    const reviewWorkspaceRoot =
+      typeof input.workspaceRootPath === "string" && input.workspaceRootPath.trim() !== ""
+        ? input.workspaceRootPath
+        : await this.resolveProjectWorkspaceRootPath(input.projectIdentifier);
+    const submitted = await this.submitConversationTurn({
+      sessionId,
+      prompt,
+      waitForReply: false,
+      targetAgentInstanceIdentifier: input.ownerAgentInstanceIdentifier,
+      targetAgentHierarchyLevel: input.ownerHierarchyLevel,
+      ...(reviewWorkspaceRoot !== undefined ? { workspaceRootPath: reviewWorkspaceRoot } : {}),
+      ...(input.projectIdentifier === null ? {} : { projectIdentifier: input.projectIdentifier }),
+      ...(input.conversationIdentifier === null
+        ? {}
+        : { conversationIdentifier: input.conversationIdentifier }),
+    });
+    const reviewMissionIdentifier =
+      "missionIdentifier" in submitted && typeof submitted.missionIdentifier === "string"
+        ? submitted.missionIdentifier
+        : null;
+    if (reviewMissionIdentifier !== null) {
+      this.runtime.controller.registerReviewMissionLink(
+        reviewMissionIdentifier,
+        input.parentMissionIdentifier,
+        input.reviewRound,
+      );
+    }
+    return { reviewMissionIdentifier };
   }
 
   /**

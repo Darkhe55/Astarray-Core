@@ -48,6 +48,10 @@ export interface MissionRelationRecord {
   readonly parentMissionIdentifier: string | null;
   /** 13.8（2026-12-22）：完成汇总已投递时间（仅父 mission 登记；重启补扫的去重依据）。 */
   readonly completionSummaryDeliveredAtIso: string | null;
+  /** 验收回合 → 原待命 mission 的链接（仅验收回合记录；段 2 待命-唤醒闭环）。 */
+  readonly rollupWaitingMissionIdentifier: string | null;
+  /** 原待命 mission 已触发的验收回合轮次（仅原待命任务记录；上限计数持久化）。 */
+  readonly acceptanceReviewRound: number | null;
   readonly recordedAtIso: string;
   readonly updatedAtIso: string;
 }
@@ -64,6 +68,8 @@ export interface MissionRelationUpsertInput {
   readonly agentInstanceIdentifiers?: readonly string[];
   readonly parentMissionIdentifier?: string | null;
   readonly completionSummaryDeliveredAtIso?: string | null;
+  readonly rollupWaitingMissionIdentifier?: string | null;
+  readonly acceptanceReviewRound?: number | null;
 }
 
 export interface MissionRelationIndexStoreOptions {
@@ -128,6 +134,10 @@ export class MissionRelationIndexStore {
       parentMissionIdentifier: content.parentMissionIdentifier ?? null,
       completionSummaryDeliveredAtIso:
         content.completionSummaryDeliveredAtIso ?? null,
+      rollupWaitingMissionIdentifier:
+        content.rollupWaitingMissionIdentifier ?? null,
+      acceptanceReviewRound:
+        typeof content.acceptanceReviewRound === "number" ? content.acceptanceReviewRound : null,
       recordedAtIso: content.recordedAtIso ?? this.nowIso(),
       updatedAtIso: content.updatedAtIso ?? this.nowIso(),
     };
@@ -183,6 +193,14 @@ export class MissionRelationIndexStore {
         completionSummaryDeliveredAtIso:
           input.completionSummaryDeliveredAtIso ??
           current?.completionSummaryDeliveredAtIso ??
+          null,
+        rollupWaitingMissionIdentifier:
+          input.rollupWaitingMissionIdentifier ??
+          current?.rollupWaitingMissionIdentifier ??
+          null,
+        acceptanceReviewRound:
+          input.acceptanceReviewRound ??
+          current?.acceptanceReviewRound ??
           null,
         recordedAtIso: current?.recordedAtIso ?? nowIso,
         updatedAtIso: nowIso,

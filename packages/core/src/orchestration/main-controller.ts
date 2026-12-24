@@ -801,6 +801,25 @@ export interface MainControllerOptions {
     /** 启动恢复补扫触发的汇总（重启窗口期漏报）；提示词据此如实标注来源。 */
     isPostRestartRecovery?: boolean;
   }) => void | Promise<void>;
+  /**
+   * 段 2 待命-唤醒闭环：origin=agent-delegation 的待命父任务全部子任务终态时，
+   * 经门面给属主 Agent 投验收回合；返回验收回合 mission 标识供登记 rollup 链接。
+   */
+  onAgentDelegatedChildrenAllTerminal?: (event: {
+    readonly parentMissionIdentifier: string;
+    readonly reviewRound: number;
+    readonly ownerAgentInstanceIdentifier: string;
+    readonly ownerHierarchyLevel: number;
+    readonly childMissionIdentifiers: ReadonlyArray<string>;
+    readonly childOutcomes: ReadonlyArray<{
+      missionIdentifier: string;
+      status: "done" | "cancelled" | "blocked";
+    }>;
+    readonly projectIdentifier: string | null;
+    readonly conversationIdentifier: string | null;
+    readonly workspaceRootPath?: string;
+    readonly isPostRestartRecovery?: boolean;
+  }) => Promise<{ readonly reviewMissionIdentifier: string | null } | void>;
   /** B6R-09：对话任务插入控制面（主 Agent 提案；本地验证来源/优先级/锚点）。 */
   conversationTaskInsertionController?: ConversationTaskInsertionController | null;
   /**
@@ -1197,6 +1216,18 @@ export class MainController {
   private readonly missionGateBlockedStatusWrites = new Map<string, Promise<void>>();
   /** 13.8（2026-12-22）：已唤醒过汇总回合的父 mission（同一父最多唤醒一次，防循环）。 */
   private readonly completionSummaryNotifiedParentMissions = new Set<string>();
+  /** 段 2：验收回合 mission → 原待命 mission 的 rollup 链接。 */
+  private readonly reviewToWaitingMissionIdentifiers = new Map<string, string>();
+  /** 段 2：原待命 mission → 当前正在执行（含启动中）的验收回合 mission。 */
+  private readonly activeReviewByWaitingMission = new Map<string, string>();
+  /** 段 2：正在经 port 启动验收回合的原待命 mission（防并发重复唤醒）。 */
+  private readonly pendingReviewLaunches = new Set<string>();
+  /** 段 2：启动验收前的子任务基线（区分验收回合新派生的返工子任务）。 */
+  private readonly pendingReviewBaselineChildren = new Map<string, Set<string>>();
+  private readonly reviewBaselineChildrenByReviewId = new Map<string, Set<string>>();
+  /** 段 2：每个原待命 mission 已启动的验收轮次（上限 3，关系索引持久化）。 */
+  private readonly acceptanceRoundByWaitingMission = new Map<string, number>();
+  private delegationLifecycleNoteSeq = 0;
   /** 2026-12-15（P4）：各 mission 的思考强度（上级自分配；缺省不记录 ⇒ standard）。 */
   private readonly missionThinkingIntensities = new Map<string, DelegatedThinkingIntensity>();
 
@@ -1219,27 +1250,30 @@ export class MainController {
     parentMissionIdentifier: string,
     childMissionIdentifier: string,
   ): void {
+    // 段 2：验收回合内 agent_delegate/spawn 派生的返工子任务改挂回原待命 mission（内存与关系索引一致）。
+    const effectiveParentMissionIdentifier =
+      this.reviewToWaitingMissionIdentifiers.get(parentMissionIdentifier) ?? parentMissionIdentifier;
     let children = this.delegatedChildMissionIdentifiers.get(
-      parentMissionIdentifier,
+      effectiveParentMissionIdentifier,
     );
     if (children === undefined) {
       children = new Set<string>();
       this.delegatedChildMissionIdentifiers.set(
-        parentMissionIdentifier,
+        effectiveParentMissionIdentifier,
         children,
       );
     }
     children.add(childMissionIdentifier);
     this.childToParentMissionIdentifiers.set(
       childMissionIdentifier,
-      parentMissionIdentifier,
+      effectiveParentMissionIdentifier,
     );
     const store = this.options.missionRelationIndexStore;
     if (store !== null && store !== undefined) {
       void store
         .upsert({
           missionIdentifier: childMissionIdentifier,
-          parentMissionIdentifier,
+          parentMissionIdentifier: effectiveParentMissionIdentifier,
         })
         .catch((error: unknown) => {
           this.options.streamOutput(
@@ -2696,6 +2730,313 @@ export class MainController {
     );
   }
 
+  /** 段 2：写一条带方括号前缀的 model-note（留在执行过程组，不升格为用户气泡；写失败不阻塞主流程）。 */
+  private async appendDelegationLifecycleNote(
+    missionIdentifier: string,
+    text: string,
+  ): Promise<void> {
+    const store = this.options.runHistoryStore;
+    if (store === null || store === undefined) return;
+    this.delegationLifecycleNoteSeq += 1;
+    const nowIso = new Date().toISOString();
+    await store
+      .appendEvent({
+        missionIdentifier,
+        event: {
+          eventIdentifier:
+            "delegation-lifecycle:" +
+            missionIdentifier +
+            ":" +
+            nowIso +
+            ":" +
+            String(this.delegationLifecycleNoteSeq),
+          kind: "model-note",
+          recordedAtIso: nowIso,
+          payloadJson: JSON.stringify({ text }),
+        },
+      })
+      .catch(() => undefined);
+  }
+
+  /**
+   * 段 2 待命判定：origin=agent-delegation 且登记过直属子 mission，且当前处于 running
+   * （或允许从门禁中断临时 blocked 恢复 running）。命中则保持 running 并写交办待收 note。
+   */
+  private async tryHoldMissionForChildCompletion(
+    missionId: string,
+    allowInterruptedBlocked: boolean,
+  ): Promise<boolean> {
+    const children = this.delegatedChildMissionIdentifiers.get(missionId);
+    if (children === undefined || children.size === 0) return false;
+    const summary = await this.options.missionManager
+      .getMissionStatus(missionId)
+      .then((st) => st.summary ?? null)
+      .catch(() => null);
+    if (summary === null || summary.origin?.kind !== "agent-delegation") return false;
+    const isStatusEligible =
+      summary.status === "running" ||
+      (allowInterruptedBlocked &&
+        summary.status === "blocked" &&
+        this.interruptedBlockedMissionIds.has(missionId));
+    if (!isStatusEligible) return false;
+    this.requestStopActiveOrchestratorLoop(missionId);
+    this.interruptedBlockedMissionIds.delete(missionId);
+    await this.appendDelegationLifecycleNote(
+      missionId,
+      `[待命] 交办待收 ${String(children.size)} 个子任务`,
+    );
+    return true;
+  }
+
+  /** 段 2：建立验收回合 → 原待命任务的链接（幂等），并把链接前已派到验收名下的子任务改挂回原任务。 */
+  private linkReviewMissionToWaiting(
+    reviewMissionIdentifier: string,
+    waitingMissionIdentifier: string,
+    reviewRound: number,
+    baselineChildren: ReadonlySet<string>,
+  ): void {
+    if (this.reviewToWaitingMissionIdentifiers.get(reviewMissionIdentifier) === waitingMissionIdentifier) {
+      this.activeReviewByWaitingMission.set(waitingMissionIdentifier, reviewMissionIdentifier);
+      return;
+    }
+    this.reviewBaselineChildrenByReviewId.set(reviewMissionIdentifier, new Set(baselineChildren));
+    this.reviewToWaitingMissionIdentifiers.set(reviewMissionIdentifier, waitingMissionIdentifier);
+    this.activeReviewByWaitingMission.set(waitingMissionIdentifier, reviewMissionIdentifier);
+    this.acceptanceRoundByWaitingMission.set(waitingMissionIdentifier, reviewRound);
+
+    const strayReviewChildren = this.delegatedChildMissionIdentifiers.get(reviewMissionIdentifier);
+    if (strayReviewChildren !== undefined) {
+      for (const childId of [...strayReviewChildren]) {
+        strayReviewChildren.delete(childId);
+        this.noteDelegatedChildMission(waitingMissionIdentifier, childId);
+      }
+    }
+    const store = this.options.missionRelationIndexStore;
+    if (store !== null && store !== undefined) {
+      void store
+        .upsert({ missionIdentifier: reviewMissionIdentifier, rollupWaitingMissionIdentifier: waitingMissionIdentifier })
+        .catch(() => undefined);
+      void store
+        .upsert({ missionIdentifier: waitingMissionIdentifier, acceptanceReviewRound: reviewRound })
+        .catch(() => undefined);
+    }
+  }
+
+  /** 供门面在 submitConversationTurn 返回后、port 返回 controller 前登记验收链接（消除启动竞态）。 */
+  registerReviewMissionLink(
+    reviewMissionIdentifier: string,
+    waitingMissionIdentifier: string,
+    reviewRound: number,
+  ): void {
+    if (
+      reviewMissionIdentifier.trim() === "" ||
+      waitingMissionIdentifier.trim() === "" ||
+      reviewMissionIdentifier === waitingMissionIdentifier
+    ) {
+      return;
+    }
+    if (this.reviewToWaitingMissionIdentifiers.get(reviewMissionIdentifier) === waitingMissionIdentifier) {
+      this.activeReviewByWaitingMission.set(waitingMissionIdentifier, reviewMissionIdentifier);
+      return;
+    }
+    const baseline =
+      this.pendingReviewBaselineChildren.get(waitingMissionIdentifier) ??
+      new Set(this.delegatedChildMissionIdentifiers.get(waitingMissionIdentifier) ?? []);
+    this.linkReviewMissionToWaiting(
+      reviewMissionIdentifier,
+      waitingMissionIdentifier,
+      reviewRound,
+      baseline,
+    );
+  }
+
+  /** 段 2：agent-delegation 父任务全子终态 ⇒ 触发属主验收回合；超过 3 轮则不再唤醒直接 blocked 收口。 */
+  private async wakeAgentOwnerAcceptanceReview(input: {
+    readonly parentMissionIdentifier: string;
+    readonly parentSummary: NonNullable<Awaited<ReturnType<MissionManager["getMissionStatus"]>>["summary"]>;
+    readonly childOutcomes: ReadonlyArray<{
+      missionIdentifier: string;
+      status: "done" | "cancelled" | "blocked";
+    }>;
+    readonly isPostRestartRecovery: boolean;
+  }): Promise<boolean> {
+    const { parentMissionIdentifier, parentSummary } = input;
+    const port = this.options.onAgentDelegatedChildrenAllTerminal;
+    if (port === undefined) return false;
+    if (
+      this.pendingReviewLaunches.has(parentMissionIdentifier) ||
+      this.activeReviewByWaitingMission.has(parentMissionIdentifier)
+    ) {
+      return false;
+    }
+    const currentRound = this.acceptanceRoundByWaitingMission.get(parentMissionIdentifier) ?? 0;
+    if (currentRound >= 3) {
+      await this.appendDelegationLifecycleNote(
+        parentMissionIdentifier,
+        "[验收轮次耗尽] 验收轮次耗尽（已达 3 轮上限），第 4 次全终态不再唤醒验收，原任务收口 blocked",
+      );
+      await this.finalizeMissionStatus(parentMissionIdentifier, "blocked", { bypassStandby: true });
+      return false;
+    }
+    const summaryTarget = (parentSummary as unknown as Record<string, unknown>)["targetAgentInstanceIdentifier"];
+    const summaryResponsible = (parentSummary as unknown as Record<string, unknown>)[
+      "responsibleSecondaryAgentInstanceId"
+    ];
+    const ownerAgentInstanceIdentifier =
+      (typeof summaryTarget === "string" && summaryTarget.trim() !== "" ? summaryTarget.trim() : undefined) ??
+      (typeof summaryResponsible === "string" && summaryResponsible.trim() !== "" ? summaryResponsible.trim() : undefined) ??
+      this.missionTargetAgentIdentifiers.get(parentMissionIdentifier) ??
+      this.missionAgentIdentityProfiles.get(parentMissionIdentifier)?.agentInstanceIdentifier ??
+      null;
+    if (ownerAgentInstanceIdentifier === null) {
+      this.options.streamOutput(parentMissionIdentifier, "[验收唤醒] 原待命任务缺少属主 Agent 标识，暂不触发验收");
+      return false;
+    }
+    const ownerHierarchyLevel =
+      this.missionAgentIdentityProfiles.get(parentMissionIdentifier)?.hierarchyLevel ?? 2;
+    const nextRound = currentRound + 1;
+    const baselineChildren = new Set(this.delegatedChildMissionIdentifiers.get(parentMissionIdentifier) ?? []);
+    this.pendingReviewLaunches.add(parentMissionIdentifier);
+    this.pendingReviewBaselineChildren.set(parentMissionIdentifier, baselineChildren);
+    const parentWorkspaceRootRaw =
+      (parentSummary as unknown as Record<string, unknown>)["workspaceRootPath"];
+    const resolvedWorkspaceRoot =
+      (typeof parentWorkspaceRootRaw === "string" && parentWorkspaceRootRaw.trim() !== ""
+        ? parentWorkspaceRootRaw
+        : undefined) ?? this.missionWorkspaceRootPaths.get(parentMissionIdentifier);
+
+    let reviewMissionIdentifier: string | null = null;
+    try {
+      const result = await port({
+        parentMissionIdentifier,
+        reviewRound: nextRound,
+        ownerAgentInstanceIdentifier,
+        ownerHierarchyLevel,
+        childMissionIdentifiers: input.childOutcomes.map((o) => o.missionIdentifier),
+        childOutcomes: input.childOutcomes,
+        projectIdentifier: parentSummary.projectIdentifier ?? this.getMissionProjectIdentifier(parentMissionIdentifier),
+        conversationIdentifier:
+          parentSummary.conversationIdentifier ?? this.getMissionConversationIdentifier(parentMissionIdentifier),
+        ...(resolvedWorkspaceRoot !== undefined ? { workspaceRootPath: resolvedWorkspaceRoot } : {}),
+        isPostRestartRecovery: input.isPostRestartRecovery,
+      });
+      if (result !== undefined && typeof result.reviewMissionIdentifier === "string") {
+        reviewMissionIdentifier = result.reviewMissionIdentifier;
+      }
+    } catch (portError) {
+      reviewMissionIdentifier = null;
+      this.options.streamOutput(
+        parentMissionIdentifier,
+        "[验收唤醒] 验收回合启动失败：" + (portError instanceof Error ? portError.message : String(portError)),
+      );
+    } finally {
+      this.pendingReviewLaunches.delete(parentMissionIdentifier);
+      this.pendingReviewBaselineChildren.delete(parentMissionIdentifier);
+    }
+    if (reviewMissionIdentifier === null) {
+      return false;
+    }
+    this.linkReviewMissionToWaiting(reviewMissionIdentifier, parentMissionIdentifier, nextRound, baselineChildren);
+    const store = this.options.missionRelationIndexStore;
+    if (store !== null && store !== undefined) {
+      await store
+        .upsert({ missionIdentifier: reviewMissionIdentifier, rollupWaitingMissionIdentifier: parentMissionIdentifier })
+        .catch(() => undefined);
+      await store
+        .upsert({ missionIdentifier: parentMissionIdentifier, acceptanceReviewRound: nextRound })
+        .catch(() => undefined);
+    }
+    await this.appendDelegationLifecycleNote(
+      parentMissionIdentifier,
+      `[验收唤醒] 第 ${String(nextRound)} 轮子任务全终态，已启动验收回合 ${reviewMissionIdentifier}`,
+    );
+    return true;
+  }
+
+  /**
+   * 段 2：验收回合落终态 ⇒ 有返工子任务则原任务继续待命；无返工则原任务按验收结局落终态并触发其上卷。
+   * 幂等：原任务已非 running 时不重复迁移。
+   */
+  private async handleReviewMissionTerminal(
+    reviewMissionIdentifier: string,
+    reviewStatus: "done" | "cancelled" | "blocked",
+  ): Promise<void> {
+    try {
+      const waitingMissionIdentifier = this.reviewToWaitingMissionIdentifiers.get(reviewMissionIdentifier);
+      if (waitingMissionIdentifier === undefined) return;
+      const activeReviewId = this.activeReviewByWaitingMission.get(waitingMissionIdentifier);
+      if (activeReviewId !== undefined && activeReviewId !== reviewMissionIdentifier) {
+        return;
+      }
+      if (activeReviewId === reviewMissionIdentifier) {
+        this.activeReviewByWaitingMission.delete(waitingMissionIdentifier);
+      }
+      const waitingSummary = await this.options.missionManager
+        .getMissionStatus(waitingMissionIdentifier)
+        .then((st) => st.summary ?? null)
+        .catch(() => null);
+      if (waitingSummary === null || waitingSummary.status !== "running") return;
+
+      let baseline = this.reviewBaselineChildrenByReviewId.get(reviewMissionIdentifier);
+      if (baseline === undefined) {
+        baseline = await this.loadRestartReviewBaseline(waitingMissionIdentifier, reviewMissionIdentifier);
+      }
+      const currentChildren = [
+        ...(this.delegatedChildMissionIdentifiers.get(waitingMissionIdentifier) ?? []),
+      ];
+      const newChildIds = currentChildren.filter((childId) => !baseline.has(childId));
+      const round = this.acceptanceRoundByWaitingMission.get(waitingMissionIdentifier) ?? 0;
+      if (newChildIds.length > 0) {
+        await this.appendDelegationLifecycleNote(
+          waitingMissionIdentifier,
+          `[验收上卷] 第 ${String(round)} 轮验收新派生 ${String(newChildIds.length)} 个返工子任务并改挂原任务，原任务继续待命`,
+        );
+        await this.notifyParentTurnIfAllChildrenTerminal(waitingMissionIdentifier, {
+          isPostRestartRecovery: false,
+        });
+        return;
+      }
+      const targetStatus = reviewStatus === "done" ? "done" : "blocked";
+      await this.appendDelegationLifecycleNote(
+        waitingMissionIdentifier,
+        `[验收上卷] 第 ${String(round)} 轮验收收口无新返工，原任务落终态 ${targetStatus}`,
+      );
+      this.reviewBaselineChildrenByReviewId.delete(reviewMissionIdentifier);
+      await this.finalizeMissionStatus(waitingMissionIdentifier, targetStatus, { bypassStandby: true });
+    } catch {
+      // 上卷失败不反向改写验收回合已落盘的终态；后续核对可重试。
+    }
+  }
+
+  /** 重启后内存基线缺失时的回退基线：创建时间早于验收回合创建时间的子任务属于原批次，其余视为验收新派生。 */
+  private async loadRestartReviewBaseline(
+    waitingMissionIdentifier: string,
+    reviewMissionIdentifier: string,
+  ): Promise<Set<string>> {
+    const reviewSummary = await this.options.missionManager
+      .getMissionStatus(reviewMissionIdentifier)
+      .then((st) => st.summary ?? null)
+      .catch(() => null);
+    const reviewCreatedAtIso = reviewSummary?.createdAtIso ?? "";
+    const baseline = new Set<string>();
+    for (const childId of this.delegatedChildMissionIdentifiers.get(waitingMissionIdentifier) ?? []) {
+      const childSummary = await this.options.missionManager
+        .getMissionStatus(childId)
+        .then((st) => st.summary ?? null)
+        .catch(() => null);
+      if (
+        reviewCreatedAtIso !== "" &&
+        childSummary !== null &&
+        childSummary.createdAtIso !== undefined &&
+        childSummary.createdAtIso >= reviewCreatedAtIso
+      ) {
+        continue;
+      }
+      baseline.add(childId);
+    }
+    return baseline;
+  }
+
   /**
    * R86（2026-10-31）：**mission 终态单点写入**。
    *
@@ -2706,7 +3047,14 @@ export class MainController {
   private async finalizeMissionStatus(
     missionId: string,
     status: "done" | "cancelled" | "blocked",
+    options?: { readonly bypassStandby?: boolean },
   ): Promise<void> {
+    // 段 2 待命：委派型中间层 mission 委派过子任务且本次非人工取消 ⇒ 不落终态、保持 running、停活跃循环。
+    if (status !== "cancelled" && options?.bypassStandby !== true) {
+      if (await this.tryHoldMissionForChildCompletion(missionId, false)) {
+        return;
+      }
+    }
     const current = await this.options.missionManager
       .getMissionStatus(missionId)
       .catch(() => null);
@@ -2740,6 +3088,7 @@ export class MainController {
      */
     await this.syncSequenceTaskTerminalStatus(missionId, status);
     await this.maybeNotifyParentTurnAllChildrenTerminal(missionId, status);
+    await this.handleReviewMissionTerminal(missionId, status);
   }
 
   /**
@@ -2796,6 +3145,13 @@ export class MainController {
     void lastWrite
       .catch(() => undefined)
       .then(async () => {
+        // 段 2 待命：门禁中断写下的临时 blocked 也属于 worker 收口分支，若已委派子任务则恢复 running 继续待命。
+        if (await this.tryHoldMissionForChildCompletion(missionId, true)) {
+          await this.options.missionManager.updateMissionStatus(missionId, "running").catch(() => undefined);
+          this.interruptedBlockedMissionIds.delete(missionId);
+          this.requestStopActiveOrchestratorLoop(missionId);
+          return;
+        }
         this.interruptedBlockedMissionIds.delete(missionId);
         // 自动续跑/协议重试已全部耗尽（onMissionExecutionSettled 只在非 requeue 分支触发）⇒ 停活跃循环释放租约。
         this.requestStopActiveOrchestratorLoop(missionId);
@@ -2836,6 +3192,23 @@ export class MainController {
     readonly notifiedParentCount: number;
   }> {
     let notifiedParentCount = 0;
+    // 先核对持久化恢复出的验收链接：在跑验收登记 active 防重；已终态但原任务仍 running 的补走上卷。
+    for (const [reviewId, waitingId] of [...this.reviewToWaitingMissionIdentifiers.entries()]) {
+      const reviewStatus = await this.options.missionManager
+        .getMissionStatus(reviewId)
+        .then((st) => st.summary?.status ?? null)
+        .catch(() => null);
+      const waitingSummary = await this.options.missionManager
+        .getMissionStatus(waitingId)
+        .then((st) => st.summary ?? null)
+        .catch(() => null);
+      if (waitingSummary === null || waitingSummary.status !== "running") continue;
+      if (reviewStatus === "done" || reviewStatus === "blocked" || reviewStatus === "cancelled") {
+        await this.handleReviewMissionTerminal(reviewId, reviewStatus);
+      } else {
+        this.activeReviewByWaitingMission.set(waitingId, reviewId);
+      }
+    }
     for (const parentMissionIdentifier of this.delegatedChildMissionIdentifiers.keys()) {
       const notified = await this.notifyParentTurnIfAllChildrenTerminal(
         parentMissionIdentifier,
@@ -2863,11 +3236,21 @@ export class MainController {
       };
     },
   ): Promise<boolean> {
-    if (this.options.completionReportPolicy === "index-only") return false;
-    const port = this.options.onMainAgentTurnChildrenAllTerminal;
-    if (port === undefined) return false;
-    if (this.completionSummaryNotifiedParentMissions.has(parentMissionIdentifier)) {
-      return false;
+    const preCheckSummary = await this.options.missionManager
+      .getMissionStatus(parentMissionIdentifier)
+      .then((st) => st.summary ?? null)
+      .catch(() => null);
+    const isAgentDelegatedParent = preCheckSummary?.origin?.kind === "agent-delegation";
+    if (isAgentDelegatedParent) {
+      if (this.options.onAgentDelegatedChildrenAllTerminal === undefined) return false;
+      if (preCheckSummary === null || preCheckSummary.status !== "running") return false;
+    } else {
+      if (this.options.completionReportPolicy === "index-only") return false;
+      const mainSummaryPort = this.options.onMainAgentTurnChildrenAllTerminal;
+      if (mainSummaryPort === undefined) return false;
+      if (this.completionSummaryNotifiedParentMissions.has(parentMissionIdentifier)) {
+        return false;
+      }
     }
     const children = this.delegatedChildMissionIdentifiers.get(parentMissionIdentifier);
     if (children === undefined || children.size === 0) return false;
@@ -2902,7 +3285,15 @@ export class MainController {
       .then((s) => s.summary ?? null)
       .catch(() => null);
     const parentOrigin = parentSummary?.origin ?? null;
-    if (parentOrigin !== null && parentOrigin.kind === "agent-delegation") return false;
+    if (parentOrigin !== null && parentOrigin.kind === "agent-delegation") {
+      if (parentSummary === null) return false;
+      return await this.wakeAgentOwnerAcceptanceReview({
+        parentMissionIdentifier,
+        parentSummary,
+        childOutcomes,
+        isPostRestartRecovery: input.isPostRestartRecovery,
+      });
+    }
     // 主回合信封不进 missionAgentIdentityProfiles：回退读父 summary 落盘的 targetAgentInstanceIdentifier。
     const summaryTargetAgent =
       parentSummary !== null
@@ -2921,6 +3312,8 @@ export class MainController {
       typeof parentWorkspaceRootRaw === "string" && parentWorkspaceRootRaw.trim() !== ""
         ? parentWorkspaceRootRaw
         : undefined;
+    const port = this.options.onMainAgentTurnChildrenAllTerminal;
+    if (port === undefined) return false;
     try {
       await port({
         parentMissionIdentifier,
@@ -4288,6 +4681,18 @@ export class MainController {
       }
       if (record.completionSummaryDeliveredAtIso !== null) {
         this.completionSummaryNotifiedParentMissions.add(record.missionIdentifier);
+      }
+      if (record.rollupWaitingMissionIdentifier !== null) {
+        this.reviewToWaitingMissionIdentifiers.set(
+          record.missionIdentifier,
+          record.rollupWaitingMissionIdentifier,
+        );
+      }
+      if (record.acceptanceReviewRound !== null) {
+        this.acceptanceRoundByWaitingMission.set(
+          record.missionIdentifier,
+          record.acceptanceReviewRound,
+        );
       }
       restoredMissionCount += 1;
     }

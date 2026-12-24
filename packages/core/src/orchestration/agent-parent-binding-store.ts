@@ -30,6 +30,9 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
+import { withFileLock } from "../infra/file-lock.js";
+import { writeAtomicJson } from "../infra/atomic-json.js";
+
 const STATE_FILE_NAME = "agent-creation-registry.json";
 
 export interface AgentCreationRecord {
@@ -67,7 +70,14 @@ export class AgentCreationRegistry {
   private operationQueue: Promise<void> = Promise.resolve();
 
   private runExclusive<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.operationQueue.then(operation, operation);
+    // 跨实例/跨进程串行：先持文件锁重读磁盘最新快照再改，避免共享实例用旧内存 map 整文件覆盖掉其它实例登记的记录。
+    const runWithFreshSnapshot = () =>
+      withFileLock({ lockFilePath: `${this.stateFilePath}.lock` }, async () => {
+        await this.loadFromDisk();
+        this.loadPromise = Promise.resolve();
+        return operation();
+      });
+    const result = this.operationQueue.then(runWithFreshSnapshot, runWithFreshSnapshot);
     this.operationQueue = result.then(
       () => undefined,
       () => undefined,
@@ -107,6 +117,7 @@ export class AgentCreationRegistry {
       if (parsed.schemaVersion !== 1) {
         return;
       }
+      this.recordsByAgentInstanceId.clear();
       for (const raw of Array.isArray(parsed.records) ? parsed.records : []) {
         const record = raw as AgentCreationRecord;
         this.recordsByAgentInstanceId.set(record.agentInstanceId, record);
@@ -195,11 +206,7 @@ export class AgentCreationRegistry {
   private async persist(): Promise<void> {
     await fs.mkdir(this.stateDirectory, { recursive: true });
     const records = [...this.recordsByAgentInstanceId.values()];
-    await fs.writeFile(
-      this.stateFilePath,
-      JSON.stringify({ schemaVersion: 1, records }, null, 2) + "\n",
-      "utf8",
-    );
+    await writeAtomicJson(this.stateFilePath, { schemaVersion: 1, records });
   }
 }
 

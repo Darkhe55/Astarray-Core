@@ -1229,6 +1229,22 @@ export interface ApplicationRuntimeOptions {
     /** 启动恢复补扫触发的汇总（重启窗口期漏报）；提示词据此如实标注来源。 */
     isPostRestartRecovery?: boolean;
   }) => void | Promise<void>;
+  /** 段 2 待命-唤醒闭环：agent-delegation 父任务子任务全终态时唤醒属主验收回合。 */
+  onAgentDelegatedChildrenAllTerminal?: (event: {
+    parentMissionIdentifier: string;
+    reviewRound: number;
+    ownerAgentInstanceIdentifier: string;
+    ownerHierarchyLevel: number;
+    childMissionIdentifiers: ReadonlyArray<string>;
+    childOutcomes: ReadonlyArray<{
+      missionIdentifier: string;
+      status: "done" | "cancelled" | "blocked";
+    }>;
+    projectIdentifier: string | null;
+    conversationIdentifier: string | null;
+    workspaceRootPath?: string;
+    isPostRestartRecovery?: boolean;
+  }) => Promise<{ readonly reviewMissionIdentifier: string | null } | void>;
   /** T09A-R1-01：全局上下文预算（token，默认 4096）。 */
   globalContextBudgetTokens?: number;
   /** P1：系统规则/当前任务/工具说明/协议/输出预留的 token 总量。 */
@@ -6941,6 +6957,12 @@ const controller = new MainController({
       : {
           onMainAgentTurnChildrenAllTerminal:
             options.onMainAgentTurnChildrenAllTerminal,
+        }),
+    ...(options.onAgentDelegatedChildrenAllTerminal === undefined
+      ? {}
+      : {
+          onAgentDelegatedChildrenAllTerminal:
+            options.onAgentDelegatedChildrenAllTerminal,
         }),
     // 产物对账必须使用与工具写入一致的工作区根（2026-10-02）。
     artifactWorkspaceRootPath: registeredProjectRoots[0]?.rootPath ?? process.cwd(),
