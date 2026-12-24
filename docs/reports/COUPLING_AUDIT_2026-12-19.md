@@ -213,5 +213,9 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   loadConversationContext / parseAndMaybeRetryMainAgentDelegation / dispatchMainAgentGroups 等），
   子门面不 import application/facade；`public-sdk.ts` 10,069 → 9,862 行；
   验证：typecheck 0、verify:decoupling-imports 通过、6 个对话回合相关测试文件 20 tests 通过。
+- 第 10 刀（2026-12-24）：抽出私有大方法 `dispatchMainAgentGroups`（279 行）到
+  `public-sdk-facets/dispatch-facet.ts`（host：stateDirectory / sharedRunHistoryStore /
+  planSecondaryTasks / submitTask / runtime.mainAgentInstanceId）；`public-sdk.ts` 9,862 → 9,625 行；
+  验证：typecheck 0、verify:decoupling-imports 通过、main-agent-self-delegation 1 + v10-reasoning-and-delegation-boundary 6 tests 通过。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。
