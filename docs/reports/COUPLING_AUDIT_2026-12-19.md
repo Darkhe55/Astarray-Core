@@ -217,5 +217,9 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   `public-sdk-facets/dispatch-facet.ts`（host：stateDirectory / sharedRunHistoryStore /
   planSecondaryTasks / submitTask / runtime.mainAgentInstanceId）；`public-sdk.ts` 9,862 → 9,625 行；
   验证：typecheck 0、verify:decoupling-imports 通过、main-agent-self-delegation 1 + v10-reasoning-and-delegation-boundary 6 tests 通过。
+- 第 11 刀（2026-12-24）：把 `loadConversationContext`（116 行，仅依赖 stateDirectory）迁入既有
+  `conversation-facet.ts`；facade 保留私有签名、一行委派；`public-sdk.ts` 9,625 → 9,515 行；
+  验证：typecheck 0、verify:decoupling-imports 通过、conversation-context-project-isolation 1 +
+  conversation-context 3 tests 通过。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。

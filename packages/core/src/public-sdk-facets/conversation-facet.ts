@@ -5,7 +5,12 @@
  * 会话回合状态（mainAgentTurnsByConversation）与回合生命周期 helper 由 facade 经 host 端口提供；
  * 本文件不 import application / facade。
  */
+import { promises as fs } from "node:fs";
+import path from "node:path";
+
 import { AgentProfileRegistry } from "../orchestration/agent-profile-registry.js";
+import { ArtifactManifestStore } from "../orchestration/artifact-manifest-store.js";
+import { formatConversationContext } from "../orchestration/conversation-context.js";
 import type { PlanningLayer } from "../orchestration/project-settings-store.js";
 import { InterjectionQueue } from "../runtime/interjection-queue.js";
 import type { MainAgentFacet } from "./main-agent-facet.js";
@@ -437,5 +442,123 @@ async submitConversationTurn(input: {
       ...summary,
       childMissionIdentifiers: dispatched.childMissionIdentifiers,
     };
+  }
+
+  /** 读取会话历史上下文（从 public-sdk.ts 迁入，行为逐字保留）。 */
+async loadConversationContext(
+    conversationIdentifier: string | undefined,
+    projectIdentifier?: string,
+  ): Promise<string | undefined> {
+    if (conversationIdentifier === undefined || this.host.stateDirectory === null) return undefined;
+    const missionsDirectory = path.join(this.host.stateDirectory, "missions");
+    let missionDirectories: string[];
+    try {
+      missionDirectories = await fs.readdir(missionsDirectory);
+    } catch {
+      return undefined;
+    }
+    const manifests =
+      projectIdentifier === undefined || this.host.stateDirectory === null
+        ? []
+        : await new ArtifactManifestStore({ stateDirectory: this.host.stateDirectory })
+            .list(projectIdentifier)
+            .catch(() => []);
+    const manifestsByMission = new Map(
+      manifests
+        .filter((manifest) => manifest.sourceMissionIdentifier !== null)
+        .map((manifest) => [manifest.sourceMissionIdentifier!, manifest]),
+    );
+    const turns: Array<{
+      missionIdentifier: string;
+      role: "main" | "child";
+      createdAtIso: string;
+      prompt: string;
+      reply: string;
+      artifact?: {
+        artifactIdentifier: string;
+        title: string;
+        summary: string;
+        keyPoints: ReadonlyArray<string>;
+        sectionTitles: ReadonlyArray<string>;
+      };
+    }> = [];
+    for (const missionIdentifier of missionDirectories) {
+      let summary: Record<string, unknown>;
+      try {
+        summary = JSON.parse(
+          await fs.readFile(
+            path.join(missionsDirectory, missionIdentifier, "summary.json"),
+            "utf8",
+          ),
+        ) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (summary["conversationIdentifier"] !== conversationIdentifier) continue;
+      /**
+       * 2026-12-19（用户实测：新项目的新 Agent 注入旧项目历史）：
+       * 会话标识可能跨项目误传（GUI 切到无任务的新项目时残留旧会话标识），
+       * 只按会话过滤会把旧项目的 mission 历史带进新项目。
+       * 调用方给了项目标识时，summary 显式属于**别的**项目 ⇒ 排除；
+       * 缺 projectIdentifier 字段的旧数据按原行为保留（无法归因，不臆断）。
+       */
+      if (
+        projectIdentifier !== undefined &&
+        typeof summary["projectIdentifier"] === "string" &&
+        summary["projectIdentifier"] !== projectIdentifier
+      ) {
+        continue;
+      }
+      const prompt = typeof summary["prompt"] === "string" ? summary["prompt"] : "";
+      if (prompt.trim() === "") continue;
+      let reply = "";
+      try {
+        const history = JSON.parse(
+          await fs.readFile(
+            path.join(this.host.stateDirectory, "run-history", missionIdentifier + ".json"),
+            "utf8",
+          ),
+        ) as { segments?: Array<{ events?: Array<{ kind?: string; payloadJson?: string }> }> };
+        for (const segment of history.segments ?? []) {
+          for (const event of segment.events ?? []) {
+            if (event.kind !== "model-note" || typeof event.payloadJson !== "string") continue;
+            try {
+              const payload = JSON.parse(event.payloadJson) as { text?: unknown };
+              if (typeof payload.text === "string" && payload.text.trim() !== "") {
+                reply = payload.text;
+              }
+            } catch {
+              // 单条损坏不阻塞上下文构建
+            }
+          }
+        }
+      } catch {
+        continue;
+      }
+      const manifest = manifestsByMission.get(missionIdentifier);
+      const role: "main" | "child" = missionIdentifier.startsWith("mission-main-")
+        ? "main"
+        : "child";
+      if (reply.trim() === "" && manifest === undefined) continue;
+      turns.push({
+        missionIdentifier,
+        role,
+        createdAtIso: typeof summary["createdAtIso"] === "string" ? summary["createdAtIso"] : "",
+        prompt,
+        reply,
+        ...(manifest === undefined
+          ? {}
+          : {
+              artifact: {
+                artifactIdentifier: manifest.artifactIdentifier,
+                title: manifest.title,
+                summary: manifest.summary,
+                keyPoints: manifest.keyPoints,
+                sectionTitles: manifest.sections.map((section) => section.title),
+              },
+            }),
+      });
+    }
+    return formatConversationContext(turns);
   }
 }
