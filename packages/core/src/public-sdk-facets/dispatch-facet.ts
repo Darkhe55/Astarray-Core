@@ -1,26 +1,20 @@
 /**
  * 主 Agent 委派组调度子门面（2026-12-24，拆分自 public-sdk.ts）。
  *
- * 抽出私有方法 dispatchMainAgentGroups（279 行）：组解析、自我委派拒收、次级规划/直达兜底、
- * 边界清单与运行历史告警；行为逐字保留。host 暴露 stateDirectory / run-history store /
- * planSecondaryTasks / submitTask / runtime.mainAgentInstanceId。
+ * dispatchMainAgentGroups：组解析、自我委派拒收、L2 任务组直投 L2 本人回合 / 无次级组直达兜底、
+ * 边界清单与运行历史告警。host 暴露 stateDirectory / run-history store /
+ * submitTask / runtime.mainAgentInstanceId。
  */
 import type { MissionOrigin } from "../orchestration/mission-manager.js";
-import { toolNamesAllowedByDefault } from "../orchestration/permission-tool-mapping.js";
-import { PermissionCapabilityCatalog } from "../tools/permission-capability-catalog.js";
 import type { RunHistoryStore } from "../orchestration/run-history-store.js";
-import type { MainAgentFacet } from "./main-agent-facet.js";
 import type { SubmissionFacet } from "./submission-facet.js";
 
-type PlanSecondaryTasksInput = Parameters<MainAgentFacet["planSecondaryTasks"]>[0];
-type PlanSecondaryTasksResult = Awaited<ReturnType<MainAgentFacet["planSecondaryTasks"]>>;
 type SubmitTaskInput = Parameters<SubmissionFacet["submitTask"]>[0];
 type SubmitTaskResult = Awaited<ReturnType<SubmissionFacet["submitTask"]>>;
 
 export interface DispatchFacetHost {
   readonly stateDirectory: string | null;
   getSharedRunHistoryStore(): RunHistoryStore;
-  planSecondaryTasks(input: PlanSecondaryTasksInput): Promise<PlanSecondaryTasksResult>;
   readonly runtime: { readonly mainAgentInstanceId: string };
   submitTask(input: SubmitTaskInput): Promise<SubmitTaskResult>;
 }
@@ -94,8 +88,6 @@ async dispatchMainAgentGroups(
       kind: "agent-delegation",
       agentInstanceId: delegatorIdentifier,
     };
-    /** V6 P0-2：次级规划失败必须可见，不静默降级为直达 Worker。 */
-    let planningFailureNote: string | null = null;
     for (const group of groups) {
       const groupPrompt =
         (typeof group.description === "string" && group.description.trim() !== ""
@@ -128,102 +120,47 @@ async dispatchMainAgentGroups(
           invalidSelfDelegationCount += 1;
           continue;
         }
-        const planned = await this.host.planSecondaryTasks({
+        /**
+         * L2→L3 持久链段 1：每组直接投一个 mission 给 L2 本人回合（target 与责任次级均为该 L2），
+         * 由 L2 在 delegating-worker 工具面（只读 + agent_spawn/agent_delegate）下自行组织三级；
+         * 不再经无工具的次级纯文本规划直派三级临时 Worker。
+         */
+        const child = await this.host.submitTask({
           sessionId: input.sessionId,
-          agentInstanceId: targetSecondary,
-          description: groupPrompt,
-          /** COMM-ENVELOPE P2：本说明来自主 Agent 决策派发，来源如实标注。 */
-          promptOrigin: {
-            kind: "agent",
-            label: delegatorIdentifier,
-          },
-        }).catch((error: unknown) => {
-          planningFailureNote =
-            "次级 Agent「" + targetSecondary + "」规划失败（" +
-            (error instanceof Error ? error.message : String(error)) +
-            "），其任务组已按原始说明直接下派；请检查该次级 Agent 的模型可用性。";
-          return [];
+          taskIdentifier:
+            "gui-group-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
+          prompt: groupPrompt,
+          targetAgentInstanceIdentifier: targetSecondary,
+          responsibleSecondaryAgentInstanceId: targetSecondary,
+          origin: delegationOrigin,
+          ...(input.projectIdentifier === undefined
+            ? {}
+            : { projectIdentifier: input.projectIdentifier }),
+          ...(input.conversationIdentifier === undefined
+            ? {}
+            : { conversationIdentifier: input.conversationIdentifier }),
+          ...(input.workspaceRootPath === undefined
+            ? {}
+            : { workspaceRootPath: input.workspaceRootPath }),
+          ...(groupAssignedFileList === undefined || groupAssignedFileList.length === 0
+            ? {}
+            : { assignedFileList: groupAssignedFileList }),
+          ...(groupExecutionPath === undefined
+            ? {}
+            : { executionPath: groupExecutionPath }),
         });
-        if (planned.length > 0) {
-          const createdInGroupIds: string[] = [];
-          let hasMergedListInGroup = false;
-          for (const plannedTask of planned) {
-            // 次级规划漏写清单/目录时用组级边界兜底；次级显式给出时优先用次级的。
-            const effectiveAssignedFileList =
-              plannedTask.assignedFileList !== undefined &&
-              plannedTask.assignedFileList.length > 0
-                ? plannedTask.assignedFileList
-                : groupAssignedFileList;
-            const effectiveExecutionPath =
-              plannedTask.executionPath !== undefined &&
-              plannedTask.executionPath.trim() !== ""
-                ? plannedTask.executionPath.trim()
-                : groupExecutionPath;
-            if (
-              effectiveAssignedFileList !== undefined &&
-              effectiveAssignedFileList.length > 0
-            ) {
-              hasMergedListInGroup = true;
-            }
-            const plannedChild = await this.host.submitTask({
-              sessionId: input.sessionId,
-              taskIdentifier:
-                "gui-plan-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
-              prompt: plannedTask.description,
-              /**
-               * 2026-12-14（P1）：次级规划的授权**直达**三级 Worker；
-               * 次级未给授权时 fail-closed 到只读白名单，不再静默放开全部工具。
-               */
-              allowedToolNames:
-                plannedTask.allowedToolNames ??
-                toolNamesAllowedByDefault(new PermissionCapabilityCatalog(), "assist"),
-              ...(plannedTask.thinkingIntensity === undefined
-                ? {}
-                : { thinkingIntensity: plannedTask.thinkingIntensity }),
-              ...(input.projectIdentifier === undefined
-                ? {}
-                : { projectIdentifier: input.projectIdentifier }),
-              ...(input.conversationIdentifier === undefined
-                ? {}
-                : { conversationIdentifier: input.conversationIdentifier }),
-              ...(input.workspaceRootPath === undefined
-                ? {}
-                : { workspaceRootPath: input.workspaceRootPath }),
-              ...(plannedTask.targetTertiaryAgentInstanceIdentifier === undefined
-                ? {}
-                : {
-                    targetAgentInstanceIdentifier:
-                      plannedTask.targetTertiaryAgentInstanceIdentifier,
-                  }),
-              /** V6 P0-2：子任务的责任次级登记为真实持久 L2，不造虚拟身份。 */
-              responsibleSecondaryAgentInstanceId: targetSecondary,
-              /** 次级划定的执行边界（缺省回退组级）随任务落盘并传至 central task 种子。 */
-              ...(effectiveAssignedFileList === undefined || effectiveAssignedFileList.length === 0
-                ? {}
-                : { assignedFileList: effectiveAssignedFileList }),
-              ...(effectiveExecutionPath === undefined
-                ? {}
-                : { executionPath: effectiveExecutionPath }),
-              origin: delegationOrigin,
-            });
-            if (plannedChild.missionIdentifier) {
-              childMissionIdentifiers.push(plannedChild.missionIdentifier);
-              createdInGroupIds.push(plannedChild.missionIdentifier);
-            }
+        if (child.missionIdentifier) childMissionIdentifiers.push(child.missionIdentifier);
+        if (groupAssignedFileList === undefined || groupAssignedFileList.length === 0) {
+          const missingLabel =
+            typeof group.title === "string" && group.title.trim() !== ""
+              ? group.title.trim()
+              : groupPrompt.slice(0, 24);
+          missingBoundaryGroupLabels.push(missingLabel);
+          if (child.missionIdentifier !== null && child.missionIdentifier !== undefined) {
+            await recordMissingBoundaryHistory([child.missionIdentifier], missingLabel);
           }
-          if (!hasMergedListInGroup) {
-            missingBoundaryGroupLabels.push(
-              typeof group.title === "string" && group.title.trim() !== ""
-                ? group.title.trim()
-                : groupPrompt.slice(0, 24),
-            );
-            await recordMissingBoundaryHistory(
-              createdInGroupIds,
-              missingBoundaryGroupLabels.at(-1) as string,
-            );
-          }
-          continue;
         }
+        continue;
       }
       const child = await this.host.submitTask({
         sessionId: input.sessionId,
@@ -240,21 +177,7 @@ async dispatchMainAgentGroups(
         ...(input.workspaceRootPath === undefined
           ? {}
           : { workspaceRootPath: input.workspaceRootPath }),
-        /** V6 P0-2：直达兜底同样登记真实责任次级（若该组指定了次级）。 */
-        ...(targetSecondary === null
-          ? {}
-          : { responsibleSecondaryAgentInstanceId: targetSecondary }),
-        /**
-         * 2026-12-21（V7-3）：指定了次级的任务组必须**以该次级身份执行**，
-         * 而不是落成无身份的 legacy L3 Worker。目标为持久 L2 时 Worker 带
-         * L2 身份档案（hierarchyLevel=2），自动获得 agent_delegate/spawn/manage
-         * 委托三件套 + 只读工具面（isDelegatingLayer），
-         * 由它亲自拆解并向三级派发 —— 这正是「次级不亲自执行」的设计路径。
-         */
-        ...(targetSecondary === null
-          ? {}
-          : { targetAgentInstanceIdentifier: targetSecondary }),
-        /** V7-4：组级边界声明作为直达兜底下限（次级规划成功时逐项回退合并）。 */
+        /** V7-4：无次级直达组的组级边界声明。 */
         ...(groupAssignedFileList === undefined || groupAssignedFileList.length === 0
           ? {}
           : { assignedFileList: groupAssignedFileList }),
@@ -291,7 +214,6 @@ async dispatchMainAgentGroups(
           String(invalidSelfDelegationCount) +
           " 个任务组的委派目标无效（不能把任务委派给自己），未予执行；请让我先创建次级 Agent 承接。\n"
         : "") +
-      (planningFailureNote === null ? "" : planningFailureNote + "\n") +
       (missingBoundaryGroupLabels.length === 0
         ? ""
         : "提醒：" +

@@ -1,33 +1,20 @@
 /**
  * 主 Agent 交互子门面（2026-12-19，拆分自 public-sdk.ts）。
  *
- * 从 `AstarrayApplicationFacade` 抽出三个方法（行为/签名/错误码逐字保留）：
- * - `planSecondaryTasks`：次级 Agent 任务规划；
+ * 从 `AstarrayApplicationFacade` 抽出两个方法（行为/签名/错误码逐字保留）：
  * - `runMainAgentDecision`：主 Agent 只读会话回合；
  * - `submitMainAgentReply`：主 Agent 回复落盘（历史事件 + mission 摘要）。
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
-import type { AgentRunPromptOrigin } from "../core/types.js";
-import {
-  parseDelegatedThinkingIntensity,
-  type DelegatedThinkingIntensity,
-} from "../orchestration/delegated-tool-scope.js";
 import type { PlanningLayer } from "../orchestration/project-settings-store.js";
 import { RunHistoryStore } from "../orchestration/run-history-store.js";
-import { extractFirstJsonObject } from "../orchestration/json-object-extraction.js";
 import type { InterjectionPort } from "../runtime/tool-loop.js";
 
 /** 主 Agent 子门面所需的运行时窄接口（避免 facets 依赖 application 层）。 */
 export interface MainAgentFacetRuntime {
   readonly controller: {
-    runAgentPlanningTurn(input: {
-      agentInstanceId: string;
-      systemPrompt: string;
-      userPrompt: string;
-      promptOrigin?: AgentRunPromptOrigin;
-    }): Promise<{ readonly answerText: string }>;
     runMainAgentDecision(
       prompt: string,
       options: {
@@ -65,110 +52,6 @@ export interface MainAgentFacetHost {
 
 export class MainAgentFacet {
   constructor(private readonly host: MainAgentFacetHost) {}
-
-async planSecondaryTasks(input: {
-    readonly sessionId: string;
-    readonly agentInstanceId: string;
-    readonly description: string;
-    /**
-     * COMM-ENVELOPE P2（2026-12-17）：任务说明的**事实来源**。
-     * 主 Agent 决策 JSON 派发 ⇒ 提供方 user 消息加来源头「来自上级 Agent…」；
-     * 缺省 ⇒ 按用户直发（原文，与旧行为一致）。
-     */
-    readonly promptOrigin?: AgentRunPromptOrigin;
-  }): Promise<
-    ReadonlyArray<{
-      readonly description: string;
-      readonly targetTertiaryAgentInstanceIdentifier?: string;
-      readonly allowedToolNames?: ReadonlyArray<string>;
-      readonly thinkingIntensity?: DelegatedThinkingIntensity;
-      /** 2026-12-21（V6 P0-3）：该子任务的执行路径（项目相对目录，边界声明）。 */
-      readonly executionPath?: string;
-      /** 2026-12-21（V6 P0-3）：该子任务可操作的文件清单（项目相对路径）。 */
-      readonly assignedFileList?: ReadonlyArray<string>;
-    }>
-  > {
-    this.host.assertOpen();
-    this.host.requireSession(input.sessionId);
-    const planning = await this.host.runtime.controller.runAgentPlanningTurn({
-      agentInstanceId: input.agentInstanceId,
-      systemPrompt:
-        "你是次级 Agent。把上级任务细化成可执行子任务，不要自己执行。" +
-        "只输出一行 JSON：{\"tasks\":[{\"description\":\"子任务说明\",\"targetTertiaryAgentInstanceIdentifier\":\"三级标识或空\",\"allowedToolNames\":[\"工具名\"],\"thinkingIntensity\":\"quick|standard|deep\",\"executionPath\":\"子任务可写入的项目相对目录\",\"assignedFileList\":[\"子任务可读写的项目相对文件/目录\"]}]}。" +
-        "工具名必须来自你已知的工具目录；不要编造。" +
-        "executionPath 与 assignedFileList 是你为三级执行者划定的边界：executionPath 圈定写入目录，assignedFileList 列出允许读写的具体文件或目录（前缀覆盖子树）；必须按子任务实际需要给出，不得省略——没有把握时把上级给的范围如实收窄转写。" +
-        "thinkingIntensity 按子任务难度自分配：简单检索用 quick、常规用 standard、复杂攻坚用 deep；拿不准就写 standard。",
-      userPrompt: input.description,
-      /** COMM-ENVELOPE P2：来源透传（派发 ⇒ 提供方消息加来源头）。 */
-      ...(input.promptOrigin === undefined ? {} : { promptOrigin: input.promptOrigin }),
-    });
-    const answer = planning.answerText;
-    try {
-      const jsonObjectText = extractFirstJsonObject(answer);
-      if (jsonObjectText === null) return [];
-      const parsed = JSON.parse(jsonObjectText) as { tasks?: unknown };
-      if (!Array.isArray(parsed.tasks)) return [];
-      return parsed.tasks
-        .filter(
-          (task): task is {
-            description: string;
-            targetTertiaryAgentInstanceIdentifier?: string;
-            allowedToolNames?: ReadonlyArray<string>;
-            thinkingIntensity?: unknown;
-          } =>
-            typeof task === "object" &&
-            task !== null &&
-            typeof (task as { description?: unknown }).description === "string" &&
-            ((task as { description: string }).description.trim() !== ""),
-        )
-        .map((task) => {
-          const thinkingIntensity = parseDelegatedThinkingIntensity(task.thinkingIntensity);
-          const parsedTask = task as {
-            description: string;
-            targetTertiaryAgentInstanceIdentifier?: string;
-            allowedToolNames?: ReadonlyArray<string>;
-            thinkingIntensity?: unknown;
-            executionPath?: unknown;
-            assignedFileList?: unknown;
-          };
-          const executionPath =
-            typeof parsedTask.executionPath === "string" &&
-            parsedTask.executionPath.trim() !== ""
-              ? parsedTask.executionPath.trim()
-              : undefined;
-          const assignedFileList = Array.isArray(parsedTask.assignedFileList)
-            ? parsedTask.assignedFileList.filter(
-                (member): member is string =>
-                  typeof member === "string" && member.trim() !== "",
-              )
-            : undefined;
-          return {
-            description: task.description,
-            ...(typeof task.targetTertiaryAgentInstanceIdentifier === "string" &&
-            task.targetTertiaryAgentInstanceIdentifier.trim() !== ""
-              ? {
-                  targetTertiaryAgentInstanceIdentifier:
-                    task.targetTertiaryAgentInstanceIdentifier.trim(),
-                }
-              : {}),
-            ...(Array.isArray(task.allowedToolNames)
-              ? {
-                  allowedToolNames: task.allowedToolNames.filter(
-                    (name): name is string => typeof name === "string",
-                  ),
-                }
-              : {}),
-            ...(thinkingIntensity === undefined ? {} : { thinkingIntensity }),
-            ...(executionPath === undefined ? {} : { executionPath }),
-            ...(assignedFileList === undefined || assignedFileList.length === 0
-              ? {}
-              : { assignedFileList }),
-          };
-        });
-    } catch {
-      return [];
-    }
-  }
 
 async runMainAgentDecision(input: {
     readonly sessionId: string;

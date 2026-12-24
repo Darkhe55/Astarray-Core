@@ -796,7 +796,7 @@ export {
   GeminiInteractionsRuntime,
 } from "./runtime/gemini-interactions-runtime.js";
 
-import type { AgentMode, AgentRunPromptOrigin, AgentRuntime, TaskDependencyNode } from "./core/types.js";
+import type { AgentMode, AgentRuntime, TaskDependencyNode } from "./core/types.js";
 import type { PermissionProfileReference } from "./tools/permission-profile-store.js";
 import type { ScopedPermissionChangePreview } from "./orchestration/scoped-permission-change-service.js";
 import type {
@@ -4831,7 +4831,6 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       this.dispatchFacetInstance = new DispatchFacet({
         stateDirectory: this.stateDirectory,
         getSharedRunHistoryStore: () => this.getSharedRunHistoryStore(),
-        planSecondaryTasks: async (input) => await this.planSecondaryTasks(input),
         runtime: { mainAgentInstanceId: this.runtime.mainAgentInstanceId },
         submitTask: async (input) => await this.submitTask(input),
       });
@@ -6615,34 +6614,6 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 控制流必须留在核心：UI 只提交用户消息并渲染结果，不解析 delegate JSON、
    * 不决定子任务、不拼汇总文本。
    */
-  /**
-   * 2026-12-02（S4）：次级规划回合。
-   * 只返回校验后的子任务；不直接执行、不伪造工具授权。
-   */
-  async planSecondaryTasks(input: {
-    readonly sessionId: string;
-    readonly agentInstanceId: string;
-    readonly description: string;
-    /**
-     * COMM-ENVELOPE P2（2026-12-17）：任务说明的**事实来源**。
-     * 主 Agent 决策 JSON 派发 ⇒ 提供方 user 消息加来源头「来自上级 Agent…」；
-     * 缺省 ⇒ 按用户直发（原文，与旧行为一致）。
-     */
-    readonly promptOrigin?: AgentRunPromptOrigin;
-  }): Promise<
-    ReadonlyArray<{
-      readonly description: string;
-      readonly targetTertiaryAgentInstanceIdentifier?: string;
-      readonly allowedToolNames?: ReadonlyArray<string>;
-      readonly thinkingIntensity?: DelegatedThinkingIntensity;
-      /** 2026-12-21（V6 P0-3）：子任务执行路径（项目相对目录，边界声明）。 */
-      readonly executionPath?: string;
-      /** 2026-12-21（V6 P0-3）：子任务可操作文件清单（项目相对路径）。 */
-      readonly assignedFileList?: ReadonlyArray<string>;
-    }>
-  > {
-    return await this.createMainAgentFacet().planSecondaryTasks(input);
-  }
   /**
    * 2026-12-03：显式管理/通信命令的确定性通道。
    * Provider 不可靠地忽略 tool_choice 时，明确动作不交给模型自由发挥。

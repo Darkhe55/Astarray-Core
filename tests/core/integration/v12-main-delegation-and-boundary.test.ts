@@ -1,7 +1,7 @@
 /**
  * V12-FIX-CORE 回归测试（本地 loopback 假 OpenAI Provider，无外网）：
  * - 缺陷 1：异步主回合信封 summary.json 与 submitMainAgentReply 落 targetAgentInstanceIdentifier（有值才写）；
- * - 缺陷 2：次级规划成功但漏写 assignedFileList / executionPath 时回退组级值并落 central task，且不误报缺清单；
+ * - 缺陷 2（段 1 改道后）：带 targetSecondary 的组直接投 L2 mission，组级边界落控制器映射且不误报缺清单；
  * - 缺陷 4：形似委派但解析失败纠偏重跑最多一次（首次 invalid + 重跑合法 ⇒ 派发；两次 invalid ⇒ 普通回复）。
  */
 import http from "node:http";
@@ -240,21 +240,25 @@ describe("缺陷 1：主回合 summary.json 落目标 Agent 标识", () => {
   });
 });
 
-describe("缺陷 2：planned 路径缺清单回退组级边界并落 central task", () => {
-  it("组级有清单与 executionPath、两个 plannedTask 分别漏目录和全漏 ⇒ 各自正确合并落 central task，无误告警", async () => {
+describe("缺陷 2（L2 直投）：组级边界直接落 L2 mission 且无规划预拆分", () => {
+  it("组带 targetSecondary 与组级边界 ⇒ 恰投 1 个 L2 mission、边界/根/身份正确落盘、无次级预规划请求与边界告警", async () => {
     const stateDirectory = await makeTempDir("astarray-v12-d2-");
     const l2Id = "l2-secondary-boundary";
+    const groupPrompt = "L2_GROUP_DIRECT_TASK 带组级边界的任务组";
 
+    let mainCalls = 0;
     const server = await startFakeProvider((body) => {
       const sys = getSystemContent(body);
       if (sys.includes("你是项目主 Agent")) {
+        mainCalls += 1;
+        if (mainCalls > 1) return sseText("已收到子任务汇报，汇总完成");
         return sseText(
           JSON.stringify({
             decision: "delegate",
             groups: [
               {
                 title: "边界测试组甲",
-                description: "带组级边界的任务组",
+                description: groupPrompt,
                 targetSecondary: l2Id,
                 assignedFileList: ["docs/group-a/report.md", "docs/group-a/notes"],
                 executionPath: "docs/group-a",
@@ -262,41 +266,6 @@ describe("缺陷 2：planned 路径缺清单回退组级边界并落 central tas
             ],
           }),
         );
-      }
-      // 次级规划请求：刻意只返回 description，两个任务分别漏 executionPath 或全漏边界字段。
-      if (sys.includes("把上级任务细化成可执行子任务")) {
-        return sseText(
-          JSON.stringify({
-            tasks: [
-              {
-                description: "PLANNED_CUSTOM_LIST 子任务自带文件清单",
-                assignedFileList: ["docs/custom-only.md"],
-              },
-              { description: "PLANNED_NO_LIST 子任务完全漏写边界" },
-            ],
-          }),
-        );
-      }
-      // Worker 执行请求：首次调 replyToTaskPublisher 触发 central 种子（含回填），随后给完成标记。
-      if (body.includes("PLANNED_CUSTOM_LIST")) {
-        if (!body.includes('"role":"tool"')) {
-          return sseToolCall(
-            "replyToTaskPublisher",
-            { taskId: "T-001", expectedRevision: 1, summary: "进度", status: "progress" },
-            "call-rp-1",
-          );
-        }
-        return sseText(completionMarkerText());
-      }
-      if (body.includes("PLANNED_NO_LIST")) {
-        if (!body.includes('"role":"tool"')) {
-          return sseToolCall(
-            "replyToTaskPublisher",
-            { taskId: "T-001", expectedRevision: 1, summary: "进度", status: "progress" },
-            "call-rp-2",
-          );
-        }
-        return sseText(completionMarkerText());
       }
       return sseText(completionMarkerText());
     });
@@ -313,14 +282,21 @@ describe("缺陷 2：planned 路径缺清单回退组级边界并落 central tas
       await facade.registerAgentProfile({
         agentInstanceIdentifier: l2Id,
         projectIdentifier: "project-a",
-        displayName: "规划 L2",
+        displayName: "L2 负责人",
         hierarchyLevel: 2,
         parentAgentInstanceIdentifier: "l1-owner",
+      });
+      const { AgentCreationRegistry } = await import(
+        "../../../packages/core/src/orchestration/agent-parent-binding-store.js"
+      );
+      await new AgentCreationRegistry({ stateDirectory }).registerCreatedAgent({
+        agentInstanceId: l2Id,
+        createdByAgentInstanceId: "l1-owner",
       });
 
       const turn = await facade.submitConversationTurn({
         sessionId: "session-v12",
-        prompt: "请把边界任务派给次级规划组执行",
+        prompt: "请把边界任务派给次级负责执行",
         projectIdentifier: "project-a",
         workspaceRootPath: stateDirectory,
         targetAgentHierarchyLevel: 1,
@@ -328,38 +304,46 @@ describe("缺陷 2：planned 路径缺清单回退组级边界并落 central tas
       });
       if (turn.kind !== "accepted") throw new Error("expected accepted");
 
-      // 等父回合 done，再轮询两个 central 节点都按预期落好。
       await waitForCondition(async () => {
         const summary = await readSummary(stateDirectory, turn.missionIdentifier);
         return summary["status"] === "done";
       }, "父回合 done");
 
-      await waitForCondition(
-        () =>
-          findCentralNode(
-            stateDirectory,
-            (node) =>
-              node.assignedFileList !== undefined &&
-              node.assignedFileList.length === 1 &&
-              node.assignedFileList[0] === "docs/custom-only.md" &&
-              node.executionPath === "docs/group-a",
-          ).then((node) => node !== null),
-        "自带清单节点保留自身清单并回退组级 executionPath",
-      );
-      await waitForCondition(
-        () =>
-          findCentralNode(
-            stateDirectory,
-            (node) =>
-              node.assignedFileList !== undefined &&
-              node.assignedFileList.includes("docs/group-a/report.md") &&
-              node.assignedFileList.includes("docs/group-a/notes") &&
-              node.executionPath === "docs/group-a",
-          ).then((node) => node !== null),
-        "漏清单节点回退组级 assignedFileList 与 executionPath",
-      );
+      const missionsDir = await fs.readdir(path.join(stateDirectory, "missions"));
+      const matchingChildIds: string[] = [];
+      for (const id of missionsDir) {
+        if (id === turn.missionIdentifier) continue;
+        const summary = await readSummary(stateDirectory, id);
+        if (summary["prompt"] === groupPrompt) matchingChildIds.push(id);
+      }
+      expect(matchingChildIds).toHaveLength(1);
+      const childId = matchingChildIds[0]!;
+      const childSummary = await readSummary(stateDirectory, childId);
+      expect(childSummary["targetAgentInstanceIdentifier"]).toBe(l2Id);
+      expect(childSummary["responsibleSecondaryAgentInstanceId"]).toBe(l2Id);
+      expect(childSummary["projectIdentifier"]).toBe("project-a");
+      expect(childSummary["origin"]).toMatchObject({ kind: "agent-delegation" });
 
-      // 合并后已有清单 ⇒ 父回合汇总与子任务历史均无 [边界告警] / 未给文件边界清单提醒。
+      const controllerMaps = (
+        facade as unknown as {
+          runtime: {
+            controller: {
+              missionWorkspaceRootPaths: Map<string, string>;
+              missionAssignedFileLists: Map<string, string[]>;
+              missionExecutionPaths: Map<string, string>;
+            };
+          };
+        }
+      ).runtime.controller;
+      expect(controllerMaps.missionWorkspaceRootPaths.get(childId)).toBe(stateDirectory);
+      expect(controllerMaps.missionAssignedFileLists.get(childId)).toEqual([
+        "docs/group-a/report.md",
+        "docs/group-a/notes",
+      ]);
+      expect(controllerMaps.missionExecutionPaths.get(childId)).toBe("docs/group-a");
+
+      expect(server.bodies.some((body) => getSystemContent(body).includes("把上级任务细化成可执行子任务"))).toBe(false);
+
       const parentHistory = await fs.readFile(
         path.join(stateDirectory, "run-history", turn.missionIdentifier + ".json"),
         "utf8",

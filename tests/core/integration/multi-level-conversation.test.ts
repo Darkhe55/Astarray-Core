@@ -51,15 +51,7 @@ beforeEach(async () => {
             },
           ],
         },
-        {
-          tasks: [
-            {
-              description: "读取 README",
-              allowedToolNames: ["readFile"],
-              thinkingIntensity: "deep",
-            },
-          ],
-        },
+        { text: "次级已收到整理文档" },
         { text: "子任务完成" },
         {
           decision: "delegate",
@@ -80,7 +72,7 @@ beforeEach(async () => {
             },
           ],
         },
-        { tasks: [{ description: "只读检查 README" }] },
+        { text: "次级已收到只读检查" },
         { text: "子任务完成" },
       ];
       const payload = payloads[Math.min(responseIndex, payloads.length - 1)] ?? payloads[0]!;
@@ -194,14 +186,16 @@ describe("多级会话端到端", () => {
     }
   });
 
-  it("主 Agent 指定次级时先跑次级规划，再提交三级任务", async () => {
+  it("主 Agent 指定次级时直接投一个 L2 本人 mission（不走无工具纯文本规划）", async () => {
+    await registerSecondaryProfile();
     const facade = await createFacade();
     try {
       facade.createSession({ sessionId: "session-plan", mode: "assist" });
       responseIndex = 3;
+      requestBodies.length = 0;
       const turn = await facade.submitConversationTurn({
         sessionId: "session-plan",
-        prompt: "整理文档",
+        prompt: "请让次级整理文档",
         conversationIdentifier: "conv-plan",
         targetAgentHierarchyLevel: 1,
       });
@@ -213,8 +207,11 @@ describe("多级会话端到端", () => {
           path.join(stateDirectory, "missions", turn.childMissionIdentifiers[0]!, "summary.json"),
           "utf8",
         ),
-      ) as { conversationIdentifier?: string };
+      ) as { conversationIdentifier?: string; targetAgentInstanceIdentifier?: string; responsibleSecondaryAgentInstanceId?: string };
       expect(childSummary.conversationIdentifier).toBe("conv-plan");
+      expect(childSummary.targetAgentInstanceIdentifier).toBe("agent-secondary");
+      expect(childSummary.responsibleSecondaryAgentInstanceId).toBe("agent-secondary");
+      expect(requestBodies.some((body) => body.includes("把上级任务细化成可执行子任务"))).toBe(false);
     } finally {
       await facade.shutdown().catch(() => undefined);
     }
@@ -300,7 +297,59 @@ describe("多级会话端到端", () => {
     return toolNames;
   }
 
-  it("次级规划授权直达三级 Worker（不出现写工具）", async () => {
+  async function registerSecondaryProfile(): Promise<void> {
+    const profileRegistry = new AgentProfileRegistry({ stateDirectory });
+    await profileRegistry.register({
+      agentInstanceIdentifier: "agent-main",
+      projectIdentifier: null,
+      displayName: "主 Agent",
+      hierarchyLevel: 1,
+      parentAgentInstanceIdentifier: null,
+      modelIdentifier: null,
+    });
+    await profileRegistry.register({
+      agentInstanceIdentifier: "agent-secondary",
+      projectIdentifier: null,
+      displayName: "次级",
+      hierarchyLevel: 2,
+      parentAgentInstanceIdentifier: "agent-main",
+      modelIdentifier: null,
+    });
+    await new AgentCreationRegistry({ stateDirectory }).registerCreatedAgent({
+      agentInstanceId: "agent-secondary",
+      createdByAgentInstanceId: "agent-main",
+    });
+  }
+
+  async function waitForL2WorkerToolNames(marker: string): Promise<ReadonlyArray<string>> {
+    const deadline = Date.now() + 10_000;
+    const collect = (): ReadonlyArray<string> => {
+      const names = new Set<string>();
+      for (const body of requestBodies) {
+        if (!body.includes(marker) || !body.includes("你是次级 Agent")) continue;
+        try {
+          const parsed = JSON.parse(body) as {
+            tools?: ReadonlyArray<{ function?: { name?: unknown } }>;
+          };
+          for (const tool of parsed.tools ?? []) {
+            if (typeof tool.function?.name === "string") names.add(tool.function.name);
+          }
+        } catch {
+          // 忽略非 JSON 请求
+        }
+      }
+      return [...names];
+    };
+    let names = collect();
+    while (names.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      names = collect();
+    }
+    return names;
+  }
+
+  it("投给 L2 的任务组由 L2 以只读工具面加委托三件套运行（不出现写工具）", async () => {
+    await registerSecondaryProfile();
     const facade = await createFacade();
     try {
       facade.createSession({ sessionId: "session-scope", mode: "assist" });
@@ -308,22 +357,25 @@ describe("多级会话端到端", () => {
       requestBodies.length = 0;
       const turn = await facade.submitConversationTurn({
         sessionId: "session-scope",
-        prompt: "整理文档",
+        prompt: "请让次级整理文档",
         conversationIdentifier: "conv-scope",
         targetAgentHierarchyLevel: 1,
       });
       expect(turn.kind).toBe("delegated");
-      const toolNames = await waitForTertiaryRequest("读取 README");
+      const toolNames = await waitForL2WorkerToolNames("整理文档");
       expect(toolNames.length).toBeGreaterThan(0);
-      expect(toolNames).toContain("readFile");
+      expect(toolNames).toContain("agent_delegate");
+      expect(toolNames).toContain("agent_spawn");
       expect(toolNames).not.toContain("writeFileTemporary");
       expect(toolNames).not.toContain("createProjectFile");
+      expect(toolNames).not.toContain("processExecution");
     } finally {
       await facade.shutdown().catch(() => undefined);
     }
   });
 
-  it("次级未给授权时三级 fail-closed 到只读工具面", async () => {
+  it("带 targetSecondary 的组摘要登记真实 L2 目标与责任次级，L2 工具面无写工具", async () => {
+    await registerSecondaryProfile();
     const facade = await createFacade();
     try {
       facade.createSession({ sessionId: "session-scope-default", mode: "assist" });
@@ -331,13 +383,22 @@ describe("多级会话端到端", () => {
       requestBodies.length = 0;
       const turn = await facade.submitConversationTurn({
         sessionId: "session-scope-default",
-        prompt: "只读检查",
+        prompt: "请让次级做只读检查",
         conversationIdentifier: "conv-scope-default",
         targetAgentHierarchyLevel: 1,
       });
       expect(turn.kind).toBe("delegated");
-      const toolNames = await waitForTertiaryRequest("只读检查 README");
-      expect(toolNames.length).toBeGreaterThan(0);
+      if (turn.kind !== "delegated") throw new Error("expected delegated");
+      const childSummary = JSON.parse(
+        await fs.readFile(
+          path.join(stateDirectory, "missions", turn.childMissionIdentifiers[0]!, "summary.json"),
+          "utf8",
+        ),
+      ) as { targetAgentInstanceIdentifier?: string; responsibleSecondaryAgentInstanceId?: string };
+      expect(childSummary.targetAgentInstanceIdentifier).toBe("agent-secondary");
+      expect(childSummary.responsibleSecondaryAgentInstanceId).toBe("agent-secondary");
+      const toolNames = await waitForL2WorkerToolNames("只读检查");
+      expect(toolNames).toContain("agent_spawn");
       expect(toolNames).not.toContain("writeFileTemporary");
       expect(toolNames).not.toContain("createProjectFile");
       expect(toolNames).not.toContain("processExecution");
@@ -431,25 +492,6 @@ describe("多级会话端到端", () => {
       for (const toolName of l4ToolNames) {
         expect(toolName).toMatch(/^[A-Za-z0-9_-]+$/u);
       }
-    } finally {
-      await facade.shutdown().catch(() => undefined);
-    }
-  });
-
-  /** 2026-12-15（P4）：次级规划输出的思考强度被解析并随任务返回。 */
-  it("次级规划可自分配思考强度", async () => {
-    const facade = await createFacade();
-    try {
-      facade.createSession({ sessionId: "session-plan-intensity", mode: "assist" });
-      responseIndex = 4;
-      const tasks = await facade.planSecondaryTasks({
-        sessionId: "session-plan-intensity",
-        agentInstanceId: "agent-secondary",
-        description: "整理文档",
-      });
-      expect(tasks.length).toBe(1);
-      expect(tasks[0]!.thinkingIntensity).toBe("deep");
-      expect(tasks[0]!.allowedToolNames).toEqual(["readFile"]);
     } finally {
       await facade.shutdown().catch(() => undefined);
     }

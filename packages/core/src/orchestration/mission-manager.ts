@@ -80,6 +80,8 @@ export interface MissionSummary {
    * **不得**用主 Agent 或 missionId 顶替。
    */
   responsibleSecondaryAgentInstanceId?: string;
+  /** 指定执行该 mission 的目标个体标识（有值才写；供直投 L2/L3 摘要直接核对目标）。 */
+  targetAgentInstanceIdentifier?: string;
   /**
    * ALIGN-02-02（2026-10-28）：本次执行的任务分解来源。
    *
@@ -146,6 +148,8 @@ export interface CreateMissionInput {
    * **不得**在缺省时退回主 Agent。
    */
   responsibleSecondaryAgentInstanceId?: string;
+  /** 指定执行该 mission 的目标个体标识（可选；缺省不写）。 */
+  targetAgentInstanceIdentifier?: string;
   /**
    * COMM-ENVELOPE P0（2026-12-17）：mission 真实来源（可选）。
    * 缺省 ⇒ 摘要不写 ⇒ 读取方按「未知来源」处理（维持旧渲染），不得伪造。
@@ -245,6 +249,10 @@ export class MissionManager {
             responsibleSecondaryAgentInstanceId:
               input.responsibleSecondaryAgentInstanceId.trim(),
           }
+        : {}),
+      ...(typeof input.targetAgentInstanceIdentifier === "string" &&
+      input.targetAgentInstanceIdentifier.trim().length > 0
+        ? { targetAgentInstanceIdentifier: input.targetAgentInstanceIdentifier.trim() }
         : {}),
       /** COMM-ENVELOPE P0：来源如实落盘（缺省不写，读取方按"未知来源"处理）。 */
       ...(input.origin === undefined ? {} : { origin: input.origin }),

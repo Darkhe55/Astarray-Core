@@ -1910,6 +1910,10 @@ export class MainController {
       prompt: message,
       taskNodes: nodesForDispatch,
       responsibleSecondaryAgentInstanceId,
+      ...(requestedTargetAgentInstanceIdentifier !== undefined &&
+      requestedTargetAgentInstanceIdentifier !== ""
+        ? { targetAgentInstanceIdentifier: requestedTargetAgentInstanceIdentifier }
+        : {}),
       /** COMM-ENVELOPE P0：来源如实落盘；委派端口显式传 agent-delegation，其余缺省 user。 */
       origin: options?.origin ?? { kind: "user" },
       ...(projectIdentifier === undefined ? {} : { projectIdentifier }),
