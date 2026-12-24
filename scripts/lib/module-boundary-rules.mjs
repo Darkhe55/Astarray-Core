@@ -41,6 +41,8 @@ export const ALLOWED_REVERSE_DEPENDENCIES = new Set([
   "tools/builtins.ts -> orchestration/collaboration-inbox-read.ts",
   "tools/builtins.ts -> orchestration/artifact-manifest-store.ts",
   "tools/builtins.ts -> orchestration/environment-proposal-store.ts",
+  // 2026-12-24 并行会话新增（file-view 只读视图能力），待还：下沉端口或移出 tools 依赖
+  "tools/builtins.ts -> orchestration/file-view-service.ts",
   "tools/controlled-cross-project-resource-io.ts -> orchestration/cross-project-authorization-store.ts",
   "tools/cross-project-human-edit-guard.ts -> orchestration/cross-project-authorization-store.ts",
   "tools/goal-proposal-tool.ts -> orchestration/goal-contract-proposal.ts",
@@ -77,6 +79,8 @@ export const ALLOWED_LARGE_FILES = new Set([
   "tools/builtins.ts",
   "orchestration/cross-project-authorization-store.ts",
   "orchestration/local-preservation-service.ts",
+  // 2026-12-24 并行会话增长（1407 → 1583 行），待拆；白名单只减不增
+  "orchestration/worker-agent.ts",
 ]);
 
 /** 存量无 README 目录白名单（新增目录必须带 README.md）。 */

@@ -329,6 +329,7 @@ import { VerificationFacet } from "./public-sdk-facets/verification-facet.js";
 import { MainAgentFacet } from "./public-sdk-facets/main-agent-facet.js";
 import { CollaborationFacet } from "./public-sdk-facets/collaboration-facet.js";
 import { LongRunReportFacet } from "./public-sdk-facets/long-run-report-facet.js";
+import { EnvironmentFacet } from "./public-sdk-facets/environment-facet.js";
 import { SettingsFacet } from "./public-sdk-facets/settings-facet.js";
 import { CrossProjectFacet } from "./public-sdk-facets/cross-project-facet.js";
 import { GoalFacet } from "./public-sdk-facets/goal-facet.js";
@@ -4342,6 +4343,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private collaborationFacetInstance: CollaborationFacet | null = null;
   /** 长任务汇报子门面（2026-12-19，拆分自本类）。 */
   private longRunReportFacetInstance: LongRunReportFacet | null = null;
+  /** 环境安装/探测与分层授权执行子门面（2026-12-19，拆分自本类）。 */
+  private environmentFacetInstance: EnvironmentFacet | null = null;
   private settingsFacetInstance: SettingsFacet | null = null;
   private crossProjectFacetInstance: CrossProjectFacet | null = null;
 
@@ -4905,6 +4908,25 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** P2 续：人工核验子门面的窄接口装配（首次构造后缓存）。 */
+  private createEnvironmentFacet(): EnvironmentFacet {
+    if (this.environmentFacetInstance === null) {
+      this.environmentFacetInstance = new EnvironmentFacet({
+        assertOpen: () => this.assertOpen(),
+        requireSession: (sessionId: string) => {
+          this.requireSession(sessionId);
+        },
+        stateDirectory: this.stateDirectory,
+        runtime: {
+          executionEnvironmentRegistry: this.runtime.executionEnvironmentRegistry,
+          processExecutionController: this.runtime.processExecutionController,
+        },
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.environmentFacetInstance;
+  }
+
   private createLongRunReportFacet(): LongRunReportFacet {
     if (this.longRunReportFacetInstance === null) {
       this.longRunReportFacetInstance = new LongRunReportFacet({
@@ -6614,73 +6636,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly projectRootPath: string;
     readonly proposalIdentifier: string;
   }): Promise<InstallExecutionRecord> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
-    }
-    const store = new EnvironmentProposalStore({ stateDirectory: this.stateDirectory });
-    const record = await store.get(input.proposalIdentifier, input.projectIdentifier);
-    if (record === null || record.installationPlan === null) {
-      throw new PublicApplicationError("environment-proposal-missing", "环境提案或安装计划不存在");
-    }
-    const plannedInstallRoot = path.resolve(
-      input.projectRootPath,
-      record.installationPlan.installRoot,
-    );
-    const environmentIdentifier =
-      "install-" + input.proposalIdentifier.replace(/[^A-Za-z0-9._-]/g, "_");
-    const executablePath =
-      process.platform === "win32"
-        ? path.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "cmd.exe")
-        : "/bin/sh";
-    if (!this.runtime.executionEnvironmentRegistry.has(environmentIdentifier)) {
-      this.runtime.executionEnvironmentRegistry.register({
-        environmentIdentifier,
-        toolchainVersion: "agent-install-plan",
-        executableIdentifiers: { installer: executablePath },
-        allowedInputProjectRelativePrefixes: ["."],
-        allowedOutputProjectRelativePrefixes: ["."],
-        allowedAbsoluteWorkingDirectories: [plannedInstallRoot],
-        resourcePolicy: {
-          maximumCpuMilliseconds: 600_000,
-          maximumMemoryBytes: 512 * 1024 * 1024,
-          maximumProcessCount: 8,
-          maximumDiskBytes: 512 * 1024 * 1024,
-        },
-        isNetworkAllowed: false,
-      });
-    }
-    const runner = new ProcessExecutionInstallRunner({
-      controller: this.runtime.processExecutionController,
-      ownership: {
-        projectIdentifier: input.projectIdentifier,
-        agentInstanceIdentifier: "environment-installer",
-        missionIdentifier: null,
-        taskIdentifier: null,
-        attemptNumber: 1,
-        authorizationRevision: 1,
-      },
-      environmentIdentifier,
-      executableIdentifier: "installer",
-    });
-    return await executeApprovedInstallationPlan({
-      record,
-      projectRootPath: input.projectRootPath,
-      runner,
-      stateDirectory: this.stateDirectory,
-      prepareInstallRoot: async (installRoot) => {
-        if (process.platform !== "win32") return;
-        await new Promise<void>((resolve) => {
-          execFile(
-            "icacls",
-            [installRoot, "/setintegritylevel", "(OI)(CI)Low"],
-            { windowsHide: true },
-            () => resolve(),
-          );
-        });
-      },
-    });
+    return await this.createEnvironmentFacet().executeApprovedEnvironmentInstallation(input);
   }
   /** C5（2026-12-03）：执行 Agent 提供的探测命令并记录；不做版本评价。 */
   async probeInstalledEnvironment(input: {
@@ -6692,70 +6648,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly agentDeclaredPackage: string;
     readonly probeCommand: string;
   }): Promise<CapabilityProbeRecord> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
-    }
-    const store = new EnvironmentProposalStore({ stateDirectory: this.stateDirectory });
-    const record = await store.get(input.proposalIdentifier, input.projectIdentifier);
-    if (record === null || record.installationPlan === null) {
-      throw new PublicApplicationError("environment-plan-missing", "安装计划不存在");
-    }
-    const plannedProbeRoot = path.resolve(
-      input.projectRootPath,
-      record.installationPlan.installRoot,
-    );
-    const environmentIdentifier =
-      "probe-" + input.proposalIdentifier.replace(/[^A-Za-z0-9._-]/g, "_");
-    const executablePath =
-      process.platform === "win32"
-        ? path.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "cmd.exe")
-        : "/bin/sh";
-    if (!this.runtime.executionEnvironmentRegistry.has(environmentIdentifier)) {
-      this.runtime.executionEnvironmentRegistry.register({
-        environmentIdentifier,
-        toolchainVersion: "agent-probe",
-        executableIdentifiers: { probe: executablePath },
-        allowedInputProjectRelativePrefixes: ["."],
-        allowedOutputProjectRelativePrefixes: ["."],
-        allowedAbsoluteWorkingDirectories: [plannedProbeRoot],
-        resourcePolicy: {
-          maximumCpuMilliseconds: 120_000,
-          maximumMemoryBytes: 256 * 1024 * 1024,
-          maximumProcessCount: 4,
-          maximumDiskBytes: 64 * 1024 * 1024,
-        },
-        isNetworkAllowed: false,
-      });
-    }
-    const runner = new ProcessExecutionInstallRunner({
-      controller: this.runtime.processExecutionController,
-      ownership: {
-        projectIdentifier: input.projectIdentifier,
-        agentInstanceIdentifier: "environment-prober",
-        missionIdentifier: null,
-        taskIdentifier: null,
-        attemptNumber: 1,
-        authorizationRevision: 1,
-      },
-      environmentIdentifier,
-      executableIdentifier: "probe",
-    });
-    const result = await runner.run({
-      command: input.probeCommand,
-      workingDirectory: record.installationPlan.installRoot,
-      timeoutMilliseconds: 120_000,
-    });
-    return await new CapabilityProbeStore({ stateDirectory: this.stateDirectory }).record({
-      proposalIdentifier: input.proposalIdentifier,
-      capability: input.capability,
-      agentDeclaredPackage: input.agentDeclaredPackage,
-      probeCommand: input.probeCommand,
-      probeExitCode: result.exitCode,
-      probeOutputSummary: (result.stdout + "\n" + result.stderr).trim(),
-      installedAtIso: new Date().toISOString(),
-    });
+    return await this.createEnvironmentFacet().probeInstalledEnvironment(input);
   }
   /**
    * T4（2026-12-03）：执行已获用户确认 + 二级批准的分层授权请求。
@@ -6765,80 +6658,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly sessionId: string;
     readonly requestIdentifier: string;
   }): Promise<TieredAuthorizationExecutionResult> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
-    }
-    const store = new TieredAuthorizationStore({ stateDirectory: this.stateDirectory });
-    const request = await store.loadRequest(input.requestIdentifier);
-    if (request === null) {
-      throw new PublicApplicationError("authorization-request-missing", "授权请求不存在");
-    }
-    const envelope = await store.loadEnvelope(request.authorizationIdentifier);
-    if (envelope === null) {
-      throw new PublicApplicationError("authorization-envelope-missing", "用户授权信封不存在");
-    }
-    const installRoot = path.resolve(envelope.projectRootPath, request.installRoot);
-    await fs.mkdir(installRoot, { recursive: true });
-    const environmentIdentifier =
-      "tiered-" + input.requestIdentifier.replace(/[^A-Za-z0-9._-]/g, "_");
-    const executablePath =
-      process.platform === "win32"
-        ? path.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "cmd.exe")
-        : "/bin/sh";
-    if (!this.runtime.executionEnvironmentRegistry.has(environmentIdentifier)) {
-      this.runtime.executionEnvironmentRegistry.register({
-        environmentIdentifier,
-        toolchainVersion: "tiered-authorization",
-        executableIdentifiers: { executor: executablePath },
-        allowedInputProjectRelativePrefixes: ["."],
-        allowedOutputProjectRelativePrefixes: ["."],
-        allowedAbsoluteWorkingDirectories: [installRoot],
-        resourcePolicy: {
-          maximumCpuMilliseconds: 600_000,
-          maximumMemoryBytes: 768 * 1024 * 1024,
-          maximumProcessCount: 8,
-          maximumDiskBytes: 1024 * 1024 * 1024,
-        },
-        isNetworkAllowed: false,
-      });
-    }
-    const processRunner = new ProcessExecutionInstallRunner({
-      controller: this.runtime.processExecutionController,
-      ownership: {
-        projectIdentifier: envelope.projectIdentifier,
-        agentInstanceIdentifier: "tiered-authorization-executor",
-        missionIdentifier: request.requestIdentifier,
-        taskIdentifier: request.requestIdentifier,
-        attemptNumber: 1,
-        authorizationRevision: 1,
-      },
-      environmentIdentifier,
-      executableIdentifier: "executor",
-    });
-    const sandboxRunner = new TieredSandboxCommandRunner({
-      workingDirectory: installRoot,
-      port: {
-        execute: async (commandInput) => {
-          const result = await processRunner.run({
-            command: commandInput.command,
-            workingDirectory: commandInput.workingDirectory,
-            timeoutMilliseconds: commandInput.timeoutMilliseconds,
-          });
-          return {
-            exitCode: result.exitCode,
-            stdout: result.stdout,
-            stderr: result.stderr,
-            evidence: ["exit-code"],
-          };
-        },
-      },
-    });
-    return await new TieredAuthorizationExecutor({
-      store,
-      runner: sandboxRunner,
-    }).execute(input.requestIdentifier);
+    return await this.createEnvironmentFacet().executeTieredAuthorization(input);
   }
   async getAgentProfile(agentInstanceIdentifier: string): Promise<{
     readonly displayName: string;

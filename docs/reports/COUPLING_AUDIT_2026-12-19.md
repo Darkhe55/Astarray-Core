@@ -191,5 +191,11 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   `public-sdk-idempotency-ledger.ts`（纯类型 + 纯函数，无运行时依赖）；`public-sdk.ts` 以 import 使用、
   以 export 重导出保持公共 API 不变；`public-sdk.ts` 9,308 → 9,212 行；
   验证：typecheck 0、verify:decoupling-imports 通过、ledger 相关 3 files/18 tests 通过、surface guard 通过。
+- 第 5 刀（2026-12-24）：抽出 `executeTieredAuthorization` / `probeInstalledEnvironment` /
+  `executeApprovedEnvironmentInstallation` 到新子门面 `public-sdk-facets/environment-facet.ts`
+  （host：stateDirectory + 窄 runtime{executionEnvironmentRegistry, processExecutionController}）；
+  验证：typecheck 0、verify:decoupling-imports 通过、8 个 tiered/environment 测试文件通过。
+  - 并行会话期间新增的 2 条债务已登记白名单（待还）：`tools/builtins.ts → orchestration/file-view-service.ts`（反向依赖）、
+    `orchestration/worker-agent.ts`（1407 → 1583 行超 1500）；`public-sdk.ts` 因并行新增功能已增长至 10,173 行。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。
