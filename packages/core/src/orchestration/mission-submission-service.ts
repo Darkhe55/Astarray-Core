@@ -87,6 +87,15 @@ export interface MissionSubmissionInputData {
   assignedFileList?: ReadonlyArray<string>;
   /** 允许写入的项目相对目录（随中心任务种子落盘；缺省不写入）。 */
   executionPath?: string;
+  /**
+   * 控制面内部闭环提交（如委派任务的验收回合）：跳过指令窗口准入排队直接受理，
+   * 保证同步拿到 mission id 建立关系链接。缺省 false/不传 ⇒ 窗口准入行为完全不变。
+   */
+  controlPlane?: boolean;
+  /** 控制器构建 Worker 工具面时最终剔除的工具名（如验收回合剔除 taskSequenceStatus）。 */
+  excludeToolNames?: ReadonlyArray<string>;
+  /** 排队兜底用的待绑定 rollup 链接意图：任务标识补位建成 mission 后挂到指定待命任务。 */
+  rollupLinkIntent?: { readonly waitingMissionIdentifier: string; readonly reviewRound: number };
 }
 
 export type MissionInstructionAdmission =
@@ -128,7 +137,14 @@ export interface MissionSubmissionServicePorts {
     /** 2026-12-21（V6 P0-3）：三级执行者的分配文件清单（项目相对路径）。 */
     assignedFileList?: ReadonlyArray<string>;
     executionPath?: string;
+    excludeToolNames?: ReadonlyArray<string>;
+    rollupLinkIntent?: { readonly waitingMissionIdentifier: string; readonly reviewRound: number };
   }): Promise<string>;
+  /** 把排队任务的待绑定 rollup 链接意图落盘（跨进程重启不丢；补位建成 mission 后清除）。 */
+  persistRollupLinkIntent?(
+    taskIdentifier: string,
+    intent: { readonly waitingMissionIdentifier: string; readonly reviewRound: number },
+  ): Promise<void>;
   registerTaskRecord(taskIdentifier: string, record: MissionTaskRecordData): void;
   markTaskQueued(taskIdentifier: string): void;
   claimIdempotency(
@@ -265,7 +281,10 @@ export class MissionSubmissionService {
       await ports.validateWorkspaceRootPath(input.workspaceRootPath);
     }
 
-    const admission = await ports.admitInstruction(input);
+    const admission: MissionInstructionAdmission =
+      input.controlPlane === true
+        ? { kind: "unwindowed" }
+        : await ports.admitInstruction(input);
     if (admission.kind === "queued") {
       // 排队只存 prompt 会在补位时丢全部上下文；同步保存提交快照（undefined 字段不写入）。
       const queuedSubmission: InstructionWindowQueuedSubmission = {
@@ -309,6 +328,12 @@ export class MissionSubmissionService {
         ...(input.goalIdentifier === undefined
           ? {}
           : { goalIdentifier: input.goalIdentifier }),
+        ...(input.excludeToolNames === undefined
+          ? {}
+          : { excludeToolNames: input.excludeToolNames }),
+        ...(input.rollupLinkIntent === undefined
+          ? {}
+          : { rollupLinkIntent: input.rollupLinkIntent }),
       };
       const queuedRecord: MissionTaskRecordData = {
         sessionId: input.sessionId,
@@ -321,6 +346,9 @@ export class MissionSubmissionService {
         queuedSubmission,
       };
       ports.registerTaskRecord(input.taskIdentifier, queuedRecord);
+      if (input.rollupLinkIntent !== undefined && ports.persistRollupLinkIntent !== undefined) {
+        await ports.persistRollupLinkIntent(input.taskIdentifier, input.rollupLinkIntent).catch(() => undefined);
+      }
       ports.markTaskQueued(input.taskIdentifier);
       ports.emitTaskStatus({
         taskIdentifier: input.taskIdentifier,
@@ -376,6 +404,12 @@ export class MissionSubmissionService {
       ...(input.executionPath === undefined
         ? {}
         : { executionPath: input.executionPath }),
+      ...(input.excludeToolNames === undefined
+        ? {}
+        : { excludeToolNames: input.excludeToolNames }),
+      ...(input.rollupLinkIntent === undefined
+        ? {}
+        : { rollupLinkIntent: input.rollupLinkIntent }),
     });
     ports.assertOpen();
     if (instructionLink !== null) {

@@ -71,6 +71,12 @@ async submitTask(input: {
     assignedFileList?: ReadonlyArray<string>;
     /** 允许写入的项目相对目录（随 mission 落 central task 种子 executionPath）。 */
     executionPath?: string;
+    /** 控制面闭环直入：跳过指令窗口排队直接受理（默认 false 行为不变）。 */
+    controlPlane?: boolean;
+    /** 控制器构建 Worker 工具面时最终剔除的工具名。 */
+    excludeToolNames?: ReadonlyArray<string>;
+    /** 排队兜底时的待绑定验收 rollup 链接意图（补位创建 mission 时挂到该待命任务）。 */
+    rollupLinkIntent?: { readonly waitingMissionIdentifier: string; readonly reviewRound: number };
   }): Promise<PublicTaskResult> {
     /** MISSION-WRITE-01 切片 3/4：编排已迁到 MissionSubmissionService（状态经端口注入）。 */
     let resolvedInput = input;

@@ -150,6 +150,13 @@ async deliverAgentDelegatedChildrenReview(input: {
       waitForReply: false,
       targetAgentInstanceIdentifier: input.ownerAgentInstanceIdentifier,
       targetAgentHierarchyLevel: input.ownerHierarchyLevel,
+      // 1a 直入同步拿 mission id 建链接；1b 仍排队时带意图兜底；2 剔除会触发空序列重试的 taskSequenceStatus。
+      controlPlane: true,
+      excludeToolNames: ["taskSequenceStatus"],
+      rollupLinkIntent: {
+        waitingMissionIdentifier: input.parentMissionIdentifier,
+        reviewRound: input.reviewRound,
+      },
       ...(reviewWorkspaceRoot !== undefined ? { workspaceRootPath: reviewWorkspaceRoot } : {}),
       ...(input.projectIdentifier === null ? {} : { projectIdentifier: input.projectIdentifier }),
       ...(input.conversationIdentifier === null

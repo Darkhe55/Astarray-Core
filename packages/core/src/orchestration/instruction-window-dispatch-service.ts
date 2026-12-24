@@ -29,6 +29,9 @@ export interface InstructionWindowQueuedSubmission {
   readonly allowedToolNames?: ReadonlyArray<string>;
   readonly thinkingIntensity?: DelegatedThinkingIntensity;
   readonly goalIdentifier?: string;
+  readonly excludeToolNames?: ReadonlyArray<string>;
+  /** 待绑定 rollup 链接意图：补位创建 mission 时据此把验收 mission 链接到原待命任务。 */
+  readonly rollupLinkIntent?: { readonly waitingMissionIdentifier: string; readonly reviewRound: number };
 }
 
 export interface InstructionWindowStorePort {
@@ -84,7 +87,13 @@ export interface InstructionWindowDispatchPorts {
     prompt: string;
     sessionId: string;
     queuedSubmission?: InstructionWindowQueuedSubmission;
+    rollupLinkIntent?: { readonly waitingMissionIdentifier: string; readonly reviewRound: number };
   }): Promise<string>;
+  /** 重启后内存 queuedSubmission 丢失时的磁盘回退查询（按排队 taskIdentifier 查）。 */
+  findPersistedRollupLinkIntent?: (
+    taskIdentifier: string,
+  ) => Promise<{ readonly waitingMissionIdentifier: string; readonly reviewRound: number } | null>;
+  deletePersistedRollupLinkIntent?: (taskIdentifier: string) => Promise<void>;
   acquireDispatchLock(): boolean;
   releaseDispatchLock(): void;
 }
@@ -196,11 +205,21 @@ export class InstructionWindowDispatchService {
       record.queuedPrompt = null;
       delete record.queuedSubmission;
       try {
+        const persistedIntent =
+          queuedSubmission?.rollupLinkIntent === undefined &&
+          this.ports.findPersistedRollupLinkIntent !== undefined
+            ? await this.ports.findPersistedRollupLinkIntent(nextTaskIdentifier).catch(() => null)
+            : null;
+        const rollupLinkIntent = queuedSubmission?.rollupLinkIntent ?? persistedIntent ?? undefined;
         const missionIdentifier = await this.ports.submitPrompt({
           prompt,
           sessionId: record.sessionId,
           ...(queuedSubmission === undefined ? {} : { queuedSubmission }),
+          ...(rollupLinkIntent !== undefined ? { rollupLinkIntent } : {}),
         });
+        if (rollupLinkIntent !== undefined && this.ports.deletePersistedRollupLinkIntent !== undefined) {
+          await this.ports.deletePersistedRollupLinkIntent(nextTaskIdentifier).catch(() => undefined);
+        }
         record.missionIdentifier = missionIdentifier;
         if (record.instructionLink !== null) {
           const store = await this.ports.getStore();

@@ -4452,6 +4452,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           startTaskMonitor: (taskIdentifier: string) => {
             this.startTaskMonitor(taskIdentifier);
           },
+          findPersistedRollupLinkIntent: async (taskIdentifier) =>
+            await this.readPersistedRollupLinkIntents().then((map) => map[taskIdentifier] ?? null),
+          deletePersistedRollupLinkIntent: async (taskIdentifier) => {
+            const map = await this.readPersistedRollupLinkIntents();
+            if (!(taskIdentifier in map)) return;
+            delete map[taskIdentifier];
+            await this.writePersistedRollupLinkIntents(map);
+          },
           submitPrompt: async (input) => {
             const snapshot = input.queuedSubmission;
             // 与 submitPromptToController 同一展开口径：把排队快照恢复进 handleUserMessage。
@@ -4498,6 +4506,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               ...(snapshot?.executionPath === undefined
                 ? {}
                 : { executionPath: snapshot.executionPath }),
+              ...(snapshot?.excludeToolNames === undefined
+                ? {}
+                : { excludeToolNames: snapshot.excludeToolNames }),
+              ...(input.rollupLinkIntent !== undefined || snapshot?.rollupLinkIntent !== undefined
+                ? { rollupLinkIntent: (input.rollupLinkIntent ?? snapshot?.rollupLinkIntent)! }
+                : {}),
               ...(agentIdentityProfile === undefined ? {} : { agentIdentityProfile }),
             });
           },
@@ -4576,6 +4590,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             await this.getInstructionWindowStore()
           ).linkMission(instructionIdentifier, missionIdentifier);
         },
+        persistRollupLinkIntent: async (taskIdentifier, intent) => {
+          const map = await this.readPersistedRollupLinkIntents();
+          map[taskIdentifier] = intent;
+          await this.writePersistedRollupLinkIntents(map);
+        },
         submitPromptToController: async (input) => {
           try {
             const agentIdentityProfile =
@@ -4632,6 +4651,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               ...(input.executionPath === undefined
                 ? {}
                 : { executionPath: input.executionPath }),
+              ...(input.excludeToolNames === undefined
+                ? {}
+                : { excludeToolNames: input.excludeToolNames }),
+              ...(input.rollupLinkIntent === undefined
+                ? {}
+                : { rollupLinkIntent: input.rollupLinkIntent }),
               ...(agentIdentityProfile === undefined ? {} : { agentIdentityProfile }),
             });
           } catch (error) {
@@ -6647,6 +6672,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      * 缺省 `true`：保持同步等待回复的既有行为（TUI 等调用方不受影响）。
      */
     readonly waitForReply?: boolean;
+    /** 控制面直入（L2/L3 submitTask 分支跳过指令窗口排队；验收回合提交用）。 */
+    readonly controlPlane?: boolean;
+    /** Worker 工具面剔除名单（透传 submitTask）。 */
+    readonly excludeToolNames?: ReadonlyArray<string>;
+    /** 待绑定验收 rollup 链接意图（透传 submitTask，排队兜底用）。 */
+    readonly rollupLinkIntent?: { readonly waitingMissionIdentifier: string; readonly reviewRound: number };
   }): Promise<
     | {
         readonly kind: "reply";
@@ -6769,6 +6800,33 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       };
     }
     return this.sharedRunHistoryStore.store;
+  }
+
+  private async readPersistedRollupLinkIntents(): Promise<
+    Record<string, { readonly waitingMissionIdentifier: string; readonly reviewRound: number }>
+  > {
+    if (this.stateDirectory === null) return {};
+    try {
+      const raw = JSON.parse(
+        await fs.readFile(path.join(this.stateDirectory, "delegation-rollup-link-intents.json"), "utf8"),
+      ) as { intents?: Record<string, { waitingMissionIdentifier: string; reviewRound: number }> };
+      return raw.intents !== null && typeof raw.intents === "object" && raw.intents !== undefined
+        ? { ...raw.intents }
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private async writePersistedRollupLinkIntents(
+    intents: Record<string, { readonly waitingMissionIdentifier: string; readonly reviewRound: number }>,
+  ): Promise<void> {
+    if (this.stateDirectory === null) return;
+    const { writeAtomicJson } = await import("./infra/atomic-json.js");
+    await writeAtomicJson(path.join(this.stateDirectory, "delegation-rollup-link-intents.json"), {
+      schemaVersion: 1,
+      intents,
+    });
   }
 
   /** 纠偏诊断只写 run-history（方括号前缀留在执行过程组，不升格为气泡）。 */
@@ -7052,6 +7110,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     assignedFileList?: ReadonlyArray<string>;
     /** 允许写入的项目相对目录（随 mission 落 central task 种子 executionPath）。 */
     executionPath?: string;
+    /** 控制面闭环直入：跳过指令窗口排队直接受理（默认 false 行为不变）。 */
+    controlPlane?: boolean;
+    /** 控制器构建 Worker 工具面时最终剔除的工具名。 */
+    excludeToolNames?: ReadonlyArray<string>;
+    /** 排队兜底时的待绑定验收 rollup 链接意图（补位创建 mission 时挂到该待命任务）。 */
+    rollupLinkIntent?: { readonly waitingMissionIdentifier: string; readonly reviewRound: number };
   }): Promise<PublicTaskResult> {
     return await this.createSubmissionFacet().submitTask(input);
   }

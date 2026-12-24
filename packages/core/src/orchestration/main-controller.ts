@@ -1228,6 +1228,8 @@ export class MainController {
   /** 段 2：每个原待命 mission 已启动的验收轮次（上限 3，关系索引持久化）。 */
   private readonly acceptanceRoundByWaitingMission = new Map<string, number>();
   private delegationLifecycleNoteSeq = 0;
+  /** V15 修复 2：各 mission 在最终 Worker 工具投影中剔除的工具名集合。 */
+  private readonly missionExcludedToolNames = new Map<string, ReadonlySet<string>>();
   /** 2026-12-15（P4）：各 mission 的思考强度（上级自分配；缺省不记录 ⇒ standard）。 */
   private readonly missionThinkingIntensities = new Map<string, DelegatedThinkingIntensity>();
 
@@ -1715,6 +1717,10 @@ export class MainController {
       readonly assignedFileList?: ReadonlyArray<string>;
       /** 允许写入的项目相对目录（随 mission 落进 central task 种子）。 */
       readonly executionPath?: string;
+      /** 构建 Worker 工具面时最终剔除的工具名集合（如验收回合剔除 taskSequenceStatus）。 */
+      readonly excludeToolNames?: ReadonlyArray<string>;
+      /** 待绑定验收 rollup 链接意图：missionId 生成后、调度器启动前立即登记链接。 */
+      readonly rollupLinkIntent?: { readonly waitingMissionIdentifier: string; readonly reviewRound: number };
     },
   ): Promise<string> {
     /**
@@ -2147,6 +2153,20 @@ export class MainController {
         sequenceOwnerAgentInstanceIdentifier:
           preparedSequence?.ownerAgentInstanceIdentifier ?? null,
       });
+    }
+    // 工具剔除与验收 rollup 链接都必须在启动调度器（模型首轮请求发出）之前就绪。
+    if (options?.excludeToolNames !== undefined && options.excludeToolNames.length > 0) {
+      this.missionExcludedToolNames.set(missionId, new Set(options.excludeToolNames));
+    }
+    if (
+      options?.rollupLinkIntent !== undefined &&
+      options.rollupLinkIntent.waitingMissionIdentifier.trim() !== ""
+    ) {
+      this.registerReviewMissionLink(
+        missionId,
+        options.rollupLinkIntent.waitingMissionIdentifier,
+        options.rollupLinkIntent.reviewRound,
+      );
     }
     if (mode === "assist") {
       this.launchAssistMission(
@@ -2815,10 +2835,22 @@ export class MainController {
     if (store !== null && store !== undefined) {
       void store
         .upsert({ missionIdentifier: reviewMissionIdentifier, rollupWaitingMissionIdentifier: waitingMissionIdentifier })
-        .catch(() => undefined);
+        .catch((upsertError: unknown) => {
+          this.options.streamOutput(
+            waitingMissionIdentifier,
+            "[验收链接] 验收链接关系索引落盘失败（内存链接已生效）：" +
+              (upsertError instanceof Error ? upsertError.message : String(upsertError)),
+          );
+        });
       void store
         .upsert({ missionIdentifier: waitingMissionIdentifier, acceptanceReviewRound: reviewRound })
-        .catch(() => undefined);
+        .catch((upsertError: unknown) => {
+          this.options.streamOutput(
+            waitingMissionIdentifier,
+            "[验收链接] 验收轮次关系索引落盘失败（内存计数已生效）：" +
+              (upsertError instanceof Error ? upsertError.message : String(upsertError)),
+          );
+        });
     }
   }
 
@@ -2941,10 +2973,22 @@ export class MainController {
     if (store !== null && store !== undefined) {
       await store
         .upsert({ missionIdentifier: reviewMissionIdentifier, rollupWaitingMissionIdentifier: parentMissionIdentifier })
-        .catch(() => undefined);
+        .catch((upsertError: unknown) => {
+          this.options.streamOutput(
+            parentMissionIdentifier,
+            "[验收链接] 验收唤醒后链接关系索引落盘失败告警：" +
+              (upsertError instanceof Error ? upsertError.message : String(upsertError)),
+          );
+        });
       await store
         .upsert({ missionIdentifier: parentMissionIdentifier, acceptanceReviewRound: nextRound })
-        .catch(() => undefined);
+        .catch((upsertError: unknown) => {
+          this.options.streamOutput(
+            parentMissionIdentifier,
+            "[验收链接] 验收唤醒后轮次关系索引落盘失败告警：" +
+              (upsertError instanceof Error ? upsertError.message : String(upsertError)),
+          );
+        });
     }
     await this.appendDelegationLifecycleNote(
       parentMissionIdentifier,
@@ -7819,7 +7863,11 @@ export class MainController {
               : lease.runtime;
           return this.wrapRuntimeForWorkWindow(baseRuntime, missionId);
         },
-        toolDescriptorFactory: this.options.resolveToolDescriptors,
+        toolDescriptorFactory: (task) => {
+          const descriptors = this.options.resolveToolDescriptors?.(task) ?? [];
+          const excluded = this.missionExcludedToolNames.get(missionId);
+          return excluded === undefined ? descriptors : descriptors.filter((d) => !excluded.has(d.name));
+        },
         toolPortFactory: (task, agentInstanceId) =>
           this.buildWorkerToolPortWithRecoveryCheckpointing(
             missionId,
@@ -8153,7 +8201,11 @@ export class MainController {
               : lease.runtime;
           return this.wrapRuntimeForWorkWindow(baseRuntime, missionId);
         },
-        toolDescriptorFactory: this.options.resolveToolDescriptors,
+        toolDescriptorFactory: (task) => {
+          const descriptors = this.options.resolveToolDescriptors?.(task) ?? [];
+          const excluded = this.missionExcludedToolNames.get(missionId);
+          return excluded === undefined ? descriptors : descriptors.filter((d) => !excluded.has(d.name));
+        },
         toolPortFactory: (task, agentInstanceId) =>
           this.buildWorkerToolPortWithRecoveryCheckpointing(
             missionId,

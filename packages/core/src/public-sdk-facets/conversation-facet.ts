@@ -162,6 +162,12 @@ async submitConversationTurn(input: {
      * 缺省 `true`：保持同步等待回复的既有行为（TUI 等调用方不受影响）。
      */
     readonly waitForReply?: boolean;
+    /** 控制面直入（透传给 L2/L3 submitTask 分支跳过指令窗口排队；主 Agent 分支不使用）。 */
+    readonly controlPlane?: boolean;
+    /** 透传给 L2/L3 submitTask 分支的 Worker 工具剔除名单。 */
+    readonly excludeToolNames?: ReadonlyArray<string>;
+    /** 透传给 L2/L3 submitTask 分支的待绑定验收 rollup 链接意图。 */
+    readonly rollupLinkIntent?: { readonly waitingMissionIdentifier: string; readonly reviewRound: number };
   }): Promise<
     | {
         readonly kind: "reply";
@@ -233,6 +239,9 @@ async submitConversationTurn(input: {
                 ? {}
                 : { targetAgentParentIdentifier: input.targetAgentParentIdentifier }),
             }),
+        ...(input.controlPlane === undefined ? {} : { controlPlane: input.controlPlane }),
+        ...(input.excludeToolNames === undefined ? {} : { excludeToolNames: input.excludeToolNames }),
+        ...(input.rollupLinkIntent === undefined ? {} : { rollupLinkIntent: input.rollupLinkIntent }),
       });
       return {
         kind: "task",
