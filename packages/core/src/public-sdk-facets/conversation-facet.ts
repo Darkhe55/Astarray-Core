@@ -138,6 +138,7 @@ export interface ConversationFacetHost {
   failMainAgentTurnMission(missionIdentifier: string, error: unknown): Promise<void>;
   interruptMainAgentTurnMission(missionIdentifier: string): Promise<void>;
   getSharedRunHistoryStore(): RunHistoryStore;
+  nextLengthContinuationNoteSequence(): number;
   emit(event: PublicAstarrayEvent): void;
   nextEventIdempotencyId(): string;
   createPublicError(errorCode: string, message: string): Error;
@@ -981,5 +982,50 @@ async interruptMainAgentTurnMission(missionIdentifier: string): Promise<void> {
       status: "blocked",
       statusUpdatedAtIso: nowIso,
     });
+  }
+
+async appendLengthContinuationRunHistory(
+    missionIdentifier: string,
+    noteText: string,
+  ): Promise<void> {
+    if (this.host.stateDirectory === null) return;
+    const sequence = this.host.nextLengthContinuationNoteSequence();
+    const nowIso = new Date().toISOString();
+    await this.host.getSharedRunHistoryStore()
+      .appendEvent({
+        missionIdentifier,
+        event: {
+          eventIdentifier:
+            "length-continuation:" +
+            missionIdentifier +
+            ":" +
+            nowIso +
+            ":" +
+            String(sequence),
+          kind: "model-note",
+          recordedAtIso: nowIso,
+          payloadJson: JSON.stringify({ text: noteText }),
+        },
+      })
+      .catch(() => undefined);
+  }
+
+async appendDelegationCorrectionRunHistory(
+    missionIdentifier: string,
+    diagnosticText: string,
+  ): Promise<void> {
+    if (this.host.stateDirectory === null) return;
+    await this.host.getSharedRunHistoryStore()
+      .appendEvent({
+        missionIdentifier,
+        event: {
+          eventIdentifier:
+            "delegation-correction:" + missionIdentifier + ":" + String(Date.now()),
+          kind: "model-note",
+          recordedAtIso: new Date().toISOString(),
+          payloadJson: JSON.stringify({ text: diagnosticText }),
+        },
+      })
+      .catch(() => undefined);
   }
 }

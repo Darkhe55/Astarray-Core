@@ -43,6 +43,10 @@ export const ALLOWED_REVERSE_DEPENDENCIES = new Set([
   "tools/builtins.ts -> orchestration/environment-proposal-store.ts",
   // 2026-12-24 并行会话新增（file-view 只读视图能力），待还：下沉端口或移出 tools 依赖
   "tools/builtins.ts -> orchestration/file-view-service.ts",
+  // 2026-12-26 并行会话新增（sense 工具依赖 orchestration 的源管理与存储），待还：端口化或下沉契约
+  "tools/sense-tools.ts -> orchestration/sense-source-manager.ts",
+  "tools/sense-tools.ts -> orchestration/sense-source-store.ts",
+  "tools/sense-tools.ts -> orchestration/sense-source-condition.ts",
   "tools/controlled-cross-project-resource-io.ts -> orchestration/cross-project-authorization-store.ts",
   "tools/cross-project-human-edit-guard.ts -> orchestration/cross-project-authorization-store.ts",
   "tools/goal-proposal-tool.ts -> orchestration/goal-contract-proposal.ts",

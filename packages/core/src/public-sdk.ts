@@ -325,6 +325,7 @@ import { PermissionFacet } from "./public-sdk-facets/permission-facet.js";
 import { OpsFacet } from "./public-sdk-facets/ops-facet.js";
 import { SummaryFacet } from "./public-sdk-facets/summary-facet.js";
 import { GuidanceRecordFacet } from "./public-sdk-facets/guidance-record-facet.js";
+import { AgentDirectFacet } from "./public-sdk-facets/agent-direct-facet.js";
 import { PreservationFacet } from "./public-sdk-facets/preservation-facet.js";
 import { AccuracyFacet } from "./public-sdk-facets/accuracy-facet.js";
 import { VerificationFacet } from "./public-sdk-facets/verification-facet.js";
@@ -4088,6 +4089,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private missionFacetInstance: MissionFacet | null = null;
   private summaryFacetInstance: SummaryFacet | null = null;
   private guidanceRecordFacetInstance: GuidanceRecordFacet | null = null;
+  /** 持久次级 Agent 直接创建子门面（2026-12-26，拆分自本类）。 */
+  private agentDirectFacetInstance: AgentDirectFacet | null = null;
   private preservationFacetInstance: PreservationFacet | null = null;
   private accuracyFacetInstance: AccuracyFacet | null = null;
   private verificationFacetInstance: VerificationFacet | null = null;
@@ -4715,8 +4718,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         requireSession: (sessionId: string) => {
           this.requireSession(sessionId);
         },
-        emitExecutionStatusIfChanged: (input) => this.emitExecutionStatusIfChanged(input),
         toProcessExecutionPublicError: (error) => this.toProcessExecutionPublicError(error),
+        lastEmittedExecutionStatuses: this.lastEmittedExecutionStatuses,
+        emit: (event) => this.emit(event),
+        nextSessionEventRevision: (sessionId: string) => this.nextSessionEventRevision(sessionId),
+        nextEventIdempotencyId: () => this.nextEventIdempotencyId(),
         runtime: {
           processExecutionController: this.runtime.processExecutionController,
           mainAgentInstanceId: this.runtime.mainAgentInstanceId,
@@ -4731,7 +4737,6 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       this.escalationFacetInstance = new EscalationFacet({
         assertOpen: () => this.assertOpen(),
         requireStateDirectory: () => this.requireStateDirectory(),
-        createEscalationWorkflow: () => this.createEscalationWorkflow(),
       });
     }
     return this.escalationFacetInstance;
@@ -4767,7 +4772,22 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return this.projectLocationFacetInstance;
   }
 
-  private createGuidanceRecordFacet(): GuidanceRecordFacet {
+  private createAgentDirectFacet(): AgentDirectFacet {
+    if (this.agentDirectFacetInstance === null) {
+      this.agentDirectFacetInstance = new AgentDirectFacet({
+        assertOpen: () => this.assertOpen(),
+        requireSession: (sessionId: string) => {
+          this.requireSession(sessionId);
+        },
+        stateDirectory: this.stateDirectory,
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.agentDirectFacetInstance;
+  }
+
+    private createGuidanceRecordFacet(): GuidanceRecordFacet {
     if (this.guidanceRecordFacetInstance === null) {
       this.guidanceRecordFacetInstance = new GuidanceRecordFacet({
         stateDirectory: this.stateDirectory,
@@ -4975,6 +4995,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         getSharedRunHistoryStore: () => this.getSharedRunHistoryStore(),
         emit: (event) => this.emit(event),
         nextEventIdempotencyId: () => this.nextEventIdempotencyId(),
+        nextLengthContinuationNoteSequence: () => {
+          this.lengthContinuationNoteSequence += 1;
+          return this.lengthContinuationNoteSequence;
+        },
         createPublicError: (errorCode: string, message: string) =>
           new PublicApplicationError(errorCode, message),
       });
@@ -6264,26 +6288,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly displayName: string;
     readonly modelIdentifier?: string;
   }): Promise<{ readonly agentInstanceIdentifier: string }> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
-    }
-    const { randomUUID } = await import("node:crypto");
-    const agentInstanceIdentifier = "agent-" + randomUUID().slice(0, 8);
-    await new AgentProfileRegistry({ stateDirectory: this.stateDirectory }).register({
-      agentInstanceIdentifier,
-      projectIdentifier: input.projectIdentifier ?? null,
-      displayName: input.displayName,
-      hierarchyLevel: 2,
-      parentAgentInstanceIdentifier: input.parentAgentInstanceIdentifier,
-      modelIdentifier: input.modelIdentifier ?? null,
-    });
-    await new AgentCreationRegistry({ stateDirectory: this.stateDirectory }).registerCreatedAgent({
-      agentInstanceId: agentInstanceIdentifier,
-      createdByAgentInstanceId: input.parentAgentInstanceIdentifier,
-    });
-    return { agentInstanceIdentifier };
+    return await this.createAgentDirectFacet().createSecondaryAgentDirect(input);
   }
 
   async removeAgentDirect(input: {
@@ -6689,51 +6694,20 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** 纠偏诊断只写 run-history（方括号前缀留在执行过程组，不升格为气泡）。 */
-  private async appendDelegationCorrectionRunHistory(
+  async appendDelegationCorrectionRunHistory(
     missionIdentifier: string,
     diagnosticText: string,
   ): Promise<void> {
-    if (this.stateDirectory === null) return;
-    await this.getSharedRunHistoryStore()
-      .appendEvent({
-        missionIdentifier,
-        event: {
-          eventIdentifier:
-            "delegation-correction:" + missionIdentifier + ":" + String(Date.now()),
-          kind: "model-note",
-          recordedAtIso: new Date().toISOString(),
-          payloadJson: JSON.stringify({ text: diagnosticText }),
-        },
-      })
-      .catch(() => undefined);
+    return await this.createConversationFacet().appendDelegationCorrectionRunHistory(missionIdentifier, diagnosticText);
   }
 
   private lengthContinuationNoteSequence = 0;
 
-  private async appendLengthContinuationRunHistory(
+  async appendLengthContinuationRunHistory(
     missionIdentifier: string,
     noteText: string,
   ): Promise<void> {
-    if (this.stateDirectory === null) return;
-    this.lengthContinuationNoteSequence += 1;
-    const nowIso = new Date().toISOString();
-    await this.getSharedRunHistoryStore()
-      .appendEvent({
-        missionIdentifier,
-        event: {
-          eventIdentifier:
-            "length-continuation:" +
-            missionIdentifier +
-            ":" +
-            nowIso +
-            ":" +
-            String(this.lengthContinuationNoteSequence),
-          kind: "model-note",
-          recordedAtIso: nowIso,
-          payloadJson: JSON.stringify({ text: noteText }),
-        },
-      })
-      .catch(() => undefined);
+    return await this.createConversationFacet().appendLengthContinuationRunHistory(missionIdentifier, noteText);
   }
 
   /**
@@ -7074,7 +7048,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 失败原因先过凭据目录（与运行历史同一口径）：执行失败常把命令与密钥片段带出来，
    * 事件流同样不得留原文。
    */
-  private emitExecutionStatusIfChanged(input: {
+  emitExecutionStatusIfChanged(input: {
     sessionId: string;
     executionId: string;
     status: string;
@@ -7082,20 +7056,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     failureReason: string | null;
     terminationKind: string | null;
   }): void {
-    const previousStatus = this.lastEmittedExecutionStatuses.get(input.executionId);
-    if (previousStatus === input.status) return;
-    this.lastEmittedExecutionStatuses.set(input.executionId, input.status);
-    this.emit({
-      eventType: "execution-status",
-      executionId: input.executionId,
-      status: input.status,
-      exitCode: input.exitCode,
-      failureReason:
-        input.failureReason === null ? null : redactSensitiveText(input.failureReason),
-      terminationKind: input.terminationKind,
-      revision: this.nextSessionEventRevision(input.sessionId),
-      idempotencyId: this.nextEventIdempotencyId(),
-    });
+    return this.createProcessExecutionFacet().emitExecutionStatusIfChanged(input);
   }
 
   /** 把执行控制面的领域错误映射成公开错误（不泄漏内部细节）。 */
@@ -7404,19 +7365,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly referencedDocumentIdentifiers: ReadonlyArray<string>;
     readonly forwardToAgentInstanceId?: string | null;
   }): Promise<EscalationHandleOutcome> {
-    this.assertOpen();
-    return this.createEscalationWorkflow().handle({
-      requestIdentifier: input.requestIdentifier,
-      expectedVersion: input.expectedVersion,
-      handlerAgentInstanceId: input.handlerAgentInstanceId,
-      disposition: input.disposition,
-      reason: input.reason,
-      referencedDocumentIdentifiers: input.referencedDocumentIdentifiers,
-      handledAtIso: new Date().toISOString(),
-      ...(input.forwardToAgentInstanceId === undefined
-        ? {}
-        : { forwardToAgentInstanceId: input.forwardToAgentInstanceId }),
-    });
+    return await this.createEscalationFacet().handleEscalation(input);
   }
 
   /** COORD-05：只读查询一条请示记录。 */
@@ -7426,39 +7375,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return await this.createEscalationFacet().queryEscalation(input);
   }
 
-  private createEscalationWorkflow(): EscalationWorkflow {
-    const stateDirectory = this.requireStateDirectory();
-    const registry = new AgentCreationRegistry({ stateDirectory });
-    return new EscalationWorkflow({
-      store: new EscalationRequestStore({ baseDirectory: stateDirectory }),
-      resolveCreatorOf: async (agentInstanceId) => {
-        const record = await registry.getRecord(agentInstanceId);
-        return record?.createdByAgentInstanceId ?? null;
-      },
-      isAgentKnown: async (agentInstanceId) => {
-        const record = await registry.getRecord(agentInstanceId);
-        return record !== null && record.recycledAtIso === null;
-      },
-      /**
-       * COORD-05-04（2026-11-30）：**用户呈交落盘**。
-       *
-       * 此前门面没有该端口 ⇒ 到达用户通道时"声称已呈交但什么也没发生"。
-       * 现在至少产生**持久化呈交回执**（可复查、幂等覆盖同一请求），并返回回执标识；
-       * 真实用户界面通道仍属宿主职责（GUI 侧消费该回执），不在此冒充。
-       */
-      onSubmitToUser: async (record) =>
-        await writeEscalationUserSubmission({
-          stateDirectory,
-          record,
-          submittedAtIso: new Date().toISOString(),
-        }),
-      onResolved: async (record) =>
-        await writeEscalationDecisionWriteBack({
-          stateDirectory,
-          record,
-          resolvedAtIso: new Date().toISOString(),
-        }),
-    });
+  createEscalationWorkflow(): EscalationWorkflow {
+    return this.createEscalationFacet().createEscalationWorkflow();
   }
 
   private requireStateDirectory(): string {

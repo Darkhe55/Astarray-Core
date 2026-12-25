@@ -5,19 +5,16 @@
  * 状态变化观察即发布（emitExecutionStatusIfChanged），错误映射由 facade 注入。
  */
 import type { ProcessExecutionController } from "../execution/process-execution-controller.js";
+import type { PublicAstarrayEvent } from "../public-sdk-types.js";
 import { redactSensitiveText } from "../orchestration/diagnostic-event-store.js";
 
 export interface ProcessExecutionFacetHost {
   assertOpen(): void;
   requireSession(sessionId: string): void;
-  emitExecutionStatusIfChanged(input: {
-    sessionId: string;
-    executionId: string;
-    status: string;
-    exitCode: number | null;
-    failureReason: string | null;
-    terminationKind: string | null;
-  }): void;
+  readonly lastEmittedExecutionStatuses: Map<string, string>;
+  emit(event: PublicAstarrayEvent): void;
+  nextSessionEventRevision(sessionId: string): number;
+  nextEventIdempotencyId(): string;
   toProcessExecutionPublicError(error: unknown): Error;
   readonly runtime: {
     readonly processExecutionController: ProcessExecutionController;
@@ -56,7 +53,7 @@ async queryProcessExecution(input: {
        * 为什么在查询时发：SDK 没有执行生命周期钩子，而调用方是通过轮询观察状态的；
        * 以"上次已发布状态"为基线，只在**真的变化**时发，避免每次轮询重复投递。
        */
-      this.host.emitExecutionStatusIfChanged({
+      this.emitExecutionStatusIfChanged({
         sessionId: input.sessionId,
         executionId: status.executionId,
         status: status.status,
@@ -93,7 +90,7 @@ async cancelProcessExecution(input: {
         executionId: input.executionId,
         reason: input.reason,
       });
-      this.host.emitExecutionStatusIfChanged({
+      this.emitExecutionStatusIfChanged({
         sessionId: input.sessionId,
         executionId: status.executionId,
         status: status.status,
@@ -142,5 +139,29 @@ async readProcessExecutionOutput(input: {
     } catch (error) {
       throw this.host.toProcessExecutionPublicError(error);
     }
+  }
+
+emitExecutionStatusIfChanged(input: {
+    sessionId: string;
+    executionId: string;
+    status: string;
+    exitCode: number | null;
+    failureReason: string | null;
+    terminationKind: string | null;
+  }): void {
+    const previousStatus = this.host.lastEmittedExecutionStatuses.get(input.executionId);
+    if (previousStatus === input.status) return;
+    this.host.lastEmittedExecutionStatuses.set(input.executionId, input.status);
+    this.host.emit({
+      eventType: "execution-status",
+      executionId: input.executionId,
+      status: input.status,
+      exitCode: input.exitCode,
+      failureReason:
+        input.failureReason === null ? null : redactSensitiveText(input.failureReason),
+      terminationKind: input.terminationKind,
+      revision: this.host.nextSessionEventRevision(input.sessionId),
+      idempotencyId: this.host.nextEventIdempotencyId(),
+    });
   }
 }

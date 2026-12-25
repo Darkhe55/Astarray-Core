@@ -272,5 +272,15 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   `public-sdk.ts` 8,409 → 8,337 行；验证：verify:decoupling-imports 通过、6 个相关测试文件 35 tests +
   main-agent-tools 单测通过；tsc 在 packages/ 下 0 错误（仅并行会话的未跟踪调试文件
   `tests/core/integration/z-dbgtmp.test.ts` 有语法错误，未触碰）。
+- 第 20 刀（2026-12-26，批量，先补推 pending 成功）：`createEscalationWorkflow` + `handleEscalation` → 并入
+  `escalation-facet.ts`（去掉 host 的 createEscalationWorkflow 回调，改为本类方法，openEscalation 同改）；
+  `appendLengthContinuationRunHistory` + `appendDelegationCorrectionRunHistory` → 并入 `conversation-facet.ts`
+  （host 增 nextLengthContinuationNoteSequence 递增回调）；`emitExecutionStatusIfChanged` → 并入
+  `process-execution-facet.ts`（host 增 lastEmittedExecutionStatuses / emit / nextSessionEventRevision /
+  nextEventIdempotencyId）；`createSecondaryAgentDirect` → 新 `agent-direct-facet.ts`；
+  `public-sdk.ts` 8,344 → 8,262 行；验证：typecheck 0（全仓）、verify:decoupling-imports 通过、
+  7 个相关测试文件 38 tests 通过。
+  - 并行会话新增债务登记白名单（待还）：`tools/sense-tools.ts` → orchestration 的 sense-source-manager /
+    sense-source-store / sense-source-condition 3 条反向依赖（2026-12-26 新增）。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。
