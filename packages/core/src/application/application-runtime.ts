@@ -67,6 +67,14 @@ import {
   MonitoringMessageStore,
 } from "../tools/monitoring-delivery-store.js";
 import { SenseSourceManager } from "../orchestration/sense-source-manager.js";
+import {
+  createFileWatchAccessPorts,
+  type FileWatchSenseSourceDefinition,
+} from "../orchestration/sense-file-watch-adapter.js";
+import type {
+  HttpPollSenseSourceDefinition,
+  SenseHttpFetcher,
+} from "../orchestration/sense-http-poll-adapter.js";
 import type {
   CommandSenseRunner,
   CommandSenseSourceDefinition,
@@ -954,6 +962,14 @@ export interface ApplicationRuntimeOptions {
   senseCommandSources?: ReadonlyArray<CommandSenseSourceDefinition>;
   /** SENSE-01：随回合感知块自身 token 预算（缺省 512；另受提示词硬上限剩余空间约束）。 */
   senseInjectionTokenBudget?: number;
+  /** SENSE-02：宿主预注册 file-watch 源（也可经 runtime.sense.registerFileWatchSource 注册）。 */
+  senseFileWatchSources?: ReadonlyArray<FileWatchSenseSourceDefinition>;
+  /** SENSE-02：宿主预注册 http-poll 源（也可经 runtime.sense.registerHttpPollSource 注册）。 */
+  senseHttpPollSources?: ReadonlyArray<HttpPollSenseSourceDefinition>;
+  /** SENSE-02：http-poll 网络出口 fetcher 覆盖端口（网络出口由宿主裁决；未提供用默认 network.read 门控实现）。 */
+  senseHttpFetcher?: SenseHttpFetcher;
+  /** SENSE-02：默认 hostFetcher 底层使用的 fetch 实现（测试/宿主注入；缺省全局 fetch）。 */
+  senseHttpFetchImplementation?: typeof fetch;
   /**
    * EXEC-01-02（2026-11-09）：**按平台自动探测**沙箱后端。
    *
@@ -4030,6 +4046,14 @@ export async function createApplicationRuntime(
         });
       },
       senseInjectionTokenBudget: options.senseInjectionTokenBudget ?? 512,
+      onSenseBlocksInjected: async (callbackInput) => {
+        const manager = senseHolder.current;
+        if (manager === null || callbackInput.injected.length === 0) return;
+        await manager.markTurnObservationsInjected({
+          agentInstanceId: callbackInput.agentInstanceIdentifier,
+          entries: callbackInput.injected,
+        });
+      },
       /**
        * WIRING-04-04（返修卡方案 C）：当前任务包经 **mission↔序列精确映射** 解析。
        * 缺映射 / 声明有包却读不到 ⇒ 返回失败由提供者阻塞（不按名称或最近任务猜）。
@@ -5272,10 +5296,120 @@ export async function createApplicationRuntime(
     }
     return { stdout: stdoutText, stderr: stderrText, exitCode: finalStatus.exitCode ?? 0 };
   };
+  /**
+   * SENSE-02 http-poll 默认网络出口（「网络出口由宿主裁决」）：
+   * 出站前先读当前权限组快照检查 `network.read` 能力——`allow` 才发起请求；`ask`/`deny` 直接拒绝
+   * （不静默绕过 network.read 默认 ask 的后台网络访问）。宿主可用 `senseHttpFetcher` 整体覆盖出口。
+   * 底层 fetch 由 `senseHttpFetchImplementation` 注入（缺省全局 fetch），带超时、禁自动跟随重定向
+   * 与流式字节上限读取（超 `maximumResponseBytes` 即取消流并截断）。
+   */
+  const defaultHttpFetchImplementation = options.senseHttpFetchImplementation ?? fetch;
+  const defaultHostHttpFetcher: SenseHttpFetcher = async (request) => {
+    const projectIdentifier = request.projectIdentifier ?? options.projectIdentifier ?? "workspace";
+    const profileReference =
+      (await resolveCurrentScopedProfileReference({
+        scope: "project",
+        identifier: projectIdentifier,
+      }).catch(() => null)) ?? currentPermissionProfileReference;
+    const profileSnapshot = await configurablePermissionPolicyEngine.readProfileSnapshot(profileReference);
+    const networkReadDecision = profileSnapshot.capabilityDecisions["network.read"] ?? "deny";
+    if (networkReadDecision !== "allow") {
+      throw new DomainError(
+        "sense-source-read-failed",
+        `http-poll 网络出口未获 network.read 权限放行（当前裁决 ${networkReadDecision}）；如需后台轮询请调整权限组或由宿主注入已裁决的 hostFetcher`,
+      );
+    }
+
+    const timeoutController = new AbortController();
+    const timeoutTimer = setTimeout(() => {
+      timeoutController.abort(new Error("http-poll-timeout"));
+    }, request.timeoutMilliseconds);
+    timeoutTimer.unref?.();
+    const signal = AbortSignal.any([request.signal, timeoutController.signal]);
+    try {
+      const response = await defaultHttpFetchImplementation(request.url, {
+        method: request.method,
+        headers: { ...request.headers },
+        ...(request.body === undefined ? {} : { body: request.body }),
+        signal,
+        /** 防跳转到宿主未声明的其它端点 */
+        redirect: "error",
+      });
+      if (response.status < 200 || response.status >= 300) {
+        if (response.body !== null) {
+          await response.body.cancel().catch(() => undefined);
+        }
+        return { status: response.status, bodyText: "", truncated: false };
+      }
+      if (response.body === null) {
+        const buffer = Buffer.from(await response.arrayBuffer());
+        return {
+          status: response.status,
+          bodyText: buffer.subarray(0, request.maximumResponseBytes).toString("utf8"),
+          truncated: buffer.byteLength > request.maximumResponseBytes,
+        };
+      }
+      const reader = response.body.getReader();
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let truncated = false;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value === undefined || value.byteLength === 0) continue;
+          const remaining = request.maximumResponseBytes - totalBytes;
+          if (value.byteLength > remaining) {
+            const takeBytes = Math.max(0, Math.min(remaining, value.byteLength));
+            chunks.push(Buffer.from(value.subarray(0, takeBytes)));
+            totalBytes += takeBytes;
+            truncated = true;
+            break;
+          }
+          chunks.push(Buffer.from(value));
+          totalBytes += value.byteLength;
+        }
+      } finally {
+        if (truncated) await reader.cancel().catch(() => undefined);
+        reader.releaseLock();
+      }
+      const merged = Buffer.concat(chunks, totalBytes);
+      return {
+        status: response.status,
+        bodyText: merged.toString("utf8"),
+        truncated,
+      };
+    } catch (error) {
+      if (timeoutController.signal.aborted) {
+        throw new DomainError(
+          "sense-source-read-failed",
+          `http-poll 请求超时（${String(request.timeoutMilliseconds)}ms）`,
+        );
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeoutTimer);
+    }
+  };
   const monitoringAgentBridge = options.monitoringAgentDeliveryBridge;
   const senseManager = new SenseSourceManager({
     stateDirectory: options.stateDirectory,
     commandRunner: commandSenseRunner,
+    hostFetcher: options.senseHttpFetcher ?? defaultHostHttpFetcher,
+    fileWatchAccessPorts: createFileWatchAccessPorts({
+      protectedStoragePolicy,
+      sensitiveContentAccessPolicy,
+    }),
+    resolveWorkspaceRoot: async (projectIdentifier) => {
+      if (options.projectWorkspaceRootsProvider !== undefined) {
+        const roots = await options
+          .projectWorkspaceRootsProvider(projectIdentifier)
+          .catch(() => [] as ReadonlyArray<string>);
+        const firstRoot = roots[0];
+        if (firstRoot !== undefined && firstRoot.trim() !== "") return firstRoot;
+      }
+      return options.workspaceRootPath ?? process.cwd();
+    },
     bubbleDelivery: async (bubbleInput) => {
       await new MonitoringMessageStore({ stateDirectory: options.stateDirectory }).append({
         messageIdentifier: bubbleInput.messageIdentifier,
@@ -5314,6 +5448,13 @@ export async function createApplicationRuntime(
   for (const sourceDefinition of options.senseCommandSources ?? []) {
     senseManager.registerCommandSource(sourceDefinition);
   }
+  for (const sourceDefinition of options.senseFileWatchSources ?? []) {
+    senseManager.registerFileWatchSource(sourceDefinition);
+  }
+  for (const sourceDefinition of options.senseHttpPollSources ?? []) {
+    senseManager.registerHttpPollSource(sourceDefinition);
+  }
+  await senseManager.restorePersistedSubscriptions();
   senseManager.startBackgroundTimer();
   senseHolder.current = senseManager;
 
@@ -6967,6 +7108,7 @@ const controller = new MainController({
         manager: senseManager,
         callerAgentInstanceId: agentInstanceId ?? `worker:${task.id}`,
         projectIdentifier: projectIdentifier ?? options.projectIdentifier ?? "workspace",
+        ...(workspaceRootPath === undefined ? {} : { workspaceRootPath }),
       });
       /**
        * TOOL-INDEX-01 三期：索引模式的常驻工具（searchTools/describeTools）由

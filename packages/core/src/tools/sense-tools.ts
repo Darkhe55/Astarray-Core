@@ -16,7 +16,11 @@ import type {
   SenseSourceManager,
   SenseSubscribeRequest,
 } from "../orchestration/sense-source-manager.js";
-import type { SenseDeliveryMode } from "../orchestration/sense-source-store.js";
+import type {
+  SenseDeliveryMode,
+  SenseSourceParams,
+} from "../orchestration/sense-source-store.js";
+import type { SenseConditionMode } from "../orchestration/sense-source-condition.js";
 
 export const SENSE_SUBSCRIBE_TOOL_NAME = "sense_subscribe";
 export const SENSE_ADJUST_TOOL_NAME = "sense_adjust";
@@ -53,6 +57,25 @@ const SENSE_SUBSCRIBE_DESCRIPTOR: ToolDescriptor = {
       priority: { type: "number", description: "注入优先级整数，默认 0，越大越优先" },
       staleAfterSeconds: { type: "number", description: "超过多少秒未更新视为过期（默认 max(2*intervalSeconds, 60)）" },
       label: { type: "string", description: "可选显示名称" },
+      path: {
+        type: "string",
+        description: "file-watch 源专用：要观测的项目相对路径（必须命中宿主 allowedPathPatterns 白名单；其它源不接受）",
+      },
+      conditionMode: {
+        type: "string",
+        enum: ["always", "on-condition", "on-change"],
+        description: "触发模式（与 deliveryMode 渠道配合）：always 每轮注入/推送（默认）；on-condition 条件满足才注入/推送（condition 必填）；on-change 观测原始值与上次已投递不同才注入/推送",
+      },
+      condition: {
+        type: "object",
+        description: "声明式条件谓词（仅 conditionMode=on-condition 使用，禁 eval）：{ field, op, value }；field=value 取原始值/数字，field=text 取格式化文本，其它为 JSON 点分路径；op 支持 gt/gte/lt/lte/eq/ne/contains 或 > >= < <= == !=",
+        properties: {
+          field: { type: "string" },
+          op: { type: "string", enum: ["gt", "gte", "lt", "lte", "eq", "ne", "contains", ">", ">=", "<", "<=", "==", "!="] },
+          value: { description: "比较目标值（数字比较算子要求 number）" },
+        },
+        required: ["field", "op", "value"],
+      },
     },
     required: ["sourceId"],
   },
@@ -81,6 +104,10 @@ const SENSE_ADJUST_DESCRIPTOR: ToolDescriptor = {
       staleAfterSeconds: { type: "number" },
       label: { type: "string" },
       action: { type: "string", enum: ["pause", "resume"], description: "pause 暂停 / resume 恢复" },
+      conditionMode: { type: "string", enum: ["always", "on-condition", "on-change"] },
+      condition: {
+        description: "声明式条件谓词 { field, op, value }（仅 on-condition；传 null 清除；切到 on-condition 必须提供）",
+      },
     },
     required: ["subscriptionId"],
   },
@@ -141,8 +168,10 @@ const ALLOWED_KEYS: Record<string, ReadonlySet<string>> = {
     "priority",
     "staleAfterSeconds",
     "label",
-    /** 一期仅允许传空值（传非空对象由 manager 明确报 sense-condition-unsupported）。 */
     "condition",
+    "conditionMode",
+    /** file-watch 白名单内相对路径；http-poll/command 源传了会被拒绝。 */
+    "path",
   ]),
   [SENSE_ADJUST_TOOL_NAME]: new Set([
     "subscriptionId",
@@ -153,6 +182,8 @@ const ALLOWED_KEYS: Record<string, ReadonlySet<string>> = {
     "staleAfterSeconds",
     "label",
     "action",
+    "conditionMode",
+    "condition",
   ]),
   [SENSE_CLOSE_TOOL_NAME]: new Set(["subscriptionId"]),
   [SENSE_LIST_TOOL_NAME]: new Set(),
@@ -196,17 +227,26 @@ function toPublicSubscription(entry: {
   readonly nextDueAtIso: string;
   readonly observationSequence: number;
   readonly latestObservation: {
+    readonly rawValue?: string;
     readonly formattedText: string;
     readonly observedAtIso: string;
   } | null;
   readonly lastError: string | null;
   readonly label?: string;
+  readonly conditionMode?: SenseConditionMode;
+  readonly condition?: unknown;
+  readonly sourceParams?: SenseSourceParams;
 }): Record<string, unknown> {
   return {
     subscriptionId: entry.subscriptionId,
     sourceId: entry.sourceId,
     formatTemplate: entry.formatTemplate,
     intervalSeconds: entry.intervalSeconds,
+    conditionMode: entry.conditionMode ?? "always",
+    ...(entry.condition === undefined ? {} : { condition: entry.condition }),
+    ...(entry.sourceParams === undefined || Object.keys(entry.sourceParams).length === 0
+      ? {}
+      : { sourceParams: entry.sourceParams }),
     ...(entry.staleAfterSeconds === undefined ? {} : { staleAfterSeconds: entry.staleAfterSeconds }),
     deliveryMode: entry.deliveryMode,
     priority: entry.priority,
@@ -217,6 +257,7 @@ function toPublicSubscription(entry: {
       entry.latestObservation === null
         ? null
         : {
+            ...(entry.latestObservation.rawValue === undefined ? {} : { rawValue: entry.latestObservation.rawValue }),
             formattedText: entry.latestObservation.formattedText,
             observedAtIso: entry.latestObservation.observedAtIso,
           },
@@ -229,6 +270,7 @@ export function createSenseToolHandlersForCaller(input: {
   readonly manager: SenseSourceManager;
   readonly callerAgentInstanceId: string;
   readonly projectIdentifier: string;
+  readonly workspaceRootPath?: string;
 }): Map<string, SenseToolHandler> {
   const callIdResultCache = new Map<string, ToolCallResult>();
   const remember = (callId: string, result: ToolCallResult): void => {
@@ -297,6 +339,11 @@ export function createSenseToolHandlersForCaller(input: {
         : { staleAfterSeconds: args["staleAfterSeconds"] as number }),
       ...(args["label"] === undefined ? {} : { label: args["label"] as string }),
       ...(args["condition"] === undefined ? {} : { condition: args["condition"] }),
+      ...(args["conditionMode"] === undefined
+        ? {}
+        : { conditionMode: args["conditionMode"] as SenseConditionMode }),
+      ...(args["path"] === undefined ? {} : { sourceParams: { path: args["path"] } }),
+      ...(input.workspaceRootPath === undefined ? {} : { workspaceRootPath: input.workspaceRootPath }),
     };
     const created = await input.manager.subscribe(request);
     return {
@@ -324,6 +371,10 @@ export function createSenseToolHandlersForCaller(input: {
       ...(args["action"] === undefined
         ? {}
         : { action: args["action"] as "pause" | "resume" }),
+      ...(args["conditionMode"] === undefined
+        ? {}
+        : { conditionMode: args["conditionMode"] as SenseConditionMode }),
+      ...(args["condition"] === undefined ? {} : { condition: args["condition"] }),
     });
     return { subscription: toPublicSubscription(adjusted) };
   });

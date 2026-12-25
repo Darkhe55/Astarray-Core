@@ -12,6 +12,11 @@
  *   → 沙箱后端，权限裁决与沙箱环境白名单在既有链路逐次生效，无宿主直执降级通道）。
  */
 import { DomainError } from "../core/errors.js";
+import type { SenseSourceParams } from "./sense-source-store.js";
+
+export interface SenseSubscriptionWatcherHandle {
+  dispose(): void;
+}
 
 export const SENSE_SOURCE_ID_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 export const SENSE_MAX_RAW_VALUE_CHARACTERS = 4_000;
@@ -39,13 +44,37 @@ export interface SenseSourceAdapter {
   readonly label: string;
   readonly defaultFormatTemplate?: string;
   readonly defaultIntervalSeconds?: number;
+  /** 观测原文最大保留字符数（缺省 4000；http-poll 等可声明到 maximumResponseBytes 对应上限）。 */
+  readonly maximumObservationCharacters?: number;
   /** 拉取一次最新值；失败必须抛错（不得把失败伪装成有效读数）。 */
   read(context?: {
     readonly signal?: AbortSignal;
     readonly projectIdentifier?: string;
+    readonly sourceParams?: SenseSourceParams;
+    readonly workspaceRootPath?: string;
   }): Promise<SenseSourceReading>;
-  /** 二期事件流预留：适配器支持主动推送观测时实现。 */
+  /** 事件流通用预留（二期按订阅事件流优先用 `watchForSubscription`）。 */
   watch?(context: SenseSourceWatchContext): Promise<void>;
+  /**
+   * 订阅参数规范化与白名单校验（宿主源适配器实现）：Agent 传入的源参数在此被收敛为白名单内
+   * 固定结构（如 file-watch 的 `{ path }`）；越界/非法参数必须抛 `DomainError("sense-subscription-invalid")`。
+   * 未实现本方法的源视为**不接受任何源参数**。
+   */
+  normalizeSubscriptionParams?(input: {
+    readonly params: Readonly<Record<string, unknown>>;
+    readonly projectIdentifier: string;
+    readonly workspaceRootPath?: string;
+  }): Promise<SenseSourceParams> | SenseSourceParams;
+  /**
+   * 按订阅的事件监听（file-watch 实现）：返回幂等 disposer；观测经 `onReading` 上报。
+   * 适配器内部负责去抖与速率上限。
+   */
+  watchForSubscription?(input: {
+    readonly sourceParams: SenseSourceParams;
+    readonly projectIdentifier: string;
+    readonly workspaceRootPath: string;
+    readonly onReading: (reading: SenseSourceReading) => void;
+  }): Promise<SenseSubscriptionWatcherHandle> | SenseSubscriptionWatcherHandle;
 }
 
 /** 宿主声明的 command 感知源定义（命令与参数白名单的全部来源）。 */
@@ -138,14 +167,16 @@ export function renderSenseFormatTemplate(input: {
   readonly value: string;
   readonly sourceId: string;
   readonly observedAtIso: string;
+  readonly maximumFormattedCharacters?: number;
 }): string {
   const rendered = input.template
     .replaceAll("{{value}}", input.value)
     .replaceAll("{{sourceId}}", input.sourceId)
     .replaceAll("{{observedAtIso}}", input.observedAtIso)
     .trim();
-  if (rendered.length <= SENSE_MAX_FORMATTED_TEXT_CHARACTERS) return rendered;
-  return rendered.slice(0, SENSE_MAX_FORMATTED_TEXT_CHARACTERS - 1) + "…";
+  const maximumCharacters = input.maximumFormattedCharacters ?? SENSE_MAX_FORMATTED_TEXT_CHARACTERS;
+  if (rendered.length <= maximumCharacters) return rendered;
+  return rendered.slice(0, maximumCharacters - 1) + "…";
 }
 
 export function createCommandSenseSourceAdapter(

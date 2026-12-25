@@ -1,19 +1,18 @@
 /**
- * 感知订阅管理器（Sense Source 一期，2026-12-25）。
+ * 感知订阅管理器（Sense Source 一期 2026-12-25；二期扩展 file-watch / http-poll / condition）。
  *
  * 职责：
- * - 宿主侧注册适配器（一期内置 command 适配器，接口预留 `kind` 与 `watch`）；
- * - Agent 订阅的增/调/关/查（`subscribe` / `adjust` / `close` / `listForAgent`），
- *   状态全部落 `SenseSubscriptionStore`（stateDirectory 原子写，重建 facade 后恢复）；
- * - 按 `intervalSeconds` 轮询源并把最新观测写回订阅；轮询在途按 subscriptionId 去重；
- * - 三种投递并存：
- *   - `turn`（拉）：只缓存最新值，回合组装时经 `planSenseTurnInjection` 在预算内注入；
- *   - `bubble`（推）：每次新观测经 `bubbleDelivery`（生产注入 MonitoringMessageStore）写监控气泡；
- *   - `agent`（推）：每次新观测经 `agentTurnDelivery`（生产注入 monitoringAgentDeliveryBridge →
- *     `deliverMonitoringAgentTurn`）回灌订阅者 Agent 回合。
- *
- * 失败语义：读失败或推送失败写入 `lastError` 并按周期继续（推送失败另发软件端告警 `alertSink`），
- * 绝不伪造新读数、绝不把旧读数伪装成刚更新的数据（时间戳保留真实观测时刻）。
+ * - 宿主侧注册适配器：`registerCommandSource` / `registerFileWatchSource` / `registerHttpPollSource`
+ *   或通用 `registerAdapter`；Agent 只能按 `sourceId` 订阅。
+ * - 订阅的增/调/关/查与事件监听生命周期，状态全部落 `SenseSubscriptionStore`（原子写、schemaVersion 1）。
+ * - 投递渠道（`deliveryMode`）：`turn` 随回合拉取注入 / `bubble` 监控气泡 / `agent` 经宿主桥回灌 Agent 回合。
+ * - 触发模式（`conditionMode`）与渠道正交：
+ *   - `always`（默认）：每次新观测都写入缓存并在对应渠道注入/推送（一期行为）；
+ *   - `on-condition`：声明式谓词满足才注入/推送（`condition` 必填；缺失值求值为 false）；
+ *   - `on-change`：原始观测值 `rawValue` 与上次已成功投递到该渠道的值不同才注入/推送
+ *     （比较 `rawValue` 而非 `formattedText`/`observationSequence`，模板时间戳与周期轮询不会误触发）。
+ * - 网络与文件安全端口：`hostFetcher`（「网络出口由宿主裁决」，生产默认实现另过 `network.read` 门控）、
+ *   `fileWatchAccessPorts`（工作区/受保护存储/敏感路径与 DLP 检查端口）均由宿主装配注入，适配器不直开出站/裸读旁路。
  */
 import { randomUUID } from "node:crypto";
 
@@ -28,12 +27,31 @@ import {
   type CommandSenseRunner,
   type CommandSenseSourceDefinition,
   type SenseSourceAdapter,
+  type SenseSubscriptionWatcherHandle,
 } from "./sense-source-adapter.js";
+import {
+  type FileWatchAccessPorts,
+  createFileWatchSenseSourceAdapter,
+  type FileWatchSenseSourceDefinition,
+} from "./sense-file-watch-adapter.js";
+import {
+  type HttpPollSenseSourceDefinition,
+  type SenseHttpFetcher,
+  createHttpPollSenseSourceAdapter,
+} from "./sense-http-poll-adapter.js";
+import {
+  evaluateSenseCondition,
+  parseSenseConditionMode,
+  parseSenseConditionPredicate,
+  type SenseConditionMode,
+  type SenseConditionPredicate,
+} from "./sense-source-condition.js";
 import type { SenseTurnInjectionCandidate } from "./sense-source-injection.js";
 import {
   SENSE_DELIVERY_MODES,
   SenseSubscriptionStore,
   type SenseDeliveryMode,
+  type SenseSourceParams,
   type SenseSubscription,
 } from "./sense-source-store.js";
 
@@ -66,6 +84,12 @@ export interface SenseSourceManagerOptions {
   readonly bubbleDelivery?: (input: SenseBubbleDeliveryInput) => Promise<void>;
   readonly agentTurnDelivery?: (input: SenseAgentTurnDeliveryInput) => Promise<void>;
   readonly alertSink?: (input: SenseAlertInput) => Promise<void>;
+  /** http-poll 网络出口端口（「网络出口由宿主裁决」；未提供时 registerHttpPollSource fail-closed）。 */
+  readonly hostFetcher?: SenseHttpFetcher;
+  /** file-watch 受控路径/内容读取端口（未提供时 registerFileWatchSource fail-closed）。 */
+  readonly fileWatchAccessPorts?: FileWatchAccessPorts;
+  /** 按项目标识解析工作区绝对根（用于路径边界与 watcher）；缺省回退 process.cwd()。 */
+  readonly resolveWorkspaceRoot?: (projectIdentifier: string) => Promise<string>;
   readonly nowIso?: () => string;
   readonly defaultTurnIntervalSeconds?: number;
 }
@@ -80,8 +104,12 @@ export interface SenseSubscribeRequest {
   readonly priority?: number;
   readonly staleAfterSeconds?: number;
   readonly label?: string;
-  /** 一期预留字段：只允许 undefined/null，非空值 fail-closed 拒绝。 */
+  readonly conditionMode?: SenseConditionMode;
   readonly condition?: unknown;
+  /** 源参数（file-watch 为 { path }；宿主适配器 normalizeSubscriptionParams 负责校验收敛）。 */
+  readonly sourceParams?: Readonly<Record<string, unknown>>;
+  /** harness 提供的工作区根（优先于 resolveWorkspaceRoot）；模型参数不可指定。 */
+  readonly workspaceRootPath?: string;
 }
 
 export interface SenseAdjustRequest {
@@ -94,11 +122,24 @@ export interface SenseAdjustRequest {
   readonly staleAfterSeconds?: number;
   readonly label?: string;
   readonly action?: "pause" | "resume";
+  readonly conditionMode?: SenseConditionMode;
+  /** 传 null 清除 condition；仅在（调整后的）conditionMode="on-condition" 下允许非空值。 */
+  readonly condition?: unknown;
 }
 
 export interface SenseCloseResult {
   readonly subscriptionId: string;
   readonly closed: true;
+}
+
+function withOptionalCondition(
+  record: SenseSubscription,
+  condition: SenseConditionPredicate | undefined,
+): SenseSubscription {
+  const next: Record<string, unknown> = { ...record };
+  if (condition === undefined) delete next["condition"];
+  else next["condition"] = condition;
+  return next as unknown as SenseSubscription;
 }
 
 export class SenseSourceManager {
@@ -107,6 +148,9 @@ export class SenseSourceManager {
   private readonly options: SenseSourceManagerOptions;
   private readonly nowIso: () => string;
   private readonly inFlightReads = new Map<string, Promise<unknown>>();
+  private readonly watchTaskQueues = new Map<string, Promise<void>>();
+  private readonly subscriptionWatchers = new Map<string, SenseSubscriptionWatcherHandle>();
+  private readonly watcherStarting = new Map<string, Promise<void>>();
   private backgroundTimer: ReturnType<typeof setInterval> | null = null;
   private isDisposed = false;
 
@@ -137,6 +181,27 @@ export class SenseSourceManager {
   /** 宿主专用：按 command 定义注册（命令与参数在此刻冻结，Agent 只能引用 sourceId）。 */
   registerCommandSource(definition: CommandSenseSourceDefinition): SenseSourceAdapter {
     const adapter = createCommandSenseSourceAdapter(definition, this.options.commandRunner);
+    this.registerAdapter(adapter);
+    return adapter;
+  }
+
+  /** 宿主专用：注册 file-watch 源（白名单路径模板在此声明；同时恢复已有订阅的 watcher）。 */
+  registerFileWatchSource(definition: FileWatchSenseSourceDefinition): SenseSourceAdapter {
+    if (this.options.fileWatchAccessPorts === undefined) {
+      throw new DomainError("sense-source-invalid", "file-watch 缺少受控文件访问端口（fileWatchAccessPorts）");
+    }
+    const adapter = createFileWatchSenseSourceAdapter(definition, this.options.fileWatchAccessPorts);
+    this.registerAdapter(adapter);
+    void this.restoreWatchersForSource(adapter.sourceId).catch(() => undefined);
+    return adapter;
+  }
+
+  /** 宿主专用：注册 http-poll 源（固定 URL/方法/请求头，使用注入的 hostFetcher 出站）。 */
+  registerHttpPollSource(definition: HttpPollSenseSourceDefinition): SenseSourceAdapter {
+    if (this.options.hostFetcher === undefined) {
+      throw new DomainError("sense-source-invalid", "http-poll 缺少 hostFetcher 网络出口端口");
+    }
+    const adapter = createHttpPollSenseSourceAdapter(definition, this.options.hostFetcher);
     this.registerAdapter(adapter);
     return adapter;
   }
@@ -178,13 +243,23 @@ export class SenseSourceManager {
     return value;
   }
 
-  async subscribe(request: SenseSubscribeRequest): Promise<SenseSubscription> {
-    if (request.condition !== undefined && request.condition !== null) {
-      throw new DomainError(
-        "sense-condition-unsupported",
-        "一期不支持异常条件注入：condition 字段须留空（undefined）",
-      );
+  private assertSourceParamsObject(value: unknown): Record<string, unknown> {
+    if (value === undefined) return {};
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      throw new DomainError("sense-subscription-invalid", "sourceParams 必须是 JSON 对象");
     }
+    return value as Record<string, unknown>;
+  }
+
+  private async resolveWorkspaceRootFor(projectIdentifier: string, explicit?: string): Promise<string> {
+    if (explicit !== undefined && explicit.trim() !== "") return explicit;
+    if (this.options.resolveWorkspaceRoot !== undefined) {
+      return await this.options.resolveWorkspaceRoot(projectIdentifier);
+    }
+    return process.cwd();
+  }
+
+  async subscribe(request: SenseSubscribeRequest): Promise<SenseSubscription> {
     if (
       typeof request.subscriberAgentInstanceId !== "string" ||
       request.subscriberAgentInstanceId.trim() === "" ||
@@ -198,9 +273,25 @@ export class SenseSourceManager {
     if (adapter === undefined) {
       throw new DomainError(
         "sense-source-not-found",
-        `未注册的感知源：${sourceId}（Agent 只能订阅宿主已声明注册的源，不能自行创建命令源）`,
+        `未注册的感知源：${sourceId}（Agent 只能订阅宿主已声明注册的源，不能自行创建命令/文件/HTTP 源）`,
       );
     }
+
+    const conditionMode =
+      request.conditionMode === undefined ? "always" : parseSenseConditionMode(request.conditionMode);
+    let condition: SenseConditionPredicate | undefined;
+    if (request.condition !== undefined && request.condition !== null) {
+      if (conditionMode !== "on-condition") {
+        throw new DomainError(
+          "sense-condition-unsupported",
+          "condition 仅在 conditionMode=on-condition 模式下使用（always / on-change 不接受 condition）",
+        );
+      }
+      condition = parseSenseConditionPredicate(request.condition);
+    } else if (conditionMode === "on-condition") {
+      throw new DomainError("sense-subscription-invalid", "conditionMode=on-condition 时 condition 必填");
+    }
+
     const intervalSeconds = assertSenseIntervalSeconds(
       request.intervalSeconds ?? adapter.defaultIntervalSeconds ?? this.options.defaultTurnIntervalSeconds ?? 60,
     );
@@ -215,9 +306,33 @@ export class SenseSourceManager {
         : this.assertStaleAfterSeconds(request.staleAfterSeconds);
     const label = request.label === undefined ? undefined : this.assertLabel(request.label);
 
+    const rawSourceParams = this.assertSourceParamsObject(request.sourceParams);
+    let workspaceRootPath: string | undefined;
+    if (adapter.normalizeSubscriptionParams !== undefined || adapter.watchForSubscription !== undefined) {
+      workspaceRootPath = await this.resolveWorkspaceRootFor(
+        request.projectIdentifier,
+        request.workspaceRootPath,
+      );
+    }
+    let normalizedSourceParams: SenseSourceParams;
+    if (adapter.normalizeSubscriptionParams !== undefined) {
+      normalizedSourceParams = await adapter.normalizeSubscriptionParams({
+        params: rawSourceParams,
+        projectIdentifier: request.projectIdentifier,
+        ...(workspaceRootPath === undefined ? {} : { workspaceRootPath }),
+      });
+    } else if (Object.keys(rawSourceParams).length > 0) {
+      throw new DomainError(
+        "sense-subscription-invalid",
+        `感知源 ${sourceId} 不接受订阅参数（URL/命令/路径等均由宿主声明）`,
+      );
+    } else {
+      normalizedSourceParams = {};
+    }
+
     const nowIso = this.nowIso();
     const nowMs = Date.parse(nowIso);
-    const subscription: SenseSubscription = {
+    let subscription: SenseSubscription = {
       subscriptionId: "sense-" + randomUUID(),
       sourceId,
       subscriberAgentInstanceId: request.subscriberAgentInstanceId,
@@ -226,7 +341,9 @@ export class SenseSourceManager {
       intervalSeconds,
       ...(staleAfterSeconds === undefined ? {} : { staleAfterSeconds }),
       deliveryMode,
+      conditionMode,
       priority,
+      sourceParams: normalizedSourceParams,
       status: "active",
       createdAtIso: nowIso,
       updatedAtIso: nowIso,
@@ -234,16 +351,21 @@ export class SenseSourceManager {
       observationSequence: 0,
       latestObservation: null,
       lastError: null,
+      lastTurnInjectedRawValue: null,
+      lastPushedRawValue: null,
       ...(label === undefined ? {} : { label }),
     };
+    if (condition !== undefined) subscription = withOptionalCondition(subscription, condition);
     await this.store.insert(subscription);
     /** 订阅即做一次初读填充缓存（失败记 lastError，不让订阅凭空丢失）；后续按 intervalSeconds 周期刷新。 */
     await this.runPoll(subscription.subscriptionId, { force: true });
-    return await this.requireSubscription(subscription.subscriptionId);
+    const created = await this.requireSubscription(subscription.subscriptionId);
+    await this.syncSubscriptionWatcher(created);
+    return created;
   }
 
   async adjust(request: SenseAdjustRequest): Promise<SenseSubscription> {
-    await this.requireOwned(request.subscriptionId, request.subscriberAgentInstanceId);
+    const current = await this.requireOwned(request.subscriptionId, request.subscriberAgentInstanceId);
     const hasAnyField =
       request.intervalSeconds !== undefined ||
       request.formatTemplate !== undefined ||
@@ -251,7 +373,9 @@ export class SenseSourceManager {
       request.priority !== undefined ||
       request.staleAfterSeconds !== undefined ||
       request.label !== undefined ||
-      request.action !== undefined;
+      request.action !== undefined ||
+      request.conditionMode !== undefined ||
+      request.condition !== undefined;
     if (!hasAnyField) {
       throw new DomainError("sense-subscription-invalid", "sense_adjust 至少需要一个调整字段");
     }
@@ -273,36 +397,68 @@ export class SenseSourceManager {
       request.staleAfterSeconds === undefined ? undefined : this.assertStaleAfterSeconds(request.staleAfterSeconds);
     const label = request.label === undefined ? undefined : this.assertLabel(request.label);
 
+    const nextConditionMode =
+      request.conditionMode === undefined
+        ? current.conditionMode
+        : parseSenseConditionMode(request.conditionMode);
+    let nextCondition: SenseConditionPredicate | undefined;
+    if (request.condition === null) {
+      nextCondition = undefined;
+    } else if (request.condition !== undefined) {
+      nextCondition = parseSenseConditionPredicate(request.condition);
+      if (nextConditionMode !== "on-condition") {
+        throw new DomainError(
+          "sense-condition-unsupported",
+          "condition 仅在 conditionMode=on-condition 模式下使用",
+        );
+      }
+    } else {
+      /** 切离 on-condition 自动清掉旧条件；留在 on-condition 未传新条件则沿用旧条件。 */
+      nextCondition = nextConditionMode === "on-condition" ? current.condition : undefined;
+    }
+    if (nextConditionMode === "on-condition" && nextCondition === undefined) {
+      throw new DomainError(
+        "sense-subscription-invalid",
+        "切换到 conditionMode=on-condition 时必须提供 condition",
+      );
+    }
+    if (nextConditionMode !== "on-condition" && nextCondition !== undefined) {
+      throw new DomainError("sense-subscription-invalid", "非 on-condition 模式不保留 condition");
+    }
+
     const nowIso = this.nowIso();
     const nowMs = Date.parse(nowIso);
-    const updated = await this.store.mutateById(request.subscriptionId, (current) => {
-      const nextInterval = intervalSeconds ?? current.intervalSeconds;
+    const updated = await this.store.mutateById(request.subscriptionId, (latest) => {
+      const nextInterval = intervalSeconds ?? latest.intervalSeconds;
       const nextStatus =
         request.action === "pause"
           ? "paused"
           : request.action === "resume"
             ? "active"
-            : current.status;
+            : latest.status;
       const shouldResetDue =
         intervalSeconds !== undefined || request.action === "resume";
-      return {
-        ...current,
+      const nextBase = {
+        ...latest,
         ...(intervalSeconds === undefined ? {} : { intervalSeconds }),
         ...(formatTemplate === undefined ? {} : { formatTemplate }),
         ...(deliveryMode === undefined ? {} : { deliveryMode }),
         ...(priority === undefined ? {} : { priority }),
         ...(staleAfterSeconds === undefined ? {} : { staleAfterSeconds }),
         ...(label === undefined ? {} : { label }),
+        conditionMode: nextConditionMode,
         status: nextStatus,
         updatedAtIso: nowIso,
         nextDueAtIso: shouldResetDue
           ? new Date(nowMs + nextInterval * 1000).toISOString()
-          : current.nextDueAtIso,
+          : latest.nextDueAtIso,
       };
+      return withOptionalCondition(nextBase, nextCondition);
     });
     if (updated === null) {
       throw new DomainError("sense-subscription-not-found", "订阅不存在（可能刚被关闭）");
     }
+    await this.syncSubscriptionWatcher(updated);
     return updated;
   }
 
@@ -312,6 +468,7 @@ export class SenseSourceManager {
   }): Promise<SenseCloseResult> {
     await this.requireOwned(input.subscriptionId, input.subscriberAgentInstanceId);
     await this.store.mutateById(input.subscriptionId, () => null);
+    this.disposeWatcher(input.subscriptionId);
     return { subscriptionId: input.subscriptionId, closed: true };
   }
 
@@ -326,14 +483,14 @@ export class SenseSourceManager {
     return await this.store.list();
   }
 
-  /** 主动立即刷新一条订阅（宿主诊断/测试用；权限与沙箱门禁照常生效）。 */
+  /** 主动立即刷新一条订阅（宿主诊断/测试用；权限与出站门禁照常生效）。 */
   async refreshSubscription(subscriptionId: string): Promise<SenseSubscription> {
     await this.requireSubscription(subscriptionId);
     await this.runPoll(subscriptionId, { force: true });
     return await this.requireSubscription(subscriptionId);
   }
 
-  /** 扫描到期 active 订阅并逐个轮询（顺序执行避免一次拉起过多进程；单源失败不影响其它源）。 */
+  /** 扫描到期 active 订阅并逐个轮询（顺序执行避免一次拉起过多进程/请求；单源失败不影响其它源）。 */
   async pollDueSubscriptions(nowIsoOverride?: string): Promise<{
     readonly dueCount: number;
     readonly succeededCount: number;
@@ -359,7 +516,7 @@ export class SenseSourceManager {
     return { dueCount: due.length, succeededCount, failedCount };
   }
 
-  /** 构造某 Agent 当前回合可注入的候选（active + deliveryMode="turn" + 属于本 Agent + 已有观测）。 */
+  /** 构造某 Agent 当前回合候选（active + deliveryMode="turn" + 属于本 Agent + 已有观测；条件未满足等标 skipReason）。 */
   async buildTurnCandidates(input: {
     readonly agentInstanceId: string;
   }): Promise<SenseTurnInjectionCandidate[]> {
@@ -374,6 +531,20 @@ export class SenseSourceManager {
       ) {
         continue;
       }
+      const rawValue = entry.latestObservation.rawValue;
+      let skipReason: string | undefined;
+      if (entry.conditionMode === "on-condition") {
+        const satisfied =
+          entry.condition !== undefined &&
+          evaluateSenseCondition({
+            condition: entry.condition,
+            rawValue,
+            formattedText: entry.latestObservation.formattedText,
+          });
+        if (!satisfied) skipReason = "condition-not-met";
+      } else if (entry.conditionMode === "on-change") {
+        if (rawValue === entry.lastTurnInjectedRawValue) skipReason = "value-unchanged";
+      }
       candidates.push({
         subscriptionId: entry.subscriptionId,
         sourceId: entry.sourceId,
@@ -383,10 +554,50 @@ export class SenseSourceManager {
         createdAtIso: entry.createdAtIso,
         staleAfterSeconds:
           entry.staleAfterSeconds ?? Math.max(entry.intervalSeconds * 2, 60),
+        rawValue,
+        ...(skipReason === undefined ? {} : { skipReason }),
         ...(entry.label === undefined ? {} : { label: entry.label }),
       });
     }
     return candidates;
+  }
+
+  /** 装配真正注入后回写 lastTurnInjectedRawValue（仅更新 on-change 订阅，带原值竞态安全）。 */
+  async markTurnObservationsInjected(input: {
+    readonly agentInstanceId: string;
+    readonly entries: ReadonlyArray<{ readonly subscriptionId: string; readonly rawValue?: string }>;
+  }): Promise<void> {
+    for (const item of input.entries) {
+      await this.store.mutateById(item.subscriptionId, (current) => {
+        if (current.subscriberAgentInstanceId !== input.agentInstanceId || current.conditionMode !== "on-change") {
+          return current;
+        }
+        const rawValue = item.rawValue ?? current.latestObservation?.rawValue;
+        if (rawValue === undefined) return current;
+        return { ...current, lastTurnInjectedRawValue: rawValue };
+      });
+    }
+  }
+
+  /** 重启后为持久化的 active 订阅恢复事件监听（文件源适配器重注册后或运行时启动时调用）。 */
+  async restorePersistedSubscriptions(): Promise<void> {
+    if (this.isDisposed) return;
+    let all: SenseSubscription[];
+    try {
+      all = await this.store.list();
+    } catch {
+      /** 存储读取失败由工具/显式查询路径 fail-closed 报告，不在启动钩子内抛出阻断 runtime */
+      return;
+    }
+    await Promise.all(all.map(async (entry) => {
+      if (entry.status !== "active") return;
+      try {
+        await this.syncSubscriptionWatcher(entry);
+      } catch {
+        /** 单订阅 watcher 恢复失败不影响其它订阅 */
+      }
+    }));
+    await Promise.allSettled([...this.watcherStarting.values()]);
   }
 
   startBackgroundTimer(tickIntervalMilliseconds = 1_000): void {
@@ -404,7 +615,202 @@ export class SenseSourceManager {
       clearInterval(this.backgroundTimer);
       this.backgroundTimer = null;
     }
-    await Promise.allSettled([...this.inFlightReads.values()]);
+    for (const subscriptionId of [...this.subscriptionWatchers.keys()]) {
+      this.disposeWatcher(subscriptionId);
+    }
+    await Promise.allSettled([
+      ...this.watcherStarting.values(),
+      ...this.inFlightReads.values(),
+      ...this.watchTaskQueues.values(),
+    ]);
+  }
+
+  private disposeWatcher(subscriptionId: string): void {
+    const handle = this.subscriptionWatchers.get(subscriptionId);
+    if (handle !== undefined) {
+      this.subscriptionWatchers.delete(subscriptionId);
+      try {
+        handle.dispose();
+      } catch {
+        /** 忽略重复关闭 */
+      }
+    }
+  }
+
+  private async syncSubscriptionWatcher(subscription: SenseSubscription): Promise<void> {
+    const adapter = this.adapters.get(subscription.sourceId);
+    const wantsWatcher =
+      adapter !== undefined &&
+      adapter.watchForSubscription !== undefined &&
+      subscription.status === "active" &&
+      !this.isDisposed;
+    if (!wantsWatcher || adapter === undefined || adapter.watchForSubscription === undefined) {
+      this.disposeWatcher(subscription.subscriptionId);
+      return;
+    }
+    if (
+      this.subscriptionWatchers.has(subscription.subscriptionId) ||
+      this.watcherStarting.has(subscription.subscriptionId)
+    ) {
+      return;
+    }
+    const watchForSubscription = adapter.watchForSubscription.bind(adapter);
+    const task = (async () => {
+      try {
+        const workspaceRootPath = await this.resolveWorkspaceRootFor(
+          subscription.projectIdentifier,
+        );
+        const handle = await watchForSubscription({
+          sourceParams: subscription.sourceParams,
+          projectIdentifier: subscription.projectIdentifier,
+          workspaceRootPath,
+          onReading: (reading) => {
+            this.enqueueWatchReading(subscription.subscriptionId, reading.value, reading.observedAtIso);
+          },
+        });
+        if (this.isDisposed) {
+          handle.dispose();
+          return;
+        }
+        /** 启动 watcher 期间订阅可能被关闭/暂停 ⇒ 复查后再登记句柄。 */
+        const stillActive = (await this.store.list()).some(
+          (entry) =>
+            entry.subscriptionId === subscription.subscriptionId &&
+            entry.status === "active" &&
+            entry.subscriberAgentInstanceId === subscription.subscriberAgentInstanceId,
+        );
+        if (!stillActive || this.isDisposed) {
+          handle.dispose();
+          return;
+        }
+        this.subscriptionWatchers.set(subscription.subscriptionId, handle);
+      } catch (error) {
+        const message = "事件监听启动失败：" + (error instanceof Error ? error.message : String(error));
+        await this.store
+          .mutateById(subscription.subscriptionId, (entry) => ({
+            ...entry,
+            lastError: message,
+            updatedAtIso: this.nowIso(),
+          }))
+          .catch(() => undefined);
+      }
+    })().finally(() => {
+      this.watcherStarting.delete(subscription.subscriptionId);
+    });
+    this.watcherStarting.set(subscription.subscriptionId, task);
+    await task;
+  }
+
+  private async restoreWatchersForSource(sourceId: string): Promise<void> {
+    if (this.isDisposed) return;
+    let all: SenseSubscription[];
+    try {
+      all = await this.store.list();
+    } catch {
+      return;
+    }
+    for (const entry of all) {
+      if (entry.sourceId !== sourceId || entry.status !== "active") continue;
+      await this.syncSubscriptionWatcher(entry);
+    }
+  }
+
+  private enqueueWatchReading(subscriptionId: string, value: string, observedAtIso?: string): void {
+    const previous = this.watchTaskQueues.get(subscriptionId) ?? Promise.resolve();
+    const next = previous
+      .then(async () => {
+        await this.applyWatchReading(subscriptionId, value, observedAtIso);
+      })
+      .catch(() => undefined);
+    this.watchTaskQueues.set(
+      subscriptionId,
+      next.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+  }
+
+  private async applyWatchReading(
+    subscriptionId: string,
+    rawValueInput: string,
+    observedAtIsoInput?: string,
+  ): Promise<void> {
+    if (this.isDisposed) return;
+    const nowIso = this.nowIso();
+    const all = await this.store.list();
+    const current = all.find((entry) => entry.subscriptionId === subscriptionId);
+    if (current === undefined || current.status !== "active") return;
+    const adapter = this.adapters.get(current.sourceId);
+    const maximumObservationCharacters = adapter?.maximumObservationCharacters ?? SENSE_MAX_RAW_VALUE_CHARACTERS;
+    const rawValue = rawValueInput.slice(0, maximumObservationCharacters);
+    if (rawValue.trim() === "") return;
+    const observedAtIso =
+      observedAtIsoInput !== undefined && Number.isFinite(Date.parse(observedAtIsoInput))
+        ? observedAtIsoInput
+        : nowIso;
+    const formattedText = renderSenseFormatTemplate({
+      template: current.formatTemplate,
+      value: rawValue,
+      sourceId: current.sourceId,
+      observedAtIso,
+      ...(adapter?.maximumObservationCharacters === undefined
+        ? {}
+        : { maximumFormattedCharacters: adapter.maximumObservationCharacters + 512 }),
+    });
+    const updated = await this.store.mutateById(subscriptionId, (entry) => {
+      if (entry.status !== "active") return entry;
+      return {
+        ...entry,
+        observationSequence: entry.observationSequence + 1,
+        latestObservation: { rawValue, formattedText, observedAtIso },
+        lastError: null,
+        updatedAtIso: nowIso,
+      };
+    });
+    if (updated !== null && updated.status === "active" && updated.deliveryMode !== "turn") {
+      await this.pushObservationIfEligible(updated);
+    }
+  }
+
+  private shouldPushCurrentObservation(subscription: SenseSubscription): boolean {
+    const observation = subscription.latestObservation;
+    if (observation === null) return false;
+    if (subscription.conditionMode === "always") return true;
+    if (subscription.conditionMode === "on-condition") {
+      if (subscription.condition === undefined) return false;
+      return evaluateSenseCondition({
+        condition: subscription.condition,
+        rawValue: observation.rawValue,
+        formattedText: observation.formattedText,
+      });
+    }
+    return observation.rawValue !== subscription.lastPushedRawValue;
+  }
+
+  private async pushObservationIfEligible(subscription: SenseSubscription): Promise<void> {
+    if (subscription.deliveryMode === "turn") return;
+    if (!this.shouldPushCurrentObservation(subscription)) return;
+    const rawValueToMark = subscription.latestObservation?.rawValue ?? null;
+    try {
+      await this.deliverPush(subscription);
+      if (subscription.conditionMode === "on-change") {
+        await this.store.mutateById(subscription.subscriptionId, (entry) => ({
+          ...entry,
+          lastPushedRawValue: rawValueToMark,
+        }));
+      }
+    } catch (deliveryError) {
+      const message =
+        "推送投递失败：" +
+        (deliveryError instanceof Error ? deliveryError.message : String(deliveryError));
+      await this.store.mutateById(subscription.subscriptionId, (entry) => ({
+        ...entry,
+        lastError: message,
+        updatedAtIso: this.nowIso(),
+      }));
+      await this.emitAlert(subscription, message).catch(() => undefined);
+    }
   }
 
   private async requireSubscription(subscriptionId: string): Promise<SenseSubscription> {
@@ -477,8 +883,14 @@ export class SenseSourceManager {
     }
 
     try {
+      const needsWorkspaceRoot = adapter.kind === "file-watch" || adapter.watchForSubscription !== undefined;
+      const workspaceRootPath = needsWorkspaceRoot
+        ? await this.resolveWorkspaceRootFor(current.projectIdentifier)
+        : undefined;
       const reading = await adapter.read({
         projectIdentifier: current.projectIdentifier,
+        sourceParams: current.sourceParams,
+        ...(workspaceRootPath === undefined ? {} : { workspaceRootPath }),
       });
       if (typeof reading.value !== "string" || reading.value.trim() === "") {
         throw new DomainError("sense-source-read-failed", "适配器返回了空观测值");
@@ -487,12 +899,15 @@ export class SenseSourceManager {
         reading.observedAtIso !== undefined && Number.isFinite(Date.parse(reading.observedAtIso))
           ? reading.observedAtIso
           : nowIso;
-      const rawValue = reading.value.slice(0, SENSE_MAX_RAW_VALUE_CHARACTERS);
+      const rawValue = reading.value.slice(0, adapter.maximumObservationCharacters ?? SENSE_MAX_RAW_VALUE_CHARACTERS);
       const formattedText = renderSenseFormatTemplate({
         template: current.formatTemplate,
         value: rawValue,
         sourceId: current.sourceId,
         observedAtIso,
+        ...(adapter.maximumObservationCharacters === undefined
+          ? {}
+          : { maximumFormattedCharacters: adapter.maximumObservationCharacters + 512 }),
       });
       const updated = await this.store.mutateById(subscriptionId, (entry) => ({
         ...entry,
@@ -502,20 +917,8 @@ export class SenseSourceManager {
         updatedAtIso: nowIso,
         nextDueAtIso: new Date(nowMs + entry.intervalSeconds * 1000).toISOString(),
       }));
-      if (updated !== null && updated.deliveryMode !== "turn") {
-        try {
-          await this.deliverPush(updated);
-        } catch (deliveryError) {
-          const message =
-            "推送投递失败：" +
-            (deliveryError instanceof Error ? deliveryError.message : String(deliveryError));
-          await this.store.mutateById(subscriptionId, (entry) => ({
-            ...entry,
-            lastError: message,
-            updatedAtIso: this.nowIso(),
-          }));
-          await this.emitAlert(updated, message).catch(() => undefined);
-        }
+      if (updated !== null && updated.status === "active") {
+        await this.pushObservationIfEligible(updated);
       }
       return "succeeded";
     } catch (error) {

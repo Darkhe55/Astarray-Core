@@ -9,6 +9,13 @@
  */
 import path from "node:path";
 
+import {
+  parseSenseConditionMode,
+  parseSenseConditionPredicate,
+  type SenseConditionMode,
+  type SenseConditionPredicate,
+} from "./sense-source-condition.js";
+
 import { DomainError } from "../core/errors.js";
 import {
   backupExistingFile,
@@ -20,6 +27,9 @@ export const SENSE_SUBSCRIPTION_SCHEMA_VERSION = 1;
 
 export type SenseDeliveryMode = "turn" | "bubble" | "agent";
 export type SenseSubscriptionStatus = "active" | "paused";
+
+/** 源级订阅参数（如 file-watch 的 { path: "..." }）；值只限标量，键由源适配器白名单校验。 */
+export type SenseSourceParams = Readonly<Record<string, string | number | boolean>>;
 
 export const SENSE_DELIVERY_MODES: readonly SenseDeliveryMode[] = ["turn", "bubble", "agent"];
 
@@ -42,8 +52,17 @@ export interface SenseSubscription {
   readonly deliveryMode: SenseDeliveryMode;
   /** 数字越大优先级越高（随回合注入超预算时高优先级先保留）。 */
   readonly priority: number;
-  /** 二期预留：异常条件注入条件表达式。一期恒 undefined（出现非空值即拒绝）。 */
-  readonly condition?: undefined;
+  /**
+   * 投递触发模式（与渠道 `deliveryMode` 正交；schemaVersion 保持 1）：
+   * - `always`（一期默认）：每轮观测都注入/推送；
+   * - `on-condition`：谓词 `condition` 满足才注入/推送（`condition` 必填）；
+   * - `on-change`：观测原始值 `rawValue` 与上次已投递值不同才注入/推送。
+   */
+  readonly conditionMode: SenseConditionMode;
+  /** 声明式谓词（仅 conditionMode="on-condition" 时存在；加载时严格校验，无 eval）。 */
+  readonly condition?: SenseConditionPredicate;
+  /** 宿主源适配器规范化后的源参数（如 file-watch 的相对路径）；无参数源为空对象。 */
+  readonly sourceParams: SenseSourceParams;
   readonly status: SenseSubscriptionStatus;
   readonly createdAtIso: string;
   readonly updatedAtIso: string;
@@ -52,6 +71,10 @@ export interface SenseSubscription {
   readonly observationSequence: number;
   readonly latestObservation: SenseLatestObservation | null;
   readonly lastError: string | null;
+  /** 上次成功经随回合通道注入的原始观测值（on-change 去重依据；旧数据缺省 null）。 */
+  readonly lastTurnInjectedRawValue: string | null;
+  /** 上次成功经推送通道（bubble/agent）投递的原始观测值（on-change 去重依据；旧数据缺省 null）。 */
+  readonly lastPushedRawValue: string | null;
   readonly label?: string;
 }
 
@@ -118,11 +141,46 @@ function parseSubscription(value: unknown): SenseSubscription {
   ) {
     throw new DomainError("sense-store-corrupted", "订阅条目字段非法");
   }
+  /** schemaVersion=1 向后兼容：一期旧文件没有这些字段，加载时补默认值、不丢任何已有字段。 */
+  let conditionMode: SenseConditionMode;
+  try {
+    conditionMode = entry.conditionMode === undefined ? "always" : parseSenseConditionMode(entry.conditionMode);
+  } catch (error) {
+    throw new DomainError("sense-store-corrupted", (error as Error).message);
+  }
+  let condition: SenseConditionPredicate | undefined;
   if (entry.condition !== undefined && entry.condition !== null) {
-    throw new DomainError(
-      "sense-store-corrupted",
-      "一期订阅 condition 必须为 undefined/null（条件注入属二期预留）",
-    );
+    try {
+      condition = parseSenseConditionPredicate(entry.condition);
+    } catch (error) {
+      throw new DomainError("sense-store-corrupted", `持久化 condition 非法：${(error as Error).message}`);
+    }
+  }
+  if (conditionMode === "on-condition" && condition === undefined) {
+    throw new DomainError("sense-store-corrupted", "on-condition 订阅缺少 condition");
+  }
+  if (conditionMode !== "on-condition" && condition !== undefined) {
+    throw new DomainError("sense-store-corrupted", "非 on-condition 订阅不应携带 condition");
+  }
+  const rawSourceParams: unknown = (entry as { sourceParams?: unknown }).sourceParams;
+  if (rawSourceParams !== undefined) {
+    if (rawSourceParams === null || typeof rawSourceParams !== "object" || Array.isArray(rawSourceParams)) {
+      throw new DomainError("sense-store-corrupted", "sourceParams 必须是标量键值对象");
+    }
+    for (const [key, val] of Object.entries(rawSourceParams as Record<string, unknown>)) {
+      if (key === "__proto__" || key === "prototype" || key === "constructor") {
+        throw new DomainError("sense-store-corrupted", "sourceParams 含非法键");
+      }
+      if (typeof val !== "string" && typeof val !== "boolean" && (typeof val !== "number" || !Number.isFinite(val))) {
+        throw new DomainError("sense-store-corrupted", "sourceParams 的值只能是字符串/数字/布尔标量");
+      }
+    }
+  }
+  for (const rawValueField of ["lastTurnInjectedRawValue", "lastPushedRawValue"] as const) {
+    const val = (entry as Record<string, unknown>)[rawValueField];
+    if (val !== undefined && val !== null && typeof val !== "string") {
+      throw new DomainError("sense-store-corrupted", `${rawValueField} 必须是字符串或 null`);
+    }
   }
   if (entry.staleAfterSeconds !== undefined) {
     if (
@@ -136,8 +194,15 @@ function parseSubscription(value: unknown): SenseSubscription {
   const normalized: Record<string, unknown> = {
     ...entry,
     latestObservation: entry.latestObservation ?? null,
+    conditionMode,
+    sourceParams: rawSourceParams ?? {},
+    lastTurnInjectedRawValue:
+      (entry as { lastTurnInjectedRawValue?: string | null }).lastTurnInjectedRawValue ?? null,
+    lastPushedRawValue:
+      (entry as { lastPushedRawValue?: string | null }).lastPushedRawValue ?? null,
   };
-  delete normalized["condition"];
+  if (condition === undefined) delete normalized["condition"];
+  else normalized["condition"] = condition;
   return normalized as unknown as SenseSubscription;
 }
 

@@ -27,12 +27,20 @@ export interface SenseTurnInjectionCandidate {
   readonly createdAtIso: string;
   readonly staleAfterSeconds: number;
   readonly label?: string;
+  /** 二期：原始观测值（透传给装配后回写回调，供 on-change 记录已注入值）。 */
+  readonly rawValue?: string;
+  /**
+   * 二期：调用方判定「本轮该订阅不注入」的原因（如 condition-not-met / value-unchanged）。
+   * 非空 ⇒ 计划函数跳过本候选并记入 `skippedSubscriptionIds`，不进入 blocks。
+   */
+  readonly skipReason?: string;
 }
 
 export interface SenseTurnPlannedBlock {
   readonly subscriptionId: string;
   readonly text: string;
   readonly estimatedTokenCount: number;
+  readonly rawValue?: string;
 }
 
 export type SenseTurnInjectionPlan =
@@ -41,12 +49,14 @@ export type SenseTurnInjectionPlan =
       readonly blocks: ReadonlyArray<SenseTurnPlannedBlock>;
       readonly injectedSubscriptionIds: ReadonlyArray<string>;
       readonly omittedSubscriptionIds: ReadonlyArray<string>;
+      readonly skippedSubscriptionIds: ReadonlyArray<string>;
       readonly estimatedTokenCount: number;
       readonly reason: string;
     }
   | {
       readonly kind: "none";
       readonly omittedSubscriptionIds: ReadonlyArray<string>;
+      readonly skippedSubscriptionIds: ReadonlyArray<string>;
       readonly reason: string;
     };
 
@@ -80,19 +90,38 @@ export function planSenseTurnInjection(input: {
   const safeBudget = Number.isFinite(input.budgetTokens)
     ? Math.max(0, Math.floor(input.budgetTokens))
     : 0;
-  const usable = input.candidates.filter(
+  const withNonEmptyFields = input.candidates.filter(
     (candidate) =>
       candidate.subscriptionId.trim() !== "" &&
       candidate.formattedText.trim() !== "" &&
       candidate.observedAtIso.trim() !== "",
   );
+  const skippedSubscriptionIds = [
+    ...new Set(
+      withNonEmptyFields
+        .filter((candidate) => candidate.skipReason !== undefined && candidate.skipReason.trim() !== "")
+        .map((candidate) => candidate.subscriptionId),
+    ),
+  ];
+  const usable = withNonEmptyFields.filter(
+    (candidate) => candidate.skipReason === undefined || candidate.skipReason.trim() === "",
+  );
   if (usable.length === 0) {
-    return { kind: "none", omittedSubscriptionIds: [], reason: "no-active-turn-observation" };
+    return {
+      kind: "none",
+      omittedSubscriptionIds: [],
+      skippedSubscriptionIds,
+      reason:
+        withNonEmptyFields.length > 0
+          ? "all-candidates-skipped-for-this-turn"
+          : "no-active-turn-observation",
+    };
   }
   if (safeBudget <= SENSE_SECTION_OVERHEAD_TOKENS) {
     return {
       kind: "none",
       omittedSubscriptionIds: usable.map((candidate) => candidate.subscriptionId),
+      skippedSubscriptionIds,
       reason: "budget-insufficient",
     };
   }
@@ -122,13 +151,19 @@ export function planSenseTurnInjection(input: {
       continue;
     }
     remainingTokens -= estimatedTokenCount;
-    blocks.push({ subscriptionId: candidate.subscriptionId, text, estimatedTokenCount });
+    blocks.push({
+      subscriptionId: candidate.subscriptionId,
+      text,
+      estimatedTokenCount,
+      ...(candidate.rawValue === undefined ? {} : { rawValue: candidate.rawValue }),
+    });
   }
 
   if (blocks.length === 0) {
     return {
       kind: "none",
       omittedSubscriptionIds: [...new Set(omittedSubscriptionIds)],
+      skippedSubscriptionIds,
       reason: "budget-insufficient",
     };
   }
@@ -140,6 +175,7 @@ export function planSenseTurnInjection(input: {
     blocks,
     injectedSubscriptionIds: blocks.map((block) => block.subscriptionId),
     omittedSubscriptionIds,
+    skippedSubscriptionIds,
     estimatedTokenCount,
     reason:
       omittedSubscriptionIds.length === 0

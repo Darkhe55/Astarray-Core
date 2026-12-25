@@ -539,6 +539,14 @@ export interface ContextPromptProviderOptions {
   }) => Promise<ReadonlyArray<SenseTurnInjectionCandidate>>;
   /** 感知块自身 token 预算（缺省 512；若启用提示词硬上限则再取剩余硬预算与它的较小值）。 */
   senseInjectionTokenBudget?: number;
+  /** 感知块真正被纳入提示词后回调（供管理器回写 on-change 已注入标记；缺省不回调）。 */
+  onSenseBlocksInjected?: (input: {
+    readonly agentInstanceIdentifier: string;
+    readonly injected: ReadonlyArray<{
+      readonly subscriptionId: string;
+      readonly rawValue?: string;
+    }>;
+  }) => Promise<void> | void;
   /**
    * 是否要求 mission↔序列映射（缺省 false）。
    *
@@ -929,6 +937,19 @@ export function createContextPromptProvider(
               (candidatePrompt.estimatedPromptTokenCount ?? 0) <= effectivePromptTokenLimit
             ) {
               assembledRaw = candidatePrompt;
+              if (options.onSenseBlocksInjected !== undefined) {
+                try {
+                  await options.onSenseBlocksInjected({
+                    agentInstanceIdentifier: input.agentInstanceId,
+                    injected: plan.blocks.map((block) => ({
+                      subscriptionId: block.subscriptionId,
+                      ...(block.rawValue === undefined ? {} : { rawValue: block.rawValue }),
+                    })),
+                  });
+                } catch {
+                  /** 回写已注入标记失败不影响已装配结果 */
+                }
+              }
             }
           }
         }
