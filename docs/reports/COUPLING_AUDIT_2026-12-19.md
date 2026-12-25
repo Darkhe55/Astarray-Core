@@ -255,5 +255,10 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   `deliverAgentDelegatedChildrenReview` → 并入 `completion-summary-facet.ts`（host 增 registerReviewMissionLink）；
   `public-sdk.ts` 8,734 → 8,529 行；验证：typecheck 0、verify:decoupling-imports 通过、
   7 个相关测试文件 28+ tests 通过（含 v13-main-turn-and-window-fixes）。
+- 第 17 刀（2026-12-25，批量）：`mapMissionStatus`（纯函数）→ `public-sdk-mission-status.ts`；
+  `parseMainAgentDelegationGroups` → 并入 `main-agent-facet.ts`（去掉 host 回调、改本类方法）；
+  `sendCrossProjectMessage` → 并入 `collaboration-facet.ts`（host 增 assertOpen/requireSession/getAgentProfile/sendAgentMessage）；
+  `updateScopedPermission` → 新 `scoped-permission-facet.ts`；`public-sdk.ts` 8,593 → 8,478 行；
+  验证：typecheck 0、verify:decoupling-imports 通过、7 个相关测试文件 24 tests 通过。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。

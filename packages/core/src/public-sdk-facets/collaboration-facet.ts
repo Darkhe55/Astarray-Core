@@ -17,6 +17,20 @@ export interface CollaborationFacetHost {
   readonly stateDirectory: string | null;
   getCrossProjectAuthorizationStore(): Promise<CrossProjectAuthorizationStore>;
   createPublicError(errorCode: string, message: string): Error;
+  assertOpen(): void;
+  requireSession(sessionId: string): void;
+  getAgentProfile(agentInstanceIdentifier: string): Promise<{
+    readonly displayName: string;
+    readonly hierarchyLevel: number;
+    readonly parentAgentInstanceIdentifier: string | null;
+    readonly projectIdentifier: string | null;
+  } | null>;
+  sendAgentMessage(input: {
+    readonly sessionId: string;
+    readonly fromAgentInstanceIdentifier: string;
+    readonly toAgentInstanceIdentifier: string;
+    readonly text: string;
+  }): Promise<{ readonly messageIdentifier: string }>;
 }
 
 export class CollaborationFacet {
@@ -97,5 +111,43 @@ async sendCollaborationRequest(input: {
           : { targetProjectIdentifier: input.targetProjectIdentifier }),
       },
     );
+  }
+
+async sendCrossProjectMessage(input: {
+    readonly sessionId: string;
+    readonly fromAgentInstanceIdentifier: string;
+    readonly fromProjectIdentifier?: string;
+    readonly targetProjectIdentifier: string;
+    readonly toAgentInstanceIdentifier: string;
+    readonly text: string;
+  }): Promise<{ readonly messageIdentifier: string }> {
+    this.host.assertOpen();
+    this.host.requireSession(input.sessionId);
+    const target = await this.host.getAgentProfile(input.toAgentInstanceIdentifier);
+    if (target === null) {
+      throw this.host.createPublicError("cross-project-target-missing", "跨项目目标 Agent 不存在");
+    }
+    if (target.hierarchyLevel !== 1) {
+      throw this.host.createPublicError("cross-project-level-denied", "跨项目只允许主 Agent 对主 Agent");
+    }
+    if (
+      input.fromProjectIdentifier !== undefined &&
+      target.projectIdentifier === input.fromProjectIdentifier
+    ) {
+      throw this.host.createPublicError(
+        "cross-project-same-project",
+        "目标 Agent 属于同一项目，不能用跨项目通道",
+      );
+    }
+    return await this.host.sendAgentMessage({
+      sessionId: input.sessionId,
+      fromAgentInstanceIdentifier: input.fromAgentInstanceIdentifier,
+      toAgentInstanceIdentifier: input.toAgentInstanceIdentifier,
+      text:
+        "[跨项目" +
+        (input.fromProjectIdentifier === undefined ? "" : ":" + input.fromProjectIdentifier) +
+        "] " +
+        input.text,
+    });
   }
 }

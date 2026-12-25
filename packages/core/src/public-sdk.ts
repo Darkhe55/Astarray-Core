@@ -340,6 +340,7 @@ import { PermissionAskFacet } from "./public-sdk-facets/permission-ask-facet.js"
 import { ExplicitCommandFacet } from "./public-sdk-facets/explicit-command-facet.js";
 import { InboxFacet } from "./public-sdk-facets/inbox-facet.js";
 import { CompletionSummaryFacet } from "./public-sdk-facets/completion-summary-facet.js";
+import { ScopedPermissionFacet } from "./public-sdk-facets/scoped-permission-facet.js";
 import { EscalationFacet } from "./public-sdk-facets/escalation-facet.js";
 import { DecisionFacet } from "./public-sdk-facets/decision-facet.js";
 import { ProjectLocationFacet } from "./public-sdk-facets/project-location-facet.js";
@@ -1778,6 +1779,7 @@ export const ASTARRAY_SDK_VERSION = "0.1.0";
 
 /** SDK 公开 DTO 类型已拆到独立模块；这里再导出，导入路径与名字保持不变。 */
 export * from "./public-sdk-types.js";
+import { mapMissionStatus } from "./public-sdk-mission-status.js";
 import type {
   PublicTaskStatus,
   PublicSessionState,
@@ -3893,38 +3895,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     expectedRevision: number;
     permissionProfileId: string | null;
   }): Promise<ScopedSettingsDocument> {
-    this.assertOpen();
-    const subject = this.runtime.getAuthenticatedUserId();
-    if (subject === null) {
-      throw new PublicApplicationError(
-        "task-sequence-permission-denied",
-        "作用域权限写入需要已认证主体。",
-      );
-    }
-    if (
-      input.permissionProfileId !== null &&
-      (await this.runtime.isScopedPermissionChangeWidening({
-        permissionProfileId: input.permissionProfileId,
-        scope: input.scope,
-        identifier: input.identifier,
-      }))
-    ) {
-      throw new PublicApplicationError(
-        "permission-widening-confirmation-required",
-        "该变更为放宽权限：请先预览并由用户单独确认。",
-      );
-    }
-    try {
-      return await this.runtime.scopedSettingsStore.updatePermission({
-        ...input,
-        updatedByUserId: subject,
-      });
-    } catch (error) {
-      if (error instanceof DomainError) {
-        throw new PublicApplicationError(error.errorCode, error.message);
-      }
-      throw error;
-    }
+    return await this.createScopedPermissionFacet().updateScopedPermission(input);
   }
 
   /** GUI-04-02：列出作用域配置的可恢复历史版本（只读；最新在前）。 */
@@ -4180,6 +4151,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private inboxFacetInstance: InboxFacet | null = null;
   /** 主 Agent 完成汇总投递子门面（2026-12-24，拆分自本类）。 */
   private completionSummaryFacetInstance: CompletionSummaryFacet | null = null;
+  /** 作用域权限设置子门面（2026-12-25，拆分自本类）。 */
+  private scopedPermissionFacetInstance: ScopedPermissionFacet | null = null;
   /** 升级请示子门面（2026-12-24，拆分自本类）。 */
   private escalationFacetInstance: EscalationFacet | null = null;
   /** 决策提交/用户裁决子门面（2026-12-24，拆分自本类）。 */
@@ -4819,7 +4792,19 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return this.projectLocationFacetInstance;
   }
 
-  private createCompletionSummaryFacet(): CompletionSummaryFacet {
+  private createScopedPermissionFacet(): ScopedPermissionFacet {
+    if (this.scopedPermissionFacetInstance === null) {
+      this.scopedPermissionFacetInstance = new ScopedPermissionFacet({
+        assertOpen: () => this.assertOpen(),
+        runtime: this.runtime,
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.scopedPermissionFacetInstance;
+  }
+
+    private createCompletionSummaryFacet(): CompletionSummaryFacet {
     if (this.completionSummaryFacetInstance === null) {
       this.completionSummaryFacetInstance = new CompletionSummaryFacet({
         sessionStates: this.sessionStates,
@@ -5109,6 +5094,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       this.collaborationFacetInstance = new CollaborationFacet({
         stateDirectory: this.stateDirectory,
         getCrossProjectAuthorizationStore: async () => await this.getCrossProjectAuthorizationStore(),
+        assertOpen: () => this.assertOpen(),
+        requireSession: (sessionId: string) => {
+          this.requireSession(sessionId);
+        },
+        getAgentProfile: async (agentInstanceIdentifier) =>
+          await this.getAgentProfile(agentInstanceIdentifier),
+        sendAgentMessage: async (input) => await this.sendAgentMessage(input),
         createPublicError: (errorCode: string, message: string) =>
           new PublicApplicationError(errorCode, message),
       });
@@ -5125,7 +5117,6 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         },
         runtime: this.runtime,
         stateDirectory: this.stateDirectory,
-        parseMainAgentDelegationGroups: (raw: string) => this.parseMainAgentDelegationGroups(raw),
         createPublicError: (errorCode: string, message: string) =>
           new PublicApplicationError(errorCode, message),
       });
@@ -6449,34 +6440,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly toAgentInstanceIdentifier: string;
     readonly text: string;
   }): Promise<{ readonly messageIdentifier: string }> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    const target = await this.getAgentProfile(input.toAgentInstanceIdentifier);
-    if (target === null) {
-      throw new PublicApplicationError("cross-project-target-missing", "跨项目目标 Agent 不存在");
-    }
-    if (target.hierarchyLevel !== 1) {
-      throw new PublicApplicationError("cross-project-level-denied", "跨项目只允许主 Agent 对主 Agent");
-    }
-    if (
-      input.fromProjectIdentifier !== undefined &&
-      target.projectIdentifier === input.fromProjectIdentifier
-    ) {
-      throw new PublicApplicationError(
-        "cross-project-same-project",
-        "目标 Agent 属于同一项目，不能用跨项目通道",
-      );
-    }
-    return await this.sendAgentMessage({
-      sessionId: input.sessionId,
-      fromAgentInstanceIdentifier: input.fromAgentInstanceIdentifier,
-      toAgentInstanceIdentifier: input.toAgentInstanceIdentifier,
-      text:
-        "[跨项目" +
-        (input.fromProjectIdentifier === undefined ? "" : ":" + input.fromProjectIdentifier) +
-        "] " +
-        input.text,
-    });
+    return await this.createCollaborationFacet().sendCrossProjectMessage(input);
   }
   async readAgentInbox(input: {
     readonly sessionId: string;
@@ -6710,42 +6674,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 非委派 / 解析成功 / 形似委派但解析失败（附原因）。形似判据：含 "decision" 且含 delegate，
    * 或首个非空白字符是 {。JSON 切片由 extractFirstJsonObject 配平提取（不被尾注干扰）。
    */
-  private parseMainAgentDelegationGroups(raw: string): MainAgentDelegationParseResult {
-    const jsonObjectText = extractFirstJsonObject(raw);
-    const looksLikeDelegation =
-      raw.trimStart().startsWith("{") ||
-      (raw.includes('"decision"') && raw.includes("delegate"));
-    if (jsonObjectText === null) {
-      return looksLikeDelegation
-        ? { kind: "invalid", errorMessage: "未找到完整配平的 JSON 对象（可能未闭合或被截断）" }
-        : { kind: "non-delegate" };
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(jsonObjectText) as unknown;
-    } catch (error) {
-      return looksLikeDelegation
-        ? {
-            kind: "invalid",
-            errorMessage: error instanceof Error ? error.message : String(error),
-          }
-        : { kind: "non-delegate" };
-    }
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { kind: "non-delegate" };
-    }
-    const record = parsed as { decision?: unknown; groups?: unknown };
-    if (
-      record.decision === "delegate" &&
-      Array.isArray(record.groups) &&
-      record.groups.length > 0
-    ) {
-      return { kind: "delegation", groups: record.groups as MainAgentDelegationGroup[] };
-    }
-    if (record.decision === "delegate") {
-      return { kind: "invalid", errorMessage: "decision=delegate 但 groups 缺失、为空或非数组" };
-    }
-    return { kind: "non-delegate" };
+  parseMainAgentDelegationGroups(raw: string): MainAgentDelegationParseResult {
+    return this.createMainAgentFacet().parseMainAgentDelegationGroups(raw);
   }
 
   /**
@@ -8156,56 +8086,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return record;
   }
 
-  private mapMissionStatus(missionStatus: {
+  mapMissionStatus(missionStatus: {
     summary?: { status?: string } | null;
     taskChain?: { tasks: Array<{ status: string }> } | null;
   }): PublicTaskStatus {
-    const summaryStatus = missionStatus.summary?.status ?? "running";
-    if (summaryStatus === "done") {
-      return "done";
-    }
-    if (summaryStatus === "cancelled") {
-      return "cancelled";
-    }
-    if (summaryStatus === "failed") {
-      return "failed";
-    }
-    /**
-     * 2026-12-20（V3-#2）：拒绝判负的收口识别——summary blocked 且任务链
-     * **全部终态**且含 failed ⇒ 映射为 failed（终态）。
-     *
-     * 与 R84 的边界：R84 保护的是"任务仍 blocked（可续跑）"的早停顿留；
-     * 拒绝判负（`failBlockedTask`）把任务落成 failed——它不是可续跑的停顿。
-     * 若不识别为终态，监视器永不到达终态 ⇒ 指令槽位不释放、排队消息永不
-     * 消费、GUI 挂「运行中」（V3 实测：Assist 拒绝后 summary=blocked +
-     * T-001=failed 停滞，后续消息只进 queuedOrder 无人派发）。
-     */
-    if (summaryStatus === "blocked") {
-      const chainTasks = missionStatus.taskChain?.tasks ?? [];
-      const allTerminal =
-        chainTasks.length > 0 &&
-        chainTasks.every(
-          (task) =>
-            task.status === "done" ||
-            task.status === "failed" ||
-            task.status === "cancelled",
-        );
-      if (allTerminal && chainTasks.some((task) => task.status === "failed")) {
-        return "failed";
-      }
-    }
-    /**
-     * R84 修正（2026-10-31）：**不在此处把 blocked 当终态**。
-     *
-     * 早停续跑期间 mission 会短暂处于 blocked（`onMissionGateBlocked`），随后继续并完成；
-     * 若这里直接返回 blocked，轮询方会提前收口（G5 续跑用例实测失败）。
-     * 启动前的门禁阻断改为**在提交处抛出**，调用方拿到明确错误而不是误报 running。
-     */
-    const tasks = missionStatus.taskChain?.tasks ?? [];
-    if (tasks.some((task) => task.status === "blocked" || task.status === "failed")) {
-      return "blocked";
-    }
-    return "running";
+    return mapMissionStatus(missionStatus);
   }
 
   private toTaskResult(taskIdentifier: string, record: TaskRecord): PublicTaskResult {

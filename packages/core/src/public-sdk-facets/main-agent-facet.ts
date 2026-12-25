@@ -8,6 +8,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
+import { extractFirstJsonObject } from "../orchestration/json-object-extraction.js";
 import type { PlanningLayer } from "../orchestration/project-settings-store.js";
 import { RunHistoryStore } from "../orchestration/run-history-store.js";
 import type { InterjectionPort } from "../runtime/tool-loop.js";
@@ -60,7 +61,6 @@ export interface MainAgentFacetHost {
   requireSession(sessionId: string): void;
   readonly runtime: MainAgentFacetRuntime;
   readonly stateDirectory: string | null;
-  parseMainAgentDelegationGroups(raw: string): MainAgentDelegationParseResult;
   createPublicError(errorCode: string, message: string): Error;
 }
 
@@ -252,7 +252,7 @@ async parseAndMaybeRetryMainAgentDelegation(input: {
     }>;
     readonly correctionDiagnostic: string | null;
   }> {
-    const firstParsed = this.host.parseMainAgentDelegationGroups(input.raw);
+    const firstParsed = this.parseMainAgentDelegationGroups(input.raw);
     if (firstParsed.kind === "delegation") {
       return {
         groups: firstParsed.groups,
@@ -276,7 +276,7 @@ async parseAndMaybeRetryMainAgentDelegation(input: {
       firstParsed.errorMessage.slice(0, 200);
     const retryDecision = await input.retryDecision(correctedPrompt);
     const retryRaw = retryDecision.answerText.trim();
-    const retryParsed = this.host.parseMainAgentDelegationGroups(retryRaw);
+    const retryParsed = this.parseMainAgentDelegationGroups(retryRaw);
     const outcomeLabel =
       retryParsed.kind === "delegation"
         ? "纠偏后委派解析成功"
@@ -303,6 +303,44 @@ async parseAndMaybeRetryMainAgentDelegation(input: {
       toolEvents: mergedToolEvents,
       correctionDiagnostic,
     };
+  }
+
+parseMainAgentDelegationGroups(raw: string): MainAgentDelegationParseResult {
+    const jsonObjectText = extractFirstJsonObject(raw);
+    const looksLikeDelegation =
+      raw.trimStart().startsWith("{") ||
+      (raw.includes('"decision"') && raw.includes("delegate"));
+    if (jsonObjectText === null) {
+      return looksLikeDelegation
+        ? { kind: "invalid", errorMessage: "未找到完整配平的 JSON 对象（可能未闭合或被截断）" }
+        : { kind: "non-delegate" };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonObjectText) as unknown;
+    } catch (error) {
+      return looksLikeDelegation
+        ? {
+            kind: "invalid",
+            errorMessage: error instanceof Error ? error.message : String(error),
+          }
+        : { kind: "non-delegate" };
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { kind: "non-delegate" };
+    }
+    const record = parsed as { decision?: unknown; groups?: unknown };
+    if (
+      record.decision === "delegate" &&
+      Array.isArray(record.groups) &&
+      record.groups.length > 0
+    ) {
+      return { kind: "delegation", groups: record.groups as MainAgentDelegationGroup[] };
+    }
+    if (record.decision === "delegate") {
+      return { kind: "invalid", errorMessage: "decision=delegate 但 groups 缺失、为空或非数组" };
+    }
+    return { kind: "non-delegate" };
   }
 }
 
