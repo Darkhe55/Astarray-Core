@@ -32,9 +32,18 @@ import {
   type ProviderRequestUsageObserverPort,
 } from "../measurement/provider-request-usage-observation.js";
 import {
+  describeProviderContentFilter,
   describeProviderHttpFailure,
   describeProviderNetworkFailure,
 } from "./provider-failure.js";
+
+const GEMINI_CONTENT_FILTER_FINISH_REASONS = new Set([
+  "SAFETY",
+  "BLOCKLIST",
+  "PROHIBITED_CONTENT",
+  "SPII",
+  "RECITATION",
+]);
 import { createRawExchangeRecorder } from "./raw-exchange-journal.js";
 // 复用既有适配器导出的协议标识与 API 版本，避免第二份定义漂移。
 import {
@@ -465,6 +474,16 @@ export class GeminiInteractionsRuntime implements AgentRuntime {
           detail: "Provider 输出完成",
         };
         return;
+      }
+      if (
+        finalStopReason !== null &&
+        (GEMINI_CONTENT_FILTER_FINISH_REASONS.has(finalStopReason.toUpperCase()) ||
+          finalStopReason === "content_filter")
+      ) {
+        throw describeProviderContentFilter({
+          providerLabel: "Gemini",
+          signal: `finishReason=${finalStopReason}`,
+        });
       }
       throw new DomainError(
         "provider-protocol-error",

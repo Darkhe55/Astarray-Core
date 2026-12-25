@@ -1673,6 +1673,34 @@ export class MainController {
    * 处理用户消息。Ponder 直接问答；Assist/Devolve 创建/接管 mission
    * 后立即返回（不阻塞输入循环）。
    */
+  /**
+   * V18 P2：模型绑定 fail-closed 收口——preparer 抛 model-selection-blocked 时，
+   * 把已创建的 mission 摘要落 blocked 终态（不留假 running），原因写 streamOutput 后原样上抛。
+   */
+  private async prepareMissionRuntimeLease(input: {
+    readonly missionId: string;
+    readonly projectIdentifier: string | null;
+    readonly sessionIdentifier: string | null;
+    readonly agentInstanceId: string | null;
+  }): Promise<MissionRuntimeLease | null | undefined> {
+    try {
+      return await this.options.missionRuntimePreparer?.({
+        missionId: input.missionId,
+        projectIdentifier: input.projectIdentifier,
+        sessionIdentifier: input.sessionIdentifier,
+        agentInstanceId: input.agentInstanceId,
+      });
+    } catch (error) {
+      if (error instanceof DomainError && error.errorCode === "model-selection-blocked") {
+        await this.options.missionManager
+          .updateMissionStatus(input.missionId, "blocked")
+          .catch(() => undefined);
+        this.options.streamOutput(input.missionId, `[模型绑定失败] ${error.message}`);
+      }
+      throw error;
+    }
+  }
+
   async handleUserMessage(
     message: string,
     options?: {
@@ -2128,7 +2156,7 @@ export class MainController {
     if (options?.thinkingIntensity !== undefined) {
       this.missionThinkingIntensities.set(missionId, options.thinkingIntensity);
     }
-    const preparedLease = await this.options.missionRuntimePreparer?.({
+    const preparedLease = await this.prepareMissionRuntimeLease({
       missionId,
       projectIdentifier: projectIdentifier ?? null,
       sessionIdentifier: options?.sessionIdentifier ?? null,
@@ -2352,7 +2380,7 @@ export class MainController {
       );
     }
     await this.options.missionManager.updateMissionStatus(missionId, "running");
-    const preparedLease = await this.options.missionRuntimePreparer?.({
+    const preparedLease = await this.prepareMissionRuntimeLease({
       missionId,
       projectIdentifier: this.missionProjectIdentifiers.get(missionId) ?? null,
       sessionIdentifier: this.missionSessionIdentifiers.get(missionId) ?? null,

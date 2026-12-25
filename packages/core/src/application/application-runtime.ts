@@ -6575,7 +6575,39 @@ const controller = new MainController({
             reason: decision.reason,
           };
     },
-    missionRuntimePreparer: options.missionRuntimePreparer,
+    missionRuntimePreparer:
+      options.missionRuntimePreparer === undefined
+        ? undefined
+        : async (prepInput) => {
+            const preparer = options.missionRuntimePreparer;
+            if (preparer === undefined) return null;
+            const lease = await preparer(prepInput);
+            if (lease !== null) return lease;
+            /**
+             * V18 P2 方案 A（fail-closed）：门面装配中「无显式绑定」与「显式绑定解析失败」
+             * 原先都以 null 返回，后者会被 MainController 当成无绑定而静默回退默认模型。
+             * 这里重读绑定存储区分：真无绑定返回 null（保留有意的默认 provider 语义）；
+             * 显式绑定存在却拿到 null 必属失败分支（markFailed 已落原因），抛错拒绝回退。
+             */
+            const bindingStore = new AgentModelBindingStore({ baseDirectory: stateDirectory });
+            const resolvedBinding = await bindingStore.resolve({
+              projectIdentifier: prepInput.projectIdentifier,
+              sessionIdentifier: prepInput.sessionIdentifier ?? prepInput.missionId,
+              agentInstanceId: prepInput.agentInstanceId,
+            });
+            if (resolvedBinding === null) return null;
+            const failureDetail = resolvedBinding.binding.lastFailureReason?.trim() ?? "";
+            const reasonLabel =
+              failureDetail === ""
+                ? "该模型未配置凭据或模型配置不存在/运行时获取失败"
+                : failureDetail.includes("凭据") || failureDetail.toLowerCase().includes("credential")
+                  ? `该模型未配置凭据（${failureDetail}）`
+                  : failureDetail;
+            throw new DomainError(
+              "model-selection-blocked",
+              `绑定模型 ${resolvedBinding.binding.providerId}/${resolvedBinding.binding.modelIdentifier} 不可用（${reasonLabel}），拒绝静默回退默认模型；请先配置该模型的凭据/账户或解除模型绑定。`,
+            );
+          },
     sessionManager,
     taskStore,
     missionManager,

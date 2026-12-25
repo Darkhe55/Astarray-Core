@@ -1066,6 +1066,10 @@ async failMainAgentTurnMission(
   ): Promise<void> {
     if (this.host.stateDirectory === null) return;
     const reason = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+    const isContentFiltered =
+      typeof error === "object" &&
+      error !== null &&
+      (error as { errorCode?: unknown }).errorCode === "provider-content-filtered";
     const { writeAtomicJson } = await import("../infra/atomic-json.js");
     const missionDirectory = path.join(this.host.stateDirectory, "missions", missionIdentifier);
     const summaryPath = path.join(missionDirectory, "summary.json");
@@ -1084,7 +1088,9 @@ async failMainAgentTurnMission(
         kind: "model-note",
         recordedAtIso: nowIso,
         payloadJson: JSON.stringify({
-          text: "主 Agent 应答失败：" + reason + "。这条消息未得到有效处理，请重发。",
+          text: isContentFiltered
+            ? "供应商内容过滤中断（非任务本身失败，不会自动重发相同提示词）：" + reason + "。请调整措辞或拆分任务后重试。"
+            : "主 Agent 应答失败：" + reason + "。这条消息未得到有效处理，请重发。",
         }),
       },
     });

@@ -138,6 +138,8 @@ export type DomainErrorCode =
   | "provider-server-error"
   | "provider-http-error"
   | "provider-context-overflow"
+  /** V18 P2：供应商侧内容过滤（content_filter / refusal / SAFETY 等）中断，非任务本身失败，不自动重试同提示词。 */
+  | "provider-content-filtered"
   | "mission-not-found"
   | "mission-locked"
   | "stale-revision"

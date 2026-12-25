@@ -28,6 +28,7 @@ import {
   type ProviderRequestUsageObserverPort,
 } from "../measurement/provider-request-usage-observation.js";
 import {
+  describeProviderContentFilter,
   describeProviderHttpFailure,
   describeProviderNetworkFailure,
 } from "./provider-failure.js";
@@ -91,6 +92,8 @@ interface OpenAiStreamChunk {
    * 因此类型必须允许 null，解析也必须容忍 null。
    */
   usage?: OpenAiUsagePayload | null;
+  /** 部分 OpenAI 兼容端点在 SSE 中直接下发结构化 error 分片（如 code=content_filter）。 */
+  error?: { code?: unknown; type?: unknown; message?: unknown } | null;
 }
 
 function readNonNegativeTokenCount(value: unknown): number | null {
@@ -345,6 +348,19 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
           };
           return;
         }
+        if (chunk.error !== undefined && chunk.error !== null) {
+          const errorCode = chunk.error.code;
+          const errorType = chunk.error.type;
+          if (
+            (typeof errorCode === "string" && errorCode.toLowerCase() === "content_filter") ||
+            (typeof errorType === "string" && errorType.toLowerCase() === "content_filter")
+          ) {
+            throw describeProviderContentFilter({
+              providerLabel: "OpenAI 兼容接口流式 error 分片",
+              signal: "code/type=content_filter",
+            });
+          }
+        }
         // usage 必须**先于** choices 判空读取：收尾 chunk 只有 usage、没有 choices。
         // 注意 `usage` 可以是显式 `null`（unisound 等厂商在中间 chunk 就这么发）：
         // 只判 `!== undefined` 会抛 "Cannot read properties of null"——真实运行踩到过。
@@ -483,6 +499,12 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
           detail: "Provider 输出完成",
         };
         return;
+      }
+      if (finalFinishReason === "content_filter") {
+        throw describeProviderContentFilter({
+          providerLabel: "OpenAI 兼容接口",
+          signal: "finish_reason=content_filter",
+        });
       }
       if (finalFinishReason === "length") {
         /**

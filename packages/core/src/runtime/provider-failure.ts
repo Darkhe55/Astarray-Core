@@ -65,30 +65,56 @@ export function isProviderContextOverflowError(error: unknown): boolean {
   );
 }
 
-async function readProviderErrorDetail(response: Response): Promise<string> {
+/**
+ * V18 P2：供应商侧内容过滤（content_filter）单列分类构造器。
+ * 语义是供应商安全/内容策略拦截了请求或输出，不是模型执行任务的能力失败。
+ * 默认 isRecoverable=false：同一提示词原样重试大概率再次触发过滤。
+ */
+export function describeProviderContentFilter(input: {
+  readonly providerLabel: string;
+  readonly signal: string;
+}): DomainError {
+  return new DomainError(
+    "provider-content-filtered",
+    `供应商内容过滤中断（${input.providerLabel} ${input.signal}）：非任务本身失败，不会自动重试同一提示词。` +
+      "可操作提示：请调整措辞或拆分任务后重试。",
+  );
+}
+
+async function readProviderErrorPayload(
+  response: Response,
+): Promise<{ readonly detail: string; readonly structuredCode: string | null }> {
   try {
     const text = (await response.text()).trim();
-    if (text === "") return "";
+    if (text === "") return { detail: "", structuredCode: null };
     try {
       const parsed = JSON.parse(text) as {
-        error?: { message?: unknown } | string;
+        error?: { message?: unknown; code?: unknown; type?: unknown } | string;
+        code?: unknown;
+        type?: unknown;
         message?: unknown;
       };
+      const errorObject =
+        typeof parsed.error === "object" && parsed.error !== null ? parsed.error : null;
+      const rawCode = errorObject?.code ?? parsed.code ?? errorObject?.type ?? parsed.type;
+      const structuredCode = typeof rawCode === "string" ? rawCode.toLowerCase() : null;
       const candidate =
         typeof parsed.error === "string"
           ? parsed.error
-          : typeof parsed.error?.message === "string"
-            ? parsed.error.message
+          : typeof errorObject?.message === "string"
+            ? errorObject.message
             : typeof parsed.message === "string"
               ? parsed.message
               : "";
-      if (candidate !== "") return candidate.slice(0, 200);
+      return {
+        detail: candidate !== "" ? candidate.slice(0, 200) : text.slice(0, 200),
+        structuredCode,
+      };
     } catch {
-      // 非 JSON：截断原文
+      return { detail: text.slice(0, 200), structuredCode: null };
     }
-    return text.slice(0, 200);
   } catch {
-    return "";
+    return { detail: "", structuredCode: null };
   }
 }
 
@@ -98,8 +124,15 @@ export async function describeProviderHttpFailure(
 ): Promise<DomainError> {
   const status = response.status;
   const statusText = response.statusText === "" ? "" : ` ${response.statusText}`;
-  const detail = await readProviderErrorDetail(response);
+  const { detail, structuredCode } = await readProviderErrorPayload(response);
   const suffix = detail === "" ? "" : `（Provider: ${detail}）`;
+
+  if (structuredCode === "content_filter") {
+    return describeProviderContentFilter({
+      providerLabel: `Provider HTTP ${status}`,
+      signal: "错误 code/type=content_filter",
+    });
+  }
 
   if (status === 401 || status === 403) {
     return new DomainError(

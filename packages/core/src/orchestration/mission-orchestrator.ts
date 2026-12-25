@@ -2864,6 +2864,20 @@ export class MissionOrchestrator {
       }
       case "failure": {
         /**
+         * V18 P2：供应商内容过滤（provider-content-filtered）单列处理。
+         * - 任务置 blocked（非 failed），不置 hasFailedTask，不进入协议重试或普通失败链；
+         * - mission 明确落 blocked，原因标注「供应商内容过滤」与可操作提示，交由上级/用户改写后重试。
+         */
+        if (outcome.failureCode === "provider-content-filtered") {
+          await this.dagScheduler.blockTaskForHumanDecision(taskId);
+          const filterMessage =
+            `任务 ${taskId} 供应商内容过滤中断（非任务本身失败，不计入任务失败阈值，不自动重试同一提示词）：` +
+            outcome.failureReason;
+          this.options.onUserEscalation(filterMessage);
+          await this.finishMission("blocked");
+          return { status: "blocked", reason: filterMessage };
+        }
+        /**
          * R115（2026-11-01）：**完成控制协议缺失 ⇒ 有界重试一次**。
          *
          * 模型偶尔不输出完成事件；直接判失败会让"确实做完了"的任务被误杀。

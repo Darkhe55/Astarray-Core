@@ -31,6 +31,7 @@ import {
   type ProviderRequestUsageObserverPort,
 } from "../measurement/provider-request-usage-observation.js";
 import {
+  describeProviderContentFilter,
   describeProviderHttpFailure,
   describeProviderNetworkFailure,
 } from "./provider-failure.js";
@@ -325,6 +326,12 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
           return;
         }
         if (event.type === "error") {
+          if (event.error?.type === "content_filter" || event.error?.type === "refusal") {
+            throw describeProviderContentFilter({
+              providerLabel: "Anthropic Messages 流式 error 事件",
+              signal: `type=${event.error.type}`,
+            });
+          }
           const safeType =
             typeof event.error?.type === "string" &&
             /^[A-Za-z0-9_.-]{1,64}$/u.test(event.error.type)
@@ -530,6 +537,12 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
           detail: "Provider 输出完成",
         };
         return;
+      }
+      if (finalStopReason === "refusal" || finalStopReason === "content_filter") {
+        throw describeProviderContentFilter({
+          providerLabel: "Anthropic Messages",
+          signal: `stop_reason=${finalStopReason}`,
+        });
       }
       throw new DomainError(
         "provider-protocol-error",
