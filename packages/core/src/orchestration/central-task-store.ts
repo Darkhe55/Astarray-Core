@@ -858,6 +858,9 @@ export class CentralTaskStore {
       ...(adjusted.assignedFileList === undefined
         ? {}
         : { assignedFileList: [...adjusted.assignedFileList] }),
+      ...((adjusted.readableFileList ?? original.readableFileList) === undefined
+        ? {}
+        : { readableFileList: [...(adjusted.readableFileList ?? original.readableFileList)!] }),
     };
     const rewired = current.nodes.map((node) => {
       const base =

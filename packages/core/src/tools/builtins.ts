@@ -111,6 +111,7 @@ export interface BuiltinToolExecutionContext {
       readonly reason: string;
       /** 二级详略 P2（R4 扩界链路）：调整任务的分配文件清单（项目相对路径）。 */
       readonly assignedFileList?: ReadonlyArray<string>;
+      readonly readableFileList?: ReadonlyArray<string>;
     };
   }) => Promise<unknown>;
   submitTieredAuthorizationRequest?: (input: {
@@ -542,6 +543,16 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
             content: { type: "string" },
             acceptanceCriteria: { type: "array", items: { type: "string" } },
             reason: { type: "string" },
+            assignedFileList: {
+              type: "array",
+              items: { type: "string" },
+              description: "调整后可写的项目相对文件/目录清单（未给 readableFileList 时也作兼容可读清单）。",
+            },
+            readableFileList: {
+              type: "array",
+              items: { type: "string" },
+              description: "调整后允许读取的项目相对文件/目录清单（L3+ 读门禁依据；省略则继承原任务 readableFileList）。",
+            },
           },
           required: ["title", "content", "reason"],
         },
@@ -882,6 +893,9 @@ export async function executeBuiltinTool(
                 realPath: resolvedPath,
                 view: effectiveView,
                 atIso: new Date().toISOString(),
+                ...(executionContext.missionIdentifier === undefined
+                  ? {}
+                  : { missionIdentifier: executionContext.missionIdentifier }),
               });
             }
             throw new Error(
@@ -1092,6 +1106,9 @@ export async function executeBuiltinTool(
                   realPath: resolvedPath,
                   view: "original",
                   atIso: new Date().toISOString(),
+                  ...(executionContext.missionIdentifier === undefined
+                    ? {}
+                    : { missionIdentifier: executionContext.missionIdentifier }),
                 });
               }
               throw new Error(
@@ -1506,6 +1523,7 @@ export async function executeBuiltinTool(
             acceptanceCriteria?: string[];
             reason: string;
             assignedFileList?: string[];
+            readableFileList?: string[];
           }
         | undefined;
       if (adjustedTaskRaw !== undefined) {
@@ -1515,6 +1533,7 @@ export async function executeBuiltinTool(
         const adjusted = adjustedTaskRaw as Record<string, unknown>;
         const criteria = adjusted["acceptanceCriteria"];
         const assignedFileListRaw = adjusted["assignedFileList"];
+        const readableFileListRaw = adjusted["readableFileList"];
         if (
           typeof adjusted["title"] !== "string" ||
           typeof adjusted["content"] !== "string" ||
@@ -1524,6 +1543,11 @@ export async function executeBuiltinTool(
           (assignedFileListRaw !== undefined &&
             (!Array.isArray(assignedFileListRaw) ||
               assignedFileListRaw.some(
+                (item) => typeof item !== "string" || item.trim() === "",
+              ))) ||
+          (readableFileListRaw !== undefined &&
+            (!Array.isArray(readableFileListRaw) ||
+              readableFileListRaw.some(
                 (item) => typeof item !== "string" || item.trim() === "",
               )))
         ) {
@@ -1537,6 +1561,9 @@ export async function executeBuiltinTool(
           ...(assignedFileListRaw === undefined
             ? {}
             : { assignedFileList: assignedFileListRaw as string[] }),
+          ...(readableFileListRaw === undefined
+            ? {}
+            : { readableFileList: readableFileListRaw as string[] }),
         };
       }
       const closeResult = await closePort({

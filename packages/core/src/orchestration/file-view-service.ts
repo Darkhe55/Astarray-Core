@@ -273,6 +273,8 @@ export interface ReadViewEvent {
   readonly realPath: string;
   readonly view: "original" | "outline" | "summary";
   readonly atIso: string;
+  /** 可选所属 mission（读门禁按 mission 核对 boundary-denied 用；旧记录无此字段回退 agentInstanceId）。 */
+  readonly missionIdentifier?: string;
 }
 
 /** 事件账本：`<state>/read-view-events.jsonl` 追加写（单调、不改写历史）。 */
@@ -286,5 +288,25 @@ export class ReadViewEventLedger {
   async record(event: ReadViewEvent): Promise<void> {
     await fs.mkdir(path.dirname(this.filePath), { recursive: true });
     await fs.appendFile(this.filePath, JSON.stringify(event) + "\n", "utf8");
+  }
+
+  /** 只读全部事件（文件不存在或空 ⇒ 空数组；单行损坏跳过该行不中断读取）。 */
+  async listEvents(): Promise<ReadViewEvent[]> {
+    try {
+      const raw = await fs.readFile(this.filePath, "utf8");
+      const events: ReadViewEvent[] = [];
+      for (const line of raw.split("\n")) {
+        const trimmed = line.trim();
+        if (trimmed === "") continue;
+        try {
+          events.push(JSON.parse(trimmed) as ReadViewEvent);
+        } catch {
+          // 跳过损坏行
+        }
+      }
+      return events;
+    } catch {
+      return [];
+    }
   }
 }

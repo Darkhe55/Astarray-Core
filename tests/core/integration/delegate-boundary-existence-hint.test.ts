@@ -293,7 +293,7 @@ describe("修复 5：委派清单存在性整批拒绝与正文路径提示", ()
       const lastToolContent = parsedSuccess.messages.filter((m) => m.role === "tool").at(-1)?.content ?? "";
       const parsedToolResult = JSON.parse(lastToolContent) as { delegationHints?: string[] };
       expect(parsedToolResult.delegationHints).toEqual([
-        "检测到正文提及但未列入可读清单的路径：inputs/extra.csv，如属任务必需输入请通过任务调整追加",
+        "检测到正文提及但未列入可读清单的路径：inputs/extra.csv。如属任务必需输入，请优先通过任务调整（closeCentralTask adjust / 重新 agent_delegate 修订清单）追加，而非新建下级重派",
       ]);
 
       const childIds = getBoundChildIds(facade, parentMissionId);

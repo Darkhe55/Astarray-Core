@@ -72,6 +72,8 @@ export const adjustedTaskSchema = z.object({
    * revision 痕迹；缺省 ⇒ 未声明（读取边界不因此收紧）。
    */
   assignedFileList: z.array(z.string().min(1)).optional(),
+  /** 修订后的显式读清单（不填则继承原任务 readableFileList，再回退 assignedFileList）。 */
+  readableFileList: z.array(z.string().min(1)).optional(),
 });
 
 export type AdjustedTask = z.infer<typeof adjustedTaskSchema>;

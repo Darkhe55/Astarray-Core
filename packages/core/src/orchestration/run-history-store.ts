@@ -261,11 +261,16 @@ export class RunHistoryStore {
     readonly missionIdentifier: string;
     readonly toolName: string;
     readonly outputText: string;
+    readonly argumentsJson?: string;
     readonly recordedAtIso?: string;
   }): Promise<RunHistoryAppendOutcome> {
-    /** HISTORY-01 §3：去重摘要也基于**脱敏后**文本，保证摘要与落盘内容一致。 */
+    /** HISTORY-01 §3：去重摘要与参数同样先脱敏，保证摘要与落盘内容一致。 */
     const redactedOutputText = redactSensitiveText(input.outputText);
-    const contentDigest = createHash("sha256").update(redactedOutputText).digest("hex");
+    const redactedArgs =
+      input.argumentsJson === undefined ? undefined : redactSensitiveText(input.argumentsJson);
+    const contentDigest = createHash("sha256")
+      .update(redactedArgs === undefined ? redactedOutputText : redactedOutputText + "|" + redactedArgs)
+      .digest("hex");
     return this.appendEvent({
       missionIdentifier: input.missionIdentifier,
       event: {
@@ -275,6 +280,7 @@ export class RunHistoryStore {
         payloadJson: JSON.stringify({
           toolName: input.toolName,
           outputText: redactedOutputText,
+          ...(redactedArgs === undefined ? {} : { argumentsJson: redactedArgs }),
         }),
       },
     });

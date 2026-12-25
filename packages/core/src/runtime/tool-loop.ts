@@ -166,7 +166,7 @@ export interface ToolLoopOptions {
    * 供上层核对"证据包"类结果（`toolCallFinished.outputSummary` 是**截断**的，拿不到完整文本）。
    * 回调抛错**不得**影响业务；**缺省不提供 ⇒ 行为逐字不变**。
    */
-  onToolSucceeded?: (toolName: string, outputText: string) => void;
+  onToolSucceeded?: (toolName: string, outputText: string, argumentsJson?: string) => void;
   /** HISTORY-01-02（2026-10-18）：失败工具调用（含失败原因）的观测出口。 */
   onToolFailed?: (toolName: string, failureReason: string) => void;
   /**
@@ -1110,7 +1110,11 @@ export async function runToolLoop(
       /** G3b（第 217 轮）：把**成功工具**的完整输出交给上层（观测失败不得阻塞业务）。 */
       if (toolResult.kind === "success" && options.onToolSucceeded !== undefined) {
         try {
-          options.onToolSucceeded(toolCall.toolName, toolResult.outputText);
+          options.onToolSucceeded(
+            toolCall.toolName,
+            toolResult.outputText,
+            injectedArgumentsJson ?? toolCall.argumentsJson,
+          );
         } catch {
           // 观测失败不得阻塞业务
         }

@@ -619,6 +619,8 @@ export interface MainControllerOptions {
   toolDocumentationInjector?: ToolDocumentationRecallInjector;
   /** HISTORY-01-02（第 42 轮）：运行历史存储（缺省 ⇒ 不记录）。 */
   runHistoryStore?: RunHistoryStore | null;
+  /** 可选读视图事件账本（完成门禁核对 mission 的 boundary-denied 记录用；未装配则回退 run-history 拒绝记录）。 */
+  readViewEventLedger?: import("./file-view-service.js").ReadViewEventLedger | null;
   /**
    * G1 Step 3（2026-11-08 第 264 轮）：**合并证据提供者**（可选）。
    *
@@ -3091,6 +3093,157 @@ export class MainController {
   }
 
   /**
+   * 修复 2：交付目标虚假 PASS 门禁（在 worker「必需操作未成功执行」判定框架之上，细化到具体交付文件路径证据）。
+   * 判定：mission assignedFileList 中的真实文件条目（排除目录）同时满足
+   * ① run-history 中既无成功 readFile 也无成功写入（createProjectFile/replaceFileContent）命中该文件；
+   * ② 存在针对该文件的 boundary-denied 记录（readView 账本按 mission/realPath 匹配，或 run-history 越界失败记录）。
+   * 豁免：验收回合（reviewToWaiting 链接中的 review mission）、目录条目、assignedFileList 为空的 mission。
+   */
+  private async evaluateTargetBoundaryDenialCompletionGate(
+    missionId: string,
+  ): Promise<{ readonly isAllowed: boolean; readonly deniedCount: number; readonly targets: string[] }> {
+    if (this.reviewToWaitingMissionIdentifiers.has(missionId)) {
+      return { isAllowed: true, deniedCount: 0, targets: [] };
+    }
+    const declaredList = this.missionAssignedFileLists.get(missionId) ?? [];
+    if (declaredList.length === 0) return { isAllowed: true, deniedCount: 0, targets: [] };
+    const workspaceRoot =
+      this.missionWorkspaceRootPaths.get(missionId) ?? this.options.artifactWorkspaceRootPath;
+    if (workspaceRoot === undefined || workspaceRoot.trim() === "") {
+      return { isAllowed: true, deniedCount: 0, targets: [] };
+    }
+    const rootAbs = path.resolve(workspaceRoot);
+    const fileTargets: Array<{ relPosix: string; absPath: string }> = [];
+    for (const entry of declaredList) {
+      const trimmed = entry.trim();
+      if (trimmed === "" || trimmed.endsWith("/") || trimmed.endsWith("\\")) continue;
+      const abs = path.resolve(rootAbs, trimmed);
+      const rel = path.relative(rootAbs, abs);
+      if (rel === "" || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) continue;
+      const isFile = await fs
+        .stat(abs)
+        .then((st) => st.isFile())
+        .catch(() => false);
+      if (isFile) fileTargets.push({ relPosix: rel.split(path.sep).join("/"), absPath: path.resolve(abs) });
+    }
+    if (fileTargets.length === 0) return { isAllowed: true, deniedCount: 0, targets: [] };
+
+    const history = await this.options.runHistoryStore?.read(missionId).catch(() => null);
+    const events =
+      history !== null && history !== undefined && history.kind === "valid"
+        ? history.document.segments.flatMap((segment) => segment.events)
+        : [];
+    const successToolNames = new Set(["readFile", "createProjectFile", "replaceFileContent", "writeFile"]);
+    const historyFailureTexts: string[] = [];
+    const successPathKeys = new Set<string>();
+    for (const event of events) {
+      let payload: { toolName?: unknown; outputText?: unknown; argumentsJson?: unknown; failureReason?: unknown } = {};
+      try {
+        payload = JSON.parse(event.payloadJson) as typeof payload;
+      } catch {
+        continue;
+      }
+      if (event.kind === "tool-failure") {
+        if (typeof payload.failureReason === "string") historyFailureTexts.push(payload.failureReason);
+        continue;
+      }
+      if (event.kind !== "tool-call" || typeof payload.toolName !== "string" || !successToolNames.has(payload.toolName)) {
+        continue;
+      }
+      const candidates: string[] = [];
+      if (typeof payload.argumentsJson === "string") {
+        try {
+          const parsedArgs = JSON.parse(payload.argumentsJson) as { filePath?: unknown; path?: unknown };
+          if (typeof parsedArgs.filePath === "string") candidates.push(parsedArgs.filePath);
+          if (typeof parsedArgs.path === "string") candidates.push(parsedArgs.path);
+        } catch {
+          // 非 JSON 参数时回退 outputText 匹配
+        }
+      }
+      for (const rawCandidate of candidates) {
+        const rel = path.relative(rootAbs, path.resolve(rootAbs, rawCandidate)).split(path.sep).join("/");
+        successPathKeys.add(rel);
+      }
+      if (candidates.length === 0 && typeof payload.outputText === "string") {
+        for (const target of fileTargets) {
+          if (payload.outputText.includes(target.relPosix)) successPathKeys.add(target.relPosix);
+        }
+      }
+    }
+
+    const readViewEvents =
+      this.options.readViewEventLedger === null || this.options.readViewEventLedger === undefined
+        ? []
+        : await this.options.readViewEventLedger.listEvents().catch(() => []);
+    const deniedEvents = readViewEvents.filter((e) => e.kind === "boundary-denied");
+
+    const offendingTargets: string[] = [];
+    let totalDenied = 0;
+    for (const target of fileTargets) {
+      if (successPathKeys.has(target.relPosix)) continue;
+      const matchingEvents = deniedEvents.filter((e) => {
+        const sameMission = e.missionIdentifier !== undefined ? e.missionIdentifier === missionId : true;
+        const relFromEvent = path.relative(rootAbs, e.realPath).split(path.sep).join("/");
+        return sameMission && (e.realPath === target.absPath || relFromEvent === target.relPosix);
+      }).length;
+      const historyDeniedCount = historyFailureTexts.filter(
+        (text) => text.includes("越出任务分配文件清单") && text.includes(target.relPosix),
+      ).length;
+      const deniedCount = Math.max(matchingEvents, historyDeniedCount);
+      if (deniedCount > 0) {
+        offendingTargets.push(target.relPosix);
+        totalDenied += deniedCount;
+      }
+    }
+    if (offendingTargets.length === 0) {
+      return { isAllowed: true, deniedCount: 0, targets: [] };
+    }
+    // Worker 的 recordToolCall 为异步落盘：首次判可疑后短暂沉降再读一次 run-history，避免误判刚成功的读写。
+    if (this.options.runHistoryStore !== undefined && this.options.runHistoryStore !== null) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const recheck = await this.options.runHistoryStore.read(missionId).catch(() => null);
+      if (recheck !== null && recheck.kind === "valid") {
+        const stillOffending: string[] = [];
+        for (const targetRel of offendingTargets) {
+          const hasSuccess = recheck.document.segments
+            .flatMap((segment) => segment.events)
+            .some((event) => {
+              if (event.kind !== "tool-call") return false;
+              try {
+                const payload = JSON.parse(event.payloadJson) as {
+                  toolName?: unknown;
+                  argumentsJson?: unknown;
+                  outputText?: unknown;
+                };
+                if (typeof payload.toolName !== "string" || !successToolNames.has(payload.toolName)) return false;
+                if (typeof payload.argumentsJson === "string") {
+                  const args = JSON.parse(payload.argumentsJson) as { filePath?: unknown; path?: unknown };
+                  const rawPath =
+                    typeof args.filePath === "string"
+                      ? args.filePath
+                      : typeof args.path === "string"
+                        ? args.path
+                        : null;
+                  if (rawPath !== null) {
+                    const rel = path.relative(rootAbs, path.resolve(rootAbs, rawPath)).split(path.sep).join("/");
+                    return rel === targetRel;
+                  }
+                }
+                return typeof payload.outputText === "string" && payload.outputText.includes(targetRel);
+              } catch {
+                return false;
+              }
+            });
+          if (!hasSuccess) stillOffending.push(targetRel);
+        }
+        if (stillOffending.length === 0) return { isAllowed: true, deniedCount: 0, targets: [] };
+        return { isAllowed: false, deniedCount: totalDenied, targets: stillOffending };
+      }
+    }
+    return { isAllowed: false, deniedCount: totalDenied, targets: offendingTargets };
+  }
+
+  /**
    * R86（2026-10-31）：**mission 终态单点写入**。
    *
    * 终态（done/cancelled/blocked/failed）只能由这里落库：已是终态且新状态不同 ⇒ 忽略并记录，
@@ -3102,6 +3255,21 @@ export class MainController {
     status: "done" | "cancelled" | "blocked",
     options?: { readonly bypassStandby?: boolean },
   ): Promise<void> {
+    // 修复 2 完成门禁：声明交付文件目标被 boundary-denied 且从未成功读写时拒绝 done，改落 blocked。
+    if (status === "done") {
+      const denialGate = await this.evaluateTargetBoundaryDenialCompletionGate(missionId).catch(() => null);
+      if (denialGate !== null && !denialGate.isAllowed) {
+        await this.appendDelegationLifecycleNote(
+          missionId,
+          `[完成门禁] 声明交付目标从未成功读取/写入，存在 ${String(denialGate.deniedCount)} 次门禁拒绝（目标：${denialGate.targets.join("、")}）`,
+        );
+        this.options.streamOutput(
+          missionId,
+          `[完成门禁] 声明交付目标从未成功读取/写入（${denialGate.targets.join("、")}），mission 由 done 改落 blocked。`,
+        );
+        status = "blocked";
+      }
+    }
     // 段 2 待命：委派型中间层 mission 委派过子任务且本次非人工取消 ⇒ 不落终态、保持 running、停活跃循环。
     if (status !== "cancelled" && options?.bypassStandby !== true) {
       if (await this.tryHoldMissionForChildCompletion(missionId, false)) {
@@ -7705,10 +7873,25 @@ export class MainController {
             }
             const resolvedTargetId = profile.agentInstanceIdentifier;
             // 同源生成：读门禁清单与 prompt 可读范围都来自同一 effectiveReadableList，杜绝正文另写一套范围。
-            const effectiveReadableList =
-              task.readableFileList !== undefined ? task.readableFileList : task.assignedFileList;
+            // 修复 1：写目标自动并入可读清单——读自己写目标是合法必需，不依赖上级模型声明；去重保序：先 declared 后写目标。
+            const declaredReadableForUnion =
+              task.readableFileList !== undefined ? task.readableFileList : (task.assignedFileList ?? []);
+            const seenReadableEntries = new Set<string>();
+            const effectiveReadableList: string[] = [];
+            for (const rawEntry of [
+              ...declaredReadableForUnion,
+              ...(task.assignedFileList ?? []),
+              ...(task.executionPath !== undefined && task.executionPath.trim() !== ""
+                ? [task.executionPath.trim()]
+                : []),
+            ]) {
+              const normalizedEntry = rawEntry.trim();
+              if (normalizedEntry === "" || seenReadableEntries.has(normalizedEntry)) continue;
+              seenReadableEntries.add(normalizedEntry);
+              effectiveReadableList.push(normalizedEntry);
+            }
             const childPromptWithReadableScope =
-              effectiveReadableList !== undefined && effectiveReadableList.length > 0
+              effectiveReadableList.length > 0
                 ? task.description +
                   "\n\n【系统生成的可读文件范围（与读门禁同源，以本清单为准；如与正文其他范围描述冲突，一律以此清单为准）】\n" +
                   effectiveReadableList.map((entry) => "- " + entry).join("\n")
@@ -7742,7 +7925,7 @@ export class MainController {
               ...(task.assignedFileList !== undefined && task.assignedFileList.length > 0
                 ? { assignedFileList: task.assignedFileList }
                 : {}),
-              ...(effectiveReadableList === undefined
+              ...(effectiveReadableList.length === 0
                 ? {}
                 : { readableFileList: effectiveReadableList }),
               ...(task.executionPath !== undefined && task.executionPath.trim() !== ""
@@ -7790,7 +7973,7 @@ export class MainController {
             mentionedUnlistedPaths.size === 0
               ? []
               : [
-                  `检测到正文提及但未列入可读清单的路径：${[...mentionedUnlistedPaths].join("、")}，如属任务必需输入请通过任务调整追加`,
+                  `检测到正文提及但未列入可读清单的路径：${[...mentionedUnlistedPaths].join("、")}。如属任务必需输入，请优先通过任务调整（closeCentralTask adjust / 重新 agent_delegate 修订清单）追加，而非新建下级重派`,
                 ];
           return {
             missionIdentifiers,

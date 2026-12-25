@@ -4709,15 +4709,64 @@ export async function createApplicationRuntime(
         if (taskIdentifier === null) {
           return null;
         }
-        const centralDocument = await centralTaskStore
+        type CentralDocShape = {
+          nodes: ReadonlyArray<{
+            taskId: string;
+            status: string;
+            readableFileList?: ReadonlyArray<string>;
+            assignedFileList?: ReadonlyArray<string>;
+            externalReference?: string | null;
+          }>;
+        };
+        let centralDocument: CentralDocShape | null = await centralTaskStore
           .read(agentInstanceId, "central-" + agentInstanceId)
           .catch(() => null);
-        const centralNode = centralDocument?.nodes.find(
+        let directNode = centralDocument?.nodes.find(
           (candidate) => candidate.taskId === taskIdentifier,
         );
-        // central seed 闭包源：工具端口构造时已从本 mission 的清单映射注入，不依赖懒播种时机或 owner 目录键命名。
-        const explicitReadable =
-          centralNode?.readableFileList ?? input.centralTaskSeed?.readableFileList;
+        // 运行时 owner 目录（worker:mission-*）与持久 agentInstanceId 不同名：按本 missionIdentifier 在一级目录名中匹配回退定位。
+        if ((centralDocument === null || directNode === undefined) && input.missionIdentifier !== undefined) {
+          const missionToken = input.missionIdentifier.replace(/[^A-Za-z0-9_-]/g, "_");
+          const centralRoot = path.join(stateDirectory, "central-tasks");
+          for (const ownerDir of await readdir(centralRoot).catch(() => [] as string[])) {
+            if (missionToken !== "" && !ownerDir.includes(missionToken)) continue;
+            const seqEntries = await readdir(path.join(centralRoot, ownerDir)).catch(() => [] as string[]);
+            for (const seqDir of seqEntries) {
+              try {
+                const raw = JSON.parse(
+                  await readFile(path.join(centralRoot, ownerDir, seqDir, "state.json"), "utf8"),
+                ) as CentralDocShape;
+                const candidateNode = raw?.nodes?.find((c) => c.taskId === taskIdentifier);
+                if (raw !== null && Array.isArray(raw.nodes) && candidateNode !== undefined) {
+                  centralDocument = raw;
+                  directNode = candidateNode;
+                  break;
+                }
+              } catch {
+                // 跳过非文档目录
+              }
+            }
+            if (directNode !== undefined) break;
+          }
+        }
+        // closeCentralTask adjust 会归档原节点并建替代节点：沿 adjusted-from 引用链追到最新未归档节点，读到修订后清单。
+        let effectiveNode = directNode;
+        const visitedNodeIds = new Set<string>();
+        while (effectiveNode !== undefined && effectiveNode.status === "adjusted") {
+          if (visitedNodeIds.has(effectiveNode.taskId) || centralDocument === null) break;
+          visitedNodeIds.add(effectiveNode.taskId);
+          const fromRef = "adjusted-from:" + effectiveNode.taskId;
+          const nextNode = centralDocument.nodes.find(
+            (candidate) => candidate.externalReference === fromRef,
+          );
+          if (nextNode === undefined) break;
+          effectiveNode = nextNode;
+        }
+        const hasLiveCentralNode = effectiveNode !== undefined && effectiveNode.status !== "adjusted";
+        // central seed 闭包源仅在磁盘尚无该任务有效节点时回退使用；已有活节点（含 adjust 替代）以节点为准。
+        const explicitReadable = hasLiveCentralNode
+          ? effectiveNode?.readableFileList
+          : input.centralTaskSeed?.readableFileList;
         if (explicitReadable !== undefined) {
           return [...explicitReadable];
         }
@@ -4739,7 +4788,17 @@ export async function createApplicationRuntime(
             return fileMembers;
           }
         }
-        const legacyAssigned = centralNode?.assignedFileList ?? input.centralTaskSeed?.assignedFileList;
+        // adjust 替代节点若显式修订了 assignedFileList（未给 readableFileList），优先于旧 contextPack 生效。
+        const isAdjustedReplacement =
+          effectiveNode !== undefined &&
+          typeof effectiveNode.externalReference === "string" &&
+          effectiveNode.externalReference.startsWith("adjusted-from:");
+        if (isAdjustedReplacement && effectiveNode?.assignedFileList !== undefined) {
+          return [...effectiveNode.assignedFileList!];
+        }
+        const legacyAssigned = hasLiveCentralNode
+          ? (effectiveNode?.assignedFileList ?? input.centralTaskSeed?.assignedFileList)
+          : input.centralTaskSeed?.assignedFileList;
         if (legacyAssigned !== undefined) {
           return [...legacyAssigned];
         }
@@ -4852,6 +4911,13 @@ export async function createApplicationRuntime(
                       : {
                           assignedFileList: [
                             ...closureInput.adjustedTask.assignedFileList,
+                          ],
+                        }),
+                    ...(closureInput.adjustedTask.readableFileList === undefined
+                      ? {}
+                      : {
+                          readableFileList: [
+                            ...closureInput.adjustedTask.readableFileList,
                           ],
                         }),
                   },
@@ -5631,6 +5697,7 @@ const controller = new MainController({
        * 也不与其它特性耦合（此前误放进工具说明的三元里，已移出）。
        */
       runHistoryStore: new RunHistoryStore({ baseDirectory: options.stateDirectory }),
+      readViewEventLedger: new ReadViewEventLedger({ stateDirectory }),
     /**
      * ALIGN-01-01（2026-10-28）：稳定会话 → 主个体 → 运行 的持久映射。
      *

@@ -245,7 +245,7 @@ export interface WorkerAgentOptions {
    * 本层只**透传**，是否续跑由编排层决定（有界 + 取检查点）。**缺省不提供 ⇒ 行为不变**。
    */
   /** G3b（第 217 轮）：**成功工具输出回调**（可选；缺省 ⇒ 不采集）。 */
-  onToolSucceeded?: (toolName: string, outputText: string) => void;
+  onToolSucceeded?: (toolName: string, outputText: string, argumentsJson?: string) => void;
   /**
    * G4（2026-11-08 第 271 轮）：**工具说明注入**（可选）。
    *
@@ -844,12 +844,12 @@ export class WorkerAgent {
         /** G2（第 130 轮）：守卫端口 + 任务键。缺省 ⇒ 不传 ⇒ 不启用。 */
         /** G5（2026-11-08 第 201 轮）：早停回调透传（缺省不提供 ⇒ 工具循环不触发）。 */
         /** G3b（第 217–218 轮）：本地捕获 `factVerification` 输出，再透传上游回调。 */
-        onToolSucceeded: (toolName: string, outputText: string) => {
+        onToolSucceeded: (toolName: string, outputText: string, argumentsJson?: string) => {
           if (toolName === "factVerification") {
             this.capturedFactVerificationOutput = outputText;
           }
           /**
-           * HISTORY-01-02（2026-10-18 第 41 轮）：把**成功工具调用**写进运行历史。
+           * HISTORY-01-02（2026-10-18 第 41 轮）：把**成功工具调用**写进运行历史（带脱敏参数供按文件核验）。
            * 缺省未提供 store ⇒ 不写（不改变既有行为）。
            */
           if (this.options.runHistoryStore !== undefined && this.options.runHistoryStore !== null) {
@@ -858,12 +858,13 @@ export class WorkerAgent {
                 missionIdentifier: this.options.missionId,
                 toolName,
                 outputText,
+                ...(argumentsJson === undefined ? {} : { argumentsJson }),
               })
               .catch(() => {
                 // 历史观测失败不得阻塞业务
               });
           }
-          this.options.onToolSucceeded?.(toolName, outputText);
+          this.options.onToolSucceeded?.(toolName, outputText, argumentsJson);
         },
         /** HISTORY-01-02（2026-10-18）：失败工具调用也进历史（此前失败分支无出口）。 */
         onToolFailed: (toolName: string, failureReason: string) => {
