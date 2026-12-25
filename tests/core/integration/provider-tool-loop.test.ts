@@ -285,6 +285,7 @@ describe("T07D-R2-03：Provider 工具循环与完成门禁", () => {
       taskIdentifier: "task-1",
       prompt: "创建 f11-artifact.txt 并汇报",
       workspaceRootPath: fixtureDirectory,
+      assignedFileList: ["f11-artifact.txt"],
     });
     const deadline = Date.now() + 50_000;
     let status = "accepted";

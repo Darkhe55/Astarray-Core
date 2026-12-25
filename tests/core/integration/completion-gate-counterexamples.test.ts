@@ -238,7 +238,12 @@ async function runToTerminalWithDiagnostics(
   prompt: string,
 ): Promise<{ status: string; didHitDeadline: boolean; elapsedMilliseconds: number }> {
   const startedAtMilliseconds = Date.now();
-  await application.submitTask({ sessionId: "session-1", taskIdentifier: "task-1", prompt });
+  await application.submitTask({
+    sessionId: "session-1",
+    taskIdentifier: "task-1",
+    prompt,
+    executionPath: ".",
+  });
   const deadline = Date.now() + 45_000;
   let status = (
     await application.queryTask({ sessionId: "session-1", taskIdentifier: "task-1" })

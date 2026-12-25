@@ -184,6 +184,7 @@ describe("ALIGN-03-01 任务级闭环（devolve 装配已接钩子）", () => {
     try {
       const missionIdentifier = await runtime.controller.handleUserMessage("任务级闭环", {
         projectIdentifier: "project-alpha",
+        assignedFileList: ["out.md", "review.md"],
       });
       const deadline = Date.now() + 60_000;
       while (Date.now() < deadline) {

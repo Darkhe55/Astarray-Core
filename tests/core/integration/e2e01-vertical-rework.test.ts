@@ -196,11 +196,13 @@ async function runToTerminal(
   application: AstarrayApplicationFacade,
   taskIdentifier: string,
   prompt: string,
+  assignedFileList?: ReadonlyArray<string>,
 ): Promise<{ missionIdentifier: string; status: string }> {
   const accepted = await application.submitTask({
     sessionId: "session-1",
     taskIdentifier,
     prompt,
+    ...(assignedFileList === undefined ? {} : { assignedFileList }),
   });
   if (accepted.missionIdentifier === null) {
     throw new Error("submitTask 未返回 mission 标识");
@@ -315,6 +317,7 @@ describe("E2E-01-02 切片 4：纵向实现→测试→返修→独立验收", (
       implementationApplication,
       "task-implement-1",
       "实现 fixture 目标功能（第一版）",
+      [fixture.sourceRelativePath],
     );
     expect(
       firstImplementation.status,
@@ -347,6 +350,7 @@ describe("E2E-01-02 切片 4：纵向实现→测试→返修→独立验收", (
       reworkApplication,
       "task-implement-2",
       "实现 fixture 目标功能（返修）",
+      [fixture.sourceRelativePath],
     );
     expect(
       rework.status,

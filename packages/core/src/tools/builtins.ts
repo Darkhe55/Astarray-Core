@@ -63,6 +63,15 @@ import {
   type ReadViewEvent,
 } from "../orchestration/file-view-service.js";
 
+export interface TaskWriteScopeResolution {
+  /** 是否解析到本任务对应的中央任务（持久化节点或中央任务种子）。 */
+  readonly hasCentralTask: boolean;
+  /** 允许写入的项目相对目录（按目录子树匹配；支持 "." 表示工作区根）。 */
+  readonly executionPath?: string;
+  /** 可写文件/目录清单（文件条目精确匹配；目录条目覆盖子路径）。 */
+  readonly writableFileList?: ReadonlyArray<string>;
+}
+
 export interface BuiltinToolExecutionContext {
   workspaceBoundary: WorkspaceBoundary;
   /** A3（2026-12-03）：文档产物清单存储；未装配时登记工具明确失败。 */
@@ -81,6 +90,13 @@ export interface BuiltinToolExecutionContext {
    * 未装配 ⇒ 不收紧（旧行为不变）。
    */
   resolveAssignedFileList?: ((agentInstanceId: string) => Promise<ReadonlyArray<string> | null>) | null;
+  /**
+   * V18 P0：L3+ 写侧边界端口——解析调用者本任务的写范围（executionPath + 可写 assignedFileList）。
+   * 返回 `hasCentralTask: false` 或 null = 无中央任务（测试替身/Lite 路径），不收紧写范围；
+   * `hasCentralTask: true` 时若 executionPath 与 writableFileList 均缺失/为空 ⇒ fail-closed 拒绝写入。
+   * 端口未装配 ⇒ 保持旧行为（与读门禁未装配 resolveAssignedFileList 同构）。
+   */
+  resolveTaskWriteScope?: ((agentInstanceId: string) => Promise<TaskWriteScopeResolution | null>) | null;
   /** ADR-0209：为当前中心任务登记发布者答复（owner/sequence 由 harness 注入）。 */
   replyToTaskPublisher?: (input: {
     readonly taskId: string;
@@ -112,6 +128,7 @@ export interface BuiltinToolExecutionContext {
       /** 二级详略 P2（R4 扩界链路）：调整任务的分配文件清单（项目相对路径）。 */
       readonly assignedFileList?: ReadonlyArray<string>;
       readonly readableFileList?: ReadonlyArray<string>;
+      readonly executionPath?: string;
     };
   }) => Promise<unknown>;
   submitTieredAuthorizationRequest?: (input: {
@@ -552,6 +569,10 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
               type: "array",
               items: { type: "string" },
               description: "调整后允许读取的项目相对文件/目录清单（L3+ 读门禁依据；省略则继承原任务 readableFileList）。",
+            },
+            executionPath: {
+              type: "string",
+              description: "调整后允许写入的项目相对目录（写范围门禁依据；省略则继承原任务 executionPath）。",
             },
           },
           required: ["title", "content", "reason"],
@@ -1199,6 +1220,8 @@ export async function executeBuiltinTool(
         filePath,
         "create",
       );
+      /** V18 P0：写范围门禁必须在 mkdir/writeFile 等任何写 IO 之前执行（越界零副作用）。 */
+      await assertWriteScopeAllowed(executionContext, createdTargetPath, "createProjectFile");
       const { writeFile, mkdir } = await import("node:fs/promises");
       // 需求形如"创建 .tmp/X.md"时，父目录可能尚不存在；补建父目录（幂等、不覆盖任何文件）
       // 后仍以 `wx` 排他创建，保持"仅新建、不覆盖"语义不变（2026-10-10 真实 CLI 端到端定位）。
@@ -1250,6 +1273,11 @@ export async function executeBuiltinTool(
       await resolveAndAssertAccess(executionContext, filePath, "replace");
       // AR-01a：紧邻 IO 的复检，复检结果（而非第一次解析结果）用于后续全部操作
       const resolvedPath = await resolveAndAssertAccess(executionContext, filePath, "replace");
+      /**
+       * V18 P0：写范围门禁必须在 agentEditIntentGuard（失败写 patch 文件）与
+       * createPreMutationBackup（写 pre-image 备份）之前执行——越界拒绝不产生任何副作用。
+       */
+      await assertWriteScopeAllowed(executionContext, resolvedPath, "replaceFileContent");
       if (executionContext.backupServicePort === null) {
         throw new Error("replaceFileContent 缺少自动备份端口，拒绝执行破坏性变更");
       }
@@ -1533,6 +1561,7 @@ export async function executeBuiltinTool(
             reason: string;
             assignedFileList?: string[];
             readableFileList?: string[];
+            executionPath?: string;
           }
         | undefined;
       if (adjustedTaskRaw !== undefined) {
@@ -1543,6 +1572,7 @@ export async function executeBuiltinTool(
         const criteria = adjusted["acceptanceCriteria"];
         const assignedFileListRaw = adjusted["assignedFileList"];
         const readableFileListRaw = adjusted["readableFileList"];
+        const executionPathRaw = adjusted["executionPath"];
         if (
           typeof adjusted["title"] !== "string" ||
           typeof adjusted["content"] !== "string" ||
@@ -1558,7 +1588,9 @@ export async function executeBuiltinTool(
             (!Array.isArray(readableFileListRaw) ||
               readableFileListRaw.some(
                 (item) => typeof item !== "string" || item.trim() === "",
-              )))
+              ))) ||
+          (executionPathRaw !== undefined &&
+            (typeof executionPathRaw !== "string" || executionPathRaw.trim() === ""))
         ) {
           throw new Error("closeCentralTask adjustedTask 字段非法");
         }
@@ -1573,6 +1605,7 @@ export async function executeBuiltinTool(
           ...(readableFileListRaw === undefined
             ? {}
             : { readableFileList: readableFileListRaw as string[] }),
+          ...(executionPathRaw === undefined ? {} : { executionPath: executionPathRaw }),
         };
       }
       const closeResult = await closePort({
@@ -2045,6 +2078,17 @@ async function executeBackupVaultAction(
     await assertSensitiveContentAllowed(executionContext, backupIdentifier, outputText);
     return { outputText, isSideEffectFree: true };
   }
+  /** V18 P0：restore 会用备份覆盖目标项目文件，同样先过写范围门禁（零副作用前置拒绝）。 */
+  const summaries = await executionContext.vault.listBackups(null);
+  const restoreSummary = summaries.find((entry) => entry.backupIdentifier === backupIdentifier);
+  if (restoreSummary !== undefined && typeof restoreSummary.targetPath === "string" && restoreSummary.targetPath !== "") {
+    const restoreResolvedPath = await resolveAndAssertAccess(
+      executionContext,
+      restoreSummary.targetPath,
+      "replace",
+    );
+    await assertWriteScopeAllowed(executionContext, restoreResolvedPath, "backupVault.restore");
+  }
   const restored = await executionContext.vault.restoreBackup(backupIdentifier);
   return {
     outputText: `已恢复备份 ${backupIdentifier} → ${restored.restoredPath}`,
@@ -2282,6 +2326,157 @@ function toEnoentInfoError(targetKind: "readFile" | "listDirectory", requestedPa
     "path-not-found",
     `${targetKind} 目标文件/目录尚不存在，可能是依赖的下游产物尚未就绪；如确认路径正确，可稍后重试（请求路径：${requestedPath}）。`,
   );
+}
+
+/** 规范化写范围相对根：拒绝绝对路径与 `..` 段；返回正斜杠相对路径（空串仅用于工作区根目录）。 */
+function normalizeWriteScopeRelativeRoot(raw: string): string | null {
+  const slashed = raw.trim().replace(/\\/g, "/");
+  if (slashed === "") return null;
+  if (slashed.startsWith("/") || /^[a-zA-Z]:/.test(slashed) || slashed.includes("\0")) return null;
+  const segments: string[] = [];
+  for (const segment of slashed.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") return null;
+    segments.push(segment);
+  }
+  if (segments.length === 0) {
+    return slashed === "." || slashed === "./" ? "" : null;
+  }
+  return segments.join("/");
+}
+
+function isWriteScopeInsideWorkspaceRel(rel: string): boolean {
+  return rel !== "" && rel !== ".." && !rel.startsWith("../") && !path.isAbsolute(rel);
+}
+
+/** 对已有目标或尚待创建的父路径做 realpath（向上找最近存在祖先，只读不创建目录/文件），防链接别名。 */
+async function resolveRealPathForWriteScope(absolutePath: string): Promise<string> {
+  const { realpath } = await import("node:fs/promises");
+  let cursor = absolutePath;
+  const trailingSegments: string[] = [];
+  while (true) {
+    try {
+      const baseReal = await realpath(cursor);
+      let rebuilt = baseReal;
+      for (let i = trailingSegments.length - 1; i >= 0; i -= 1) {
+        rebuilt = path.join(rebuilt, trailingSegments[i] as string);
+      }
+      return rebuilt;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const parent = path.dirname(cursor);
+      if (parent === cursor) throw error;
+      trailingSegments.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function matchesWriteScopeEntry(relTarget: string, entryRoot: string, isDirectory: boolean): boolean {
+  const fold = (value: string): string => (process.platform === "win32" ? value.toLowerCase() : value);
+  const t = fold(relTarget);
+  const e = fold(entryRoot);
+  if (e === "") return isDirectory && t !== "";
+  if (t === e) return true;
+  return isDirectory && t.startsWith(e + "/");
+}
+
+/**
+ * V18 P0（2026-12-26）：L3+ 中央任务写范围门禁。
+ *
+ * 语义（与读门禁 `resolveAssignedFileList` 同构但字段独立）：
+ * - 端口未装配、调用者层级 <3 或 null、或解析结果 `hasCentralTask: false` ⇒ 不施加（保持旧行为）；
+ * - `hasCentralTask: true` 且写范围整体缺失/为空 ⇒ fail-closed 拒绝并给出扩界指引；
+ * - 写范围 = `executionPath`（目录子树）∪ `writableFileList`（文件条目精确匹配；
+ *   目录条目＝末尾带分隔符或磁盘现存目录，覆盖子路径）。**不读 readableFileList**。
+ * - 同时校验词法相对路径与 realpath 相对路径（防 `..` 规整、符号链接/junction 别名与 Windows 大小写逃逸）；
+ * - 拒绝抛 `DomainError("tool-permission-denied")`（既有错误码，属前置拒绝 `sideEffectStatus: none`）。
+ */
+async function assertWriteScopeAllowed(
+  executionContext: BuiltinToolExecutionContext,
+  resolvedTargetPath: string,
+  toolName: string,
+): Promise<void> {
+  const hierarchyResolver = executionContext.resolveCallerHierarchyLevel;
+  const scopeResolver = executionContext.resolveTaskWriteScope;
+  if (hierarchyResolver == null || scopeResolver == null) return;
+  const hierarchyLevel = await hierarchyResolver(executionContext.requestingAgentInstanceId);
+  if (hierarchyLevel === null || hierarchyLevel < 3) return;
+
+  const scope = await scopeResolver(executionContext.requestingAgentInstanceId);
+  if (scope === null || scope === undefined || !scope.hasCentralTask) return;
+
+  const workspaceRoot = executionContext.workspaceBoundary.getWorkspaceRoot();
+  const relativeTarget = path.relative(workspaceRoot, resolvedTargetPath).split(path.sep).join("/");
+  if (!isWriteScopeInsideWorkspaceRel(relativeTarget)) {
+    throw new DomainError(
+      "path-escape-attempt",
+      `${toolName} 目标路径越出工作区：${relativeTarget}`,
+    );
+  }
+
+  type ScopeEntry = { root: string; realRoot: string; isDirectory: boolean };
+  const { stat } = await import("node:fs/promises");
+  const realWorkspaceRoot = await resolveRealPathForWriteScope(workspaceRoot);
+  const realTargetAbs = await resolveRealPathForWriteScope(resolvedTargetPath);
+  const realRelativeTarget = path.relative(realWorkspaceRoot, realTargetAbs).split(path.sep).join("/");
+  if (!isWriteScopeInsideWorkspaceRel(realRelativeTarget)) {
+    throw new DomainError("tool-permission-denied", `${toolName} 写目标真实路径越出工作区：${relativeTarget}`);
+  }
+
+  const candidates: ScopeEntry[] = [];
+  const pushCandidate = async (rawEntry: string, forceDirectory: boolean): Promise<void> => {
+    const root = normalizeWriteScopeRelativeRoot(rawEntry);
+    if (root === null) return;
+    if (root === "" && !forceDirectory) return;
+    try {
+      const absMember = await executionContext.workspaceBoundary.resolveWithinWorkspace(
+        root === "" ? "." : root,
+      );
+      let isDir = forceDirectory;
+      if (!isDir) {
+        isDir = await stat(absMember)
+          .then((s) => s.isDirectory())
+          .catch(() => false);
+      }
+      const memberRealAbs = await resolveRealPathForWriteScope(absMember);
+      const realRel = path.relative(realWorkspaceRoot, memberRealAbs).split(path.sep).join("/");
+      if (realRel !== "" && !isWriteScopeInsideWorkspaceRel(realRel)) return;
+      candidates.push({ root, realRoot: realRel, isDirectory: isDir });
+    } catch {
+      // 越界或非法的声明条目不授予写权限（跳过该条，其余有效条目仍按规则判定）
+    }
+  };
+
+  if (typeof scope.executionPath === "string" && scope.executionPath.trim() !== "") {
+    await pushCandidate(scope.executionPath.trim(), true);
+  }
+  for (const rawEntry of scope.writableFileList ?? []) {
+    if (typeof rawEntry !== "string" || rawEntry.trim() === "") continue;
+    const trimmed = rawEntry.trim();
+    const trailingSlashDir = trimmed.endsWith("/") || trimmed.endsWith("\\");
+    await pushCandidate(rawEntry, trailingSlashDir);
+  }
+
+  if (candidates.length === 0) {
+    throw new DomainError(
+      "tool-permission-denied",
+      `${toolName} 写范围未声明（写范围为空）：目标 ${relativeTarget} 所属 L3+ 任务已绑定中央任务，但未声明 executionPath 或可写 assignedFileList。须上级通过任务调整（closeCentralTask adjust / 任务包修订）补登写范围后才能写入。`,
+    );
+  }
+
+  const lexicalAllowed = candidates.some((entry) =>
+    matchesWriteScopeEntry(relativeTarget, entry.root, entry.isDirectory),
+  );
+  const realAllowed = candidates.some((entry) =>
+    matchesWriteScopeEntry(realRelativeTarget, entry.realRoot, entry.isDirectory),
+  );
+  if (!lexicalAllowed || !realAllowed) {
+    throw new DomainError(
+      "tool-permission-denied",
+      `${toolName} 越出任务写范围：${relativeTarget} 不在本任务的写范围（executionPath 与可写清单）内。须上级通过任务调整（closeCentralTask adjust / 任务包修订）补登写范围后才能写入。`,
+    );
+  }
 }
 
 async function resolveAndAssertAccess(

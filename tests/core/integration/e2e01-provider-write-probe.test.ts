@@ -376,6 +376,7 @@ describe("E2E-01-02 能力探针：assist 默认权限下的项目写入", () =>
       sessionId: "session-1",
       taskIdentifier: "task-create-devolve",
       prompt: "新建项目文件（devolve）",
+      assignedFileList: [createdRelativePath],
     });
     let status = "accepted";
     const deadline = Date.now() + 90_000;

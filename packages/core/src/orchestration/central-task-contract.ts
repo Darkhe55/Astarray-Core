@@ -74,6 +74,8 @@ export const adjustedTaskSchema = z.object({
   assignedFileList: z.array(z.string().min(1)).optional(),
   /** 修订后的显式读清单（不填则继承原任务 readableFileList，再回退 assignedFileList）。 */
   readableFileList: z.array(z.string().min(1)).optional(),
+  /** 修订后的允许写入目录（V18 P0：不填则继承原任务 executionPath；也可经 assignedFileList 补写清单）。 */
+  executionPath: z.string().min(1).optional(),
 });
 
 export type AdjustedTask = z.infer<typeof adjustedTaskSchema>;

@@ -4862,6 +4862,103 @@ export async function createApplicationRuntime(
         }
         return null;
       },
+      /**
+       * V18 P0：写侧边界范围解析（与读侧 `resolveAssignedFileList` 刻意分开）：
+       * - 写范围只看 `executionPath`（目录子树）与 `assignedFileList`（可写清单）——
+       *   **绝不读 `readableFileList`**（`central-task-store.ts` 注释明确读清单不作写边界依据）；
+       * - 与读门禁同构：优先读磁盘 central-task 有效节点并沿 `adjusted-from` 链追到最新节点；
+       *   磁盘尚无该任务节点时回退 `input.centralTaskSeed`；
+       * - `hasCentralTask`：找到持久化有效节点，或本任务带 `centralTaskSeed` ⇒ true；
+       *   纯测试替身/Lite 路径（无 central 节点且无 seed）返回 `hasCentralTask: false`（不收紧）；
+       * - adjust 替代节点若未带 `assignedFileList` 或未带 `executionPath`（旧存储可能未继承），
+       *   沿链向原节点回退取值以继承未变更的写边界；显式给定则覆盖；
+       * - 存储损坏抛错不在此吞掉（fail-closed 让写调用失败，不静默当无 central-task）。
+       */
+      resolveTaskWriteScope: async (agentInstanceId: string) => {
+        const taskIdentifier = input.taskIdentifier ?? null;
+        if (taskIdentifier === null) return { hasCentralTask: false };
+        type WriteCentralDocShape = {
+          nodes: ReadonlyArray<{
+            taskId: string;
+            status: string;
+            assignedFileList?: ReadonlyArray<string>;
+            executionPath?: string;
+            externalReference?: string | null;
+          }>;
+        };
+        let doc: WriteCentralDocShape | null = await centralTaskStore.read(
+          agentInstanceId,
+          "central-" + agentInstanceId,
+        );
+        let directNode = doc?.nodes.find((candidate) => candidate.taskId === taskIdentifier);
+        if ((doc === null || directNode === undefined) && input.missionIdentifier !== undefined) {
+          const missionToken = input.missionIdentifier.replace(/[^A-Za-z0-9_-]/g, "_");
+          const centralRoot = path.join(stateDirectory, "central-tasks");
+          for (const ownerDir of await readdir(centralRoot).catch(() => [] as string[])) {
+            if (missionToken !== "" && !ownerDir.includes(missionToken)) continue;
+            const seqEntries = await readdir(path.join(centralRoot, ownerDir)).catch(() => [] as string[]);
+            for (const seqDir of seqEntries) {
+              try {
+                const raw = JSON.parse(
+                  await readFile(path.join(centralRoot, ownerDir, seqDir, "state.json"), "utf8"),
+                ) as WriteCentralDocShape;
+                const candidateNode = raw?.nodes?.find((c) => c.taskId === taskIdentifier);
+                if (raw !== null && Array.isArray(raw.nodes) && candidateNode !== undefined) {
+                  doc = raw;
+                  directNode = candidateNode;
+                  break;
+                }
+              } catch {
+                // 跳过非文档目录
+              }
+            }
+            if (directNode !== undefined) break;
+          }
+        }
+        const chain: Array<NonNullable<typeof directNode>> = [];
+        let currentNode = directNode;
+        const seenNodeIds = new Set<string>();
+        while (currentNode !== undefined) {
+          chain.push(currentNode);
+          if (currentNode.status !== "adjusted") break;
+          if (seenNodeIds.has(currentNode.taskId) || doc === null) break;
+          seenNodeIds.add(currentNode.taskId);
+          const fromRef = "adjusted-from:" + currentNode.taskId;
+          const nextNode = doc.nodes.find((candidate) => candidate.externalReference === fromRef);
+          if (nextNode === undefined) break;
+          currentNode = nextNode;
+        }
+        const effectiveNode = currentNode;
+        const hasLiveCentralNode = effectiveNode !== undefined && effectiveNode.status !== "adjusted";
+        const hasSeedForTask =
+          input.centralTaskSeed !== undefined && input.centralTaskSeed.taskId === taskIdentifier;
+        if (effectiveNode === undefined && !hasSeedForTask) {
+          return { hasCentralTask: false };
+        }
+        const execFromChain = [...chain]
+          .reverse()
+          .map((node) => node.executionPath)
+          .find((value): value is string => typeof value === "string" && value.trim() !== "");
+        const assignedFromChain = [...chain]
+          .reverse()
+          .map((node) => node.assignedFileList)
+          .find((value): value is ReadonlyArray<string> => value !== undefined);
+        const executionPath = hasLiveCentralNode
+          ? execFromChain
+          : (execFromChain ?? input.centralTaskSeed?.executionPath);
+        const writableFileList = hasLiveCentralNode
+          ? (effectiveNode?.assignedFileList !== undefined
+              ? effectiveNode.assignedFileList
+              : assignedFromChain)
+          : (input.centralTaskSeed?.assignedFileList ?? assignedFromChain);
+        return {
+          hasCentralTask: true,
+          ...(executionPath === undefined || executionPath.trim() === ""
+            ? {}
+            : { executionPath: executionPath.trim() }),
+          ...(writableFileList === undefined ? {} : { writableFileList: [...writableFileList] }),
+        };
+      },
       submitTieredAuthorizationRequest: async (tieredInput: {
         authorizationIdentifier: string;
         capability: string;
@@ -4978,6 +5075,9 @@ export async function createApplicationRuntime(
                             ...closureInput.adjustedTask.readableFileList,
                           ],
                         }),
+                    ...(closureInput.adjustedTask.executionPath === undefined
+                      ? {}
+                      : { executionPath: closureInput.adjustedTask.executionPath }),
                   },
                 }),
           },

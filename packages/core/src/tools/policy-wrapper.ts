@@ -151,6 +151,8 @@ export interface PolicyWrapperOptions {
   recordReadViewEvent?: BuiltinToolExecutionContext["recordReadViewEvent"];
   /** 二级详略 P2（R4）：L3+ 任务分配文件清单解析；未装配 ⇒ 不收紧。 */
   resolveAssignedFileList?: BuiltinToolExecutionContext["resolveAssignedFileList"];
+  /** V18 P0：L3+ 中央任务写范围解析端口（未装配/无 central-task ⇒ 保持原行为）。 */
+  resolveTaskWriteScope?: BuiltinToolExecutionContext["resolveTaskWriteScope"];
   runInstalledEnvironmentCommand?: (input: {
     readonly proposalIdentifier: string;
     readonly command: string;
@@ -587,6 +589,7 @@ export class PolicyWrapper implements ToolPort {
           resolveCallerHierarchyLevel: this.options.resolveCallerHierarchyLevel ?? null,
           recordReadViewEvent: this.options.recordReadViewEvent ?? null,
           resolveAssignedFileList: this.options.resolveAssignedFileList ?? null,
+          resolveTaskWriteScope: this.options.resolveTaskWriteScope ?? null,
       ...(this.options.submitTieredAuthorizationRequest === undefined
         ? {}
         : { submitTieredAuthorizationRequest: this.options.submitTieredAuthorizationRequest }),

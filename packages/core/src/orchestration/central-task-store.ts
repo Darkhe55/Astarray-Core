@@ -861,6 +861,10 @@ export class CentralTaskStore {
       ...((adjusted.readableFileList ?? original.readableFileList) === undefined
         ? {}
         : { readableFileList: [...(adjusted.readableFileList ?? original.readableFileList)!] }),
+      /** V18 P0：写范围目录随调整节点继承（显式给新 executionPath 才覆盖），避免非边界调整丢写范围。 */
+      ...((adjusted.executionPath ?? original.executionPath) === undefined
+        ? {}
+        : { executionPath: adjusted.executionPath ?? original.executionPath }),
     };
     const rewired = current.nodes.map((node) => {
       const base =
