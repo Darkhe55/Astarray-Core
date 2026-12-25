@@ -322,7 +322,7 @@ import {
 import { PermissionFacet } from "./public-sdk-facets/permission-facet.js";
 import { OpsFacet } from "./public-sdk-facets/ops-facet.js";
 import { SummaryFacet } from "./public-sdk-facets/summary-facet.js";
-import { GuidanceFacet } from "./public-sdk-facets/guidance-facet.js";
+import { GuidanceRecordFacet } from "./public-sdk-facets/guidance-record-facet.js";
 import { PreservationFacet } from "./public-sdk-facets/preservation-facet.js";
 import { AccuracyFacet } from "./public-sdk-facets/accuracy-facet.js";
 import { VerificationFacet } from "./public-sdk-facets/verification-facet.js";
@@ -341,6 +341,7 @@ import { ExplicitCommandFacet } from "./public-sdk-facets/explicit-command-facet
 import { InboxFacet } from "./public-sdk-facets/inbox-facet.js";
 import { CompletionSummaryFacet } from "./public-sdk-facets/completion-summary-facet.js";
 import { ScopedPermissionFacet } from "./public-sdk-facets/scoped-permission-facet.js";
+import { GuidanceFacet } from "./public-sdk-facets/guidance-facet.js";
 import { EscalationFacet } from "./public-sdk-facets/escalation-facet.js";
 import { DecisionFacet } from "./public-sdk-facets/decision-facet.js";
 import { ProjectLocationFacet } from "./public-sdk-facets/project-location-facet.js";
@@ -2800,47 +2801,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** 把上次中断时的可见进度拼进恢复 prompt；没有进度就只带原始要求。 */
-  private async buildInstructionRecoveryPrompt(record: {
+  async buildInstructionRecoveryPrompt(record: {
     readonly instructionIdentifier: string;
     readonly instructionText: string;
     readonly missionIdentifier?: string | null;
   }): Promise<string> {
-    const lines: string[] = [
-      "[启动恢复] 请继续此前未完成的任务，不要从头重复已完成的步骤。",
-      "",
-      "原始要求：",
-      record.instructionText,
-    ];
-    if (record.missionIdentifier) {
-      const history = await new RunHistoryStore({ baseDirectory: this.stateDirectory! })
-        .read(record.missionIdentifier)
-        .catch(() => null);
-      if (history?.kind === "valid") {
-        const events = history.document.segments.flatMap((segment) => segment.events);
-        const lastNote = [...events].reverse().find((event) => event.kind === "model-note");
-        if (lastNote !== undefined) {
-          const text = this.runHistoryPayloadText(lastNote.payloadJson).trim();
-          if (text !== "") {
-            lines.push("", "上次已产生的回复（可能被截断）：", text.slice(-4000));
-          }
-        }
-        const toolEvents = events.filter(
-          (event) => event.kind === "tool-call" || event.kind === "tool-failure",
-        );
-        if (toolEvents.length > 0) {
-          lines.push("", "已发起的工具调用（按时间序，后面是结果）：");
-          for (const event of toolEvents.slice(-8)) {
-            const detail = this.runHistoryPayloadText(event.payloadJson).trim();
-            lines.push("- " + event.kind + "：" + detail.slice(0, 800));
-          }
-        }
-      }
-    }
-    lines.push(
-      "",
-      "要求：从中断处继续；已成功的工具不要重复执行；缺少授权或无法安全继续时明确说明，不要伪造结果。",
-    );
-    return lines.join(String.fromCharCode(10));
+    return await this.createInstructionFacet().buildInstructionRecoveryPrompt(record);
   }
 
   /** G1（第 245 轮）：Git 集成配置（null ⇒ 未启用）。 */
@@ -4119,7 +4085,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private contextFacetInstance: ContextFacet | null = null;
   private missionFacetInstance: MissionFacet | null = null;
   private summaryFacetInstance: SummaryFacet | null = null;
-  private guidanceFacetInstance: GuidanceFacet | null = null;
+  private guidanceRecordFacetInstance: GuidanceRecordFacet | null = null;
   private preservationFacetInstance: PreservationFacet | null = null;
   private accuracyFacetInstance: AccuracyFacet | null = null;
   private verificationFacetInstance: VerificationFacet | null = null;
@@ -4153,6 +4119,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private completionSummaryFacetInstance: CompletionSummaryFacet | null = null;
   /** 作用域权限设置子门面（2026-12-25，拆分自本类）。 */
   private scopedPermissionFacetInstance: ScopedPermissionFacet | null = null;
+  /** 用户授意惯例归纳子门面（2026-12-25，拆分自本类）。 */
+  private guidanceFacetInstance: GuidanceFacet | null = null;
   /** 升级请示子门面（2026-12-24，拆分自本类）。 */
   private escalationFacetInstance: EscalationFacet | null = null;
   /** 决策提交/用户裁决子门面（2026-12-24，拆分自本类）。 */
@@ -4792,7 +4760,25 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return this.projectLocationFacetInstance;
   }
 
-  private createScopedPermissionFacet(): ScopedPermissionFacet {
+  private createGuidanceRecordFacet(): GuidanceRecordFacet {
+    if (this.guidanceRecordFacetInstance === null) {
+      this.guidanceRecordFacetInstance = new GuidanceRecordFacet({
+        stateDirectory: this.stateDirectory,
+        listAgentMemoryOwners: async () => await this.listAgentMemoryOwners(),
+        runtime: {
+          controller: {
+            queryMissionStatus: async (missionId: string) =>
+              await this.runtime.controller.queryMissionStatus(missionId),
+            recordUserInstructionPrecedent: (input) =>
+              this.runtime.controller.recordUserInstructionPrecedent(input),
+          },
+        },
+      });
+    }
+    return this.guidanceRecordFacetInstance;
+  }
+
+    private createScopedPermissionFacet(): ScopedPermissionFacet {
     if (this.scopedPermissionFacetInstance === null) {
       this.scopedPermissionFacetInstance = new ScopedPermissionFacet({
         assertOpen: () => this.assertOpen(),
@@ -5021,6 +5007,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         },
         stateDirectory: this.stateDirectory,
         getInstructionWindowStore: async () => await this.getInstructionWindowStore(),
+        runHistoryPayloadText: (payloadJson: string) => this.runHistoryPayloadText(payloadJson),
         userInstructionCounter: this.userInstructionCounter,
         runtime: {
           controller: {
@@ -5525,72 +5512,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   /**
    * §13.10：用户授意惯例的 best-effort 归纳（不 await 阻塞回合；任何异常静默吞掉）。
    */
-  private async recordUserInstructionGuidanceBestEffort(
+  async recordUserInstructionGuidanceBestEffort(
     messageText: string,
     sessionProjectIdentifier: string | null,
   ): Promise<void> {
-    try {
-      const intent = detectPermissionGuidanceInstructionIntent(messageText);
-      if (intent === null) {
-        return;
-      }
-      const baseDirectory = this.stateDirectory;
-      if (baseDirectory === null) {
-        return;
-      }
-      const store = new PermissionAskRequestStore({ baseDirectory });
-      const allRecords: PermissionAskRequestRecord[] = [];
-      for (const ownerDirectoryName of await this.listAgentMemoryOwners()) {
-        // listAgentMemoryOwners 返回转义目录名，须解码还原真实 agentInstanceId 再查存档域。
-        const ownerAgentInstanceId = decodePathSegment(ownerDirectoryName);
-        allRecords.push(
-          ...(await store.listRequestsForOwner(ownerAgentInstanceId)),
-        );
-      }
-      const record = selectUniqueRecentlyDecidedAsk({
-        records: allRecords,
-        nowMilliseconds: Date.now(),
-      });
-      if (record === null) {
-        return;
-      }
-      const ownerSegments = record.ownerAgentInstanceId.split(":");
-      const missionIdentifier =
-        ownerSegments[0] === "worker" &&
-        typeof ownerSegments[1] === "string" &&
-        ownerSegments[1].startsWith("mission-")
-          ? ownerSegments[1]
-          : null;
-      if (missionIdentifier === null) {
-        return;
-      }
-      let projectIdentifier: string | null = null;
-      try {
-        const status =
-          await this.runtime.controller.queryMissionStatus(missionIdentifier);
-        projectIdentifier = status?.summary?.projectIdentifier ?? null;
-      } catch {
-        projectIdentifier = null;
-      }
-      if (projectIdentifier === null) {
-        return;
-      }
-      if (
-        sessionProjectIdentifier !== null &&
-        sessionProjectIdentifier !== projectIdentifier
-      ) {
-        return;
-      }
-      await this.runtime.controller.recordUserInstructionPrecedent({
-        projectIdentifier,
-        toolName: record.toolName,
-        argumentsJson: record.argumentsJson,
-        disposition: intent,
-        evidenceQuote: messageText,
-      });
-    } catch {
-      // 惯例归纳是辅助能力：任何读写/解析失败都不影响用户消息回合。
-    }
+    return await this.createGuidanceRecordFacet().recordUserInstructionGuidanceBestEffort(
+      messageText,
+      sessionProjectIdentifier,
+    );
   }
 
   /** 本地存档中的 Agent 目录名（每 Agent 独立存档域；失败即空，不猜测）。 */

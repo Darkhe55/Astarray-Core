@@ -260,5 +260,10 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   `sendCrossProjectMessage` → 并入 `collaboration-facet.ts`（host 增 assertOpen/requireSession/getAgentProfile/sendAgentMessage）；
   `updateScopedPermission` → 新 `scoped-permission-facet.ts`；`public-sdk.ts` 8,593 → 8,478 行；
   验证：typecheck 0、verify:decoupling-imports 通过、7 个相关测试文件 24 tests 通过。
+- 第 18 刀（2026-12-25，批量）：`buildInstructionRecoveryPrompt` → 并入 `instruction-facet.ts`
+  （host 增 runHistoryPayloadText）；`recordUserInstructionGuidanceBestEffort` → 新 `guidance-record-facet.ts`
+  （类 GuidanceRecordFacet，与既有 GuidanceFacet/`guidance-facet.ts` 区分；初次写入误覆盖既有文件，
+  已 git checkout HEAD 恢复，最终 diff 不含该文件改动）；`public-sdk.ts` 8,478 → 8,407 行；
+  验证：typecheck 0、verify:decoupling-imports 通过、5 个相关测试文件 30 tests + permission-guidance-user-instruction 单测通过。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。
