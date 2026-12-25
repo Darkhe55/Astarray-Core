@@ -975,12 +975,16 @@ export class WorkerAgent {
           }
           if (event.result === "error") {
             this.lastToolFailureCode = event.errorCode ?? null;
-            const thresholdReached = this.options.failureCounter.recordFailure(toolName);
-            if (thresholdReached) {
-              toolFailureThresholdHit.add(toolName);
-            }
-            if (MUTATING_TOOL_NAMES.has(toolName)) {
-              this.unresolvedMutatingToolFailures.add(toolName);
+            // ENOENT（path-not-found，下游产物尚未就绪）不推进连续失败阈值与变更未决计数；
+            // 工具仍返回 error 且 tool-loop 的 onToolFailed 照常写 run-history tool-failure，boundary-denied 计数不变。
+            if (event.errorCode !== "path-not-found") {
+              const thresholdReached = this.options.failureCounter.recordFailure(toolName);
+              if (thresholdReached) {
+                toolFailureThresholdHit.add(toolName);
+              }
+              if (MUTATING_TOOL_NAMES.has(toolName)) {
+                this.unresolvedMutatingToolFailures.add(toolName);
+              }
             }
           } else {
             this.lastToolFailureCode = null;

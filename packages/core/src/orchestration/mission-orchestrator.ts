@@ -412,6 +412,8 @@ export interface MissionOrchestratorOptions {
         readonly thinkingIntensity?: DelegatedThinkingIntensity;
         /** 子任务分配文件/目录清单（项目相对路径），落 central task 结构化边界。 */
         readonly assignedFileList?: ReadonlyArray<string>;
+        /** 可选依赖声明（验收类任务用 dependsOn 声明依赖产出方，防并发竞态）。 */
+        readonly dependsOn?: ReadonlyArray<string>;
         /** 子任务允许读取的项目相对文件/目录清单（L3+ 读门禁依据；prompt 可读范围由本字段同源生成）。 */
         readonly readableFileList?: ReadonlyArray<string>;
         /** 子任务允许写入的项目相对目录。 */
@@ -428,6 +430,14 @@ export interface MissionOrchestratorOptions {
       readonly missionIdentifiers: ReadonlyArray<string>;
       readonly action: "cancel";
     }): Promise<{ readonly cancelled: ReadonlyArray<string> }>;
+    /** 修复 6 返工去重提示用：当前父任务下仍处活跃的子级目标（标识与执行/文件边界；可选，未装配则不提示）。 */
+    getActiveChildDelegationTargets?: () => Promise<
+      ReadonlyArray<{
+        readonly agentInstanceIdentifier: string;
+        readonly executionPath?: string;
+        readonly assignedFileList?: ReadonlyArray<string>;
+      }>
+    >;
     /** 段 3 扇出护栏快照（可选；未提供 ⇒ 不启用扇出上限拦截，保持旧行为）。 */
     getActiveChildFanout?: () => Promise<{
       readonly activeChildAgentIds: ReadonlyArray<string>;
@@ -2154,6 +2164,11 @@ export class MissionOrchestrator {
                         type: "string",
                         description: "子任务允许写入的项目相对目录（可选）。",
                       },
+                      dependsOn: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: "可选依赖声明（如验收类任务依赖的产出任务标识/组标识）；验收类任务应显式声明避免与产出并发。",
+                      },
                     },
                     required: ["description"],
                   },
@@ -2269,6 +2284,7 @@ export class MissionOrchestrator {
                     allowedToolNames?: unknown;
                     thinkingIntensity?: unknown;
                     assignedFileList?: unknown;
+                    dependsOn?: unknown;
                     readableFileList?: unknown;
                     executionPath?: unknown;
                     displayName?: unknown;
@@ -2282,6 +2298,7 @@ export class MissionOrchestrator {
                       allowedToolNames?: ReadonlyArray<string>;
                       thinkingIntensity?: unknown;
                       assignedFileList?: unknown;
+                      dependsOn?: unknown;
                       readableFileList?: unknown;
                       executionPath?: unknown;
                       displayName?: unknown;
@@ -2313,6 +2330,13 @@ export class MissionOrchestrator {
                         : {}),
                       ...(thinkingIntensity === undefined ? {} : { thinkingIntensity }),
                       ...(assignedFileList.length === 0 ? {} : { assignedFileList }),
+                      ...(Array.isArray(task.dependsOn)
+                        ? {
+                            dependsOn: task.dependsOn
+                              .filter((d): d is string => typeof d === "string" && d.trim() !== "")
+                              .map((d) => d.trim()),
+                          }
+                        : {}),
                       ...(Array.isArray(task.readableFileList)
                         ? {
                             readableFileList: task.readableFileList
@@ -2375,6 +2399,40 @@ export class MissionOrchestrator {
                     };
                   }
                 }
+                const overlapSpawnHints: string[] = [];
+                const seenOverlapChildIds = new Set<string>();
+                if (
+                  toolName === "agent_spawn" &&
+                  delegationPort.getActiveChildDelegationTargets !== undefined
+                ) {
+                  const existingTargets = await delegationPort.getActiveChildDelegationTargets();
+                  const normalizeEntry = (s: string): string =>
+                    s.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+                  const overlaps = (a: string, b: string): boolean =>
+                    a !== "" && b !== "" && (a === b || a.startsWith(b + "/") || b.startsWith(a + "/"));
+                  for (const task of tasks) {
+                    // 仅新建 spawn（不带 target 复用）需要重叠提示；复用已有 target 本身就是复用行为。
+                    if (task.targetAgentInstanceIdentifier !== undefined && task.targetAgentInstanceIdentifier.trim() !== "") continue;
+                    const taskScope = [
+                      ...(task.assignedFileList ?? []),
+                      ...(task.executionPath !== undefined && task.executionPath.trim() !== "" ? [task.executionPath] : []),
+                    ].map(normalizeEntry).filter((s) => s !== "");
+                    if (taskScope.length === 0) continue;
+                    const hitChild = existingTargets.find((existing) => {
+                      const existingScope = [
+                        ...(existing.assignedFileList ?? []),
+                        ...(existing.executionPath !== undefined ? [existing.executionPath] : []),
+                      ].map(normalizeEntry).filter((s) => s !== "");
+                      return taskScope.some((ts) => existingScope.some((es) => overlaps(ts, es)));
+                    });
+                    if (hitChild !== undefined && !seenOverlapChildIds.has(hitChild.agentInstanceIdentifier)) {
+                      seenOverlapChildIds.add(hitChild.agentInstanceIdentifier);
+                      overlapSpawnHints.push(
+                        `检测到与既有下级 ${hitChild.agentInstanceIdentifier}（同目标）重叠，建议优先 agent_delegate 复用或 closeCentralTask adjust 调整，而非新建`,
+                      );
+                    }
+                  }
+                }
                 const result = await delegationPort.delegate({
                   spawn: toolName === "agent_spawn",
                   tasks,
@@ -2390,9 +2448,9 @@ export class MissionOrchestrator {
                     ...(result.createdAgentInstanceIdentifiers === undefined
                       ? {}
                       : { createdAgentInstanceIdentifiers: result.createdAgentInstanceIdentifiers }),
-                    ...(result.delegationHints === undefined || result.delegationHints.length === 0
+                    ...((result.delegationHints?.length ?? 0) === 0 && overlapSpawnHints.length === 0
                       ? {}
-                      : { delegationHints: result.delegationHints }),
+                      : { delegationHints: [...(result.delegationHints ?? []), ...overlapSpawnHints] }),
                   }),
                   isSideEffectFree: false,
                 };

@@ -925,7 +925,10 @@ export async function executeBuiltinTool(
         if (fileViewService === null) {
           throw new Error("readFile 缩略档服务未装配（fileViewService），无法提供视图：" + effectiveView);
         }
-        const viewDocument = await fileViewService.getOrBuild(resolvedPath);
+        const viewDocument = await fileViewService.getOrBuild(resolvedPath).catch((error: unknown) => {
+          if (isEnoentError(error)) throw toEnoentInfoError("readFile", filePath);
+          throw error;
+        });
         const renderedView =
           effectiveView === "outline"
             ? renderFileViewOutline(viewDocument)
@@ -964,7 +967,10 @@ export async function executeBuiltinTool(
         "read",
         readViewParameterHash,
       );
-      const content = await readFile(resolvedPath, "utf8");
+      const content = await readFile(resolvedPath, "utf8").catch((error: unknown) => {
+        if (isEnoentError(error)) throw toEnoentInfoError("readFile", filePath);
+        throw error;
+      });
       /**
        * SENSITIVE-VIEW-01：装配了打码保险库 ⇒ **打码代替禁读**（模型只见占位符，
        * 原文只进内存保险库，用户聚焦才可揭示）；未装配 ⇒ 既有"命中即拒"。
@@ -1122,7 +1128,10 @@ export async function executeBuiltinTool(
         }
       }
       const { readdir } = await import("node:fs/promises");
-      const entries = await readdir(resolvedPath, { withFileTypes: true });
+      const entries = await readdir(resolvedPath, { withFileTypes: true }).catch((error: unknown) => {
+        if (isEnoentError(error)) throw toEnoentInfoError("listDirectory", directoryPath);
+        throw error;
+      });
       // AR-01/AR-01a：仅当目录是受保护根所在的状态目录时过滤受保护条目
       let visibleEntries = entries
         .map((entry) => entry.name)
@@ -2260,6 +2269,21 @@ function isPathWithinDirectory(directoryPath: string, candidatePath: string): bo
  * AR-01：解析工作区路径 + 受保护存储策略断言（一次访问检查）。
  * 配合 IO 前的第二次调用形成"预检 + 复检"，拦截目标在检查间隙被替换为链接的 TOCTOU。
  */
+function isEnoentError(error: unknown): boolean {
+  if (error !== null && typeof error === "object") {
+    const code = (error as { code?: unknown }).code;
+    if (code === "ENOENT") return true;
+  }
+  return false;
+}
+
+function toEnoentInfoError(targetKind: "readFile" | "listDirectory", requestedPath: string): DomainError {
+  return new DomainError(
+    "path-not-found",
+    `${targetKind} 目标文件/目录尚不存在，可能是依赖的下游产物尚未就绪；如确认路径正确，可稍后重试（请求路径：${requestedPath}）。`,
+  );
+}
+
 async function resolveAndAssertAccess(
   executionContext: BuiltinToolExecutionContext,
   requestedPath: string,

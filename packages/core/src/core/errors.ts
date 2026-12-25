@@ -72,6 +72,8 @@ export type DomainErrorCode =
   /** ADR-0026 §5（2026-12-11 第 19 轮）：用途允许列表耗尽/manual 无手选 ⇒ 拒绝回落默认 provider。 */
   | "model-selection-blocked"
   | "invalid-task-chain"
+  /** 读目标文件/目录 ENOENT 尚未就绪（信息性失败，不计入连续失败阈值）。 */
+  | "path-not-found"
   | "dag-cycle"
   | "dependency-not-found"
   | "concurrency-limit-exceeded"
