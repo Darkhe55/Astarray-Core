@@ -98,6 +98,8 @@ import type {
   ResolvedModelBinding,
 } from "./orchestration/agent-model-binding-store.js";
 import type { ParameterAuthorizationRule } from "./tools/parameter-authorization.js";
+import type { SenseSourceManager } from "./orchestration/sense-source-manager.js";
+export type { SenseSourceManager };
 
 // 装配层内部使用（不是再导出）：把真实用量观测接到账目存储上（2026-10-06 接线）。
 import { createProviderUsageLedgerObserver } from "./orchestration/provider-usage-ledger-observer.js";
@@ -4150,6 +4152,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   get mission(): MissionFacet {
     return this.createMissionFacet();
+  }
+
+  /** 感知源与订阅管理端口：宿主经此注册 command/file-watch/http-poll 源并管理订阅。 */
+  get sense(): SenseSourceManager {
+    return this.runtime.sense;
   }
 
   get summary(): SummaryFacet {
