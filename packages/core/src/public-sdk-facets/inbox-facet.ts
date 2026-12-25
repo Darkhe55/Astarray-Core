@@ -15,6 +15,8 @@ type SubmitTaskInput = Parameters<SubmissionFacet["submitTask"]>[0];
 type SubmitTaskResult = Awaited<ReturnType<SubmissionFacet["submitTask"]>>;
 
 export interface InboxFacetHost {
+  assertOpen(): void;
+  requireSession(sessionId: string): void;
   readonly stateDirectory: string | null;
   readonly sessionStates: Map<string, PublicSessionState>;
   readonly agentInboxWakeInFlightMessageIds: Set<string>;
@@ -162,5 +164,31 @@ async deliverAgentInboxMessageAndWake(input: {
       this.host.agentInboxWakeInFlightMessageIds.delete(messageIdentifier);
     }
     return { messageIdentifier };
+  }
+
+async readAgentInbox(input: {
+    readonly sessionId: string;
+    readonly agentInstanceIdentifier: string;
+  }): Promise<
+    ReadonlyArray<{
+      readonly messageIdentifier: string;
+      readonly senderAgentInstanceIdentifier: string;
+      readonly summary: string;
+      readonly receivedAtIso: string;
+    }>
+  > {
+    this.host.assertOpen();
+    this.host.requireSession(input.sessionId);
+    if (this.host.stateDirectory === null) return [];
+    const current = await new CollaborationInboxStore({
+      baseDirectory: this.host.stateDirectory,
+    }).read(input.agentInstanceIdentifier);
+    if (current.kind !== "valid") return [];
+    return current.snapshot.messages.map((message) => ({
+      messageIdentifier: message.messageIdentifier,
+      senderAgentInstanceIdentifier: message.senderAgentInstanceId,
+      summary: message.summary,
+      receivedAtIso: message.receivedAtIso,
+    }));
   }
 }

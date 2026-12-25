@@ -4811,6 +4811,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         submitConversationTurn: async (input) => await this.submitConversationTurn(input),
         stateDirectory: this.stateDirectory,
         getSharedRunHistoryStore: () => this.getSharedRunHistoryStore(),
+        submitTask: async (input) => await this.submitTask(input),
       });
     }
     return this.completionSummaryFacetInstance;
@@ -4834,6 +4835,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private createInboxFacet(): InboxFacet {
     if (this.inboxFacetInstance === null) {
       this.inboxFacetInstance = new InboxFacet({
+        assertOpen: () => this.assertOpen(),
+        requireSession: (sessionId: string) => {
+          this.requireSession(sessionId);
+        },
         stateDirectory: this.stateDirectory,
         sessionStates: this.sessionStates,
         agentInboxWakeInFlightMessageIds: this.agentInboxWakeInFlightMessageIds,
@@ -6382,19 +6387,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       readonly receivedAtIso: string;
     }>
   > {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    if (this.stateDirectory === null) return [];
-    const current = await new CollaborationInboxStore({
-      baseDirectory: this.stateDirectory,
-    }).read(input.agentInstanceIdentifier);
-    if (current.kind !== "valid") return [];
-    return current.snapshot.messages.map((message) => ({
-      messageIdentifier: message.messageIdentifier,
-      senderAgentInstanceIdentifier: message.senderAgentInstanceId,
-      summary: message.summary,
-      receivedAtIso: message.receivedAtIso,
-    }));
+    return await this.createInboxFacet().readAgentInbox(input);
   }
   /**
    * C4（2026-12-03）：执行已批准的安装计划。
@@ -6837,35 +6830,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 前缀条目按升格契约留在「执行过程」组，**不产生用户气泡**——
    * 用户已经发了新消息，旧回合的"被打断"不该刷屏。
    */
-  private async interruptMainAgentTurnMission(missionIdentifier: string): Promise<void> {
-    if (this.stateDirectory === null) return;
-    const { writeAtomicJson } = await import("./infra/atomic-json.js");
-    const missionDirectory = path.join(this.stateDirectory, "missions", missionIdentifier);
-    const summaryPath = path.join(missionDirectory, "summary.json");
-    const nowIso = new Date().toISOString();
-    let summary: Record<string, unknown>;
-    try {
-      summary = JSON.parse(await fs.readFile(summaryPath, "utf8")) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-    /** 与 done/失败收尾同一纪律：先落历史，再置终态。 */
-    await this.getSharedRunHistoryStore().appendEvent({
-      missionIdentifier,
-      event: {
-        eventIdentifier: "main-reply-interrupted:" + missionIdentifier + ":" + nowIso,
-        kind: "model-note",
-        recordedAtIso: nowIso,
-        payloadJson: JSON.stringify({
-          text: "[打断] 该回合被新消息打断，未产出回复。",
-        }),
-      },
-    });
-    await writeAtomicJson(summaryPath, {
-      ...summary,
-      status: "blocked",
-      statusUpdatedAtIso: nowIso,
-    });
+  async interruptMainAgentTurnMission(missionIdentifier: string): Promise<void> {
+    return await this.createConversationFacet().interruptMainAgentTurnMission(missionIdentifier);
   }
 
   /**
@@ -6991,27 +6957,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly prompt: string;
     readonly idempotencyKey: string;
   }): Promise<void> {
-    const sessionId = "monitoring-delivery";
-    if (!this.sessionStates.has(sessionId)) {
-      this.createSession({ sessionId, mode: this.runtime.controller.getCurrentMode() });
-    }
-    const monitoringWorkspaceRoot = await this.resolveProjectWorkspaceRootPath(
-      input.projectIdentifier,
-    );
-    await this.submitTask({
-      sessionId,
-      taskIdentifier:
-        "monitoring-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
-      prompt: input.prompt,
-      projectIdentifier: input.projectIdentifier,
-      ...(monitoringWorkspaceRoot !== undefined
-        ? { workspaceRootPath: monitoringWorkspaceRoot }
-        : {}),
-      ...(input.agentInstanceId === null
-        ? {}
-        : { targetAgentInstanceIdentifier: input.agentInstanceId }),
-      idempotencyKey: input.idempotencyKey,
-    });
+    return await this.createCompletionSummaryFacet().deliverMonitoringAgentTurn(input);
   }
 
   /**
@@ -7103,25 +7049,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     nextCursorBytes: number;
     isTruncated: boolean;
   }> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    try {
-      const output = await this.runtime.processExecutionController.readOutput({
-        requestingAgentInstanceIdentifier: this.runtime.mainAgentInstanceId,
-        executionId: input.executionId,
-        stream: input.stream,
-        fromCursorBytes: input.fromCursorBytes,
-        ...(input.maximumBytes === undefined ? {} : { maximumBytes: input.maximumBytes }),
-      });
-      return {
-        stream: output.stream,
-        outputText: redactSensitiveText(output.text),
-        nextCursorBytes: output.nextCursorBytes,
-        isTruncated: output.isTruncated,
-      };
-    } catch (error) {
-      throw this.toProcessExecutionPublicError(error);
-    }
+    return await this.createProcessExecutionFacet().readProcessExecutionOutput(input);
   }
 
   /** EXEC-01-04：取消一次受控执行（必须真的停住，不只是标记状态）。 */

@@ -5,6 +5,7 @@
  * 状态变化观察即发布（emitExecutionStatusIfChanged），错误映射由 facade 注入。
  */
 import type { ProcessExecutionController } from "../execution/process-execution-controller.js";
+import { redactSensitiveText } from "../orchestration/diagnostic-event-store.js";
 
 export interface ProcessExecutionFacetHost {
   assertOpen(): void;
@@ -104,6 +105,39 @@ async cancelProcessExecution(input: {
         executionId: status.executionId,
         status: status.status,
         failureReason: status.failureReason,
+      };
+    } catch (error) {
+      throw this.host.toProcessExecutionPublicError(error);
+    }
+  }
+
+async readProcessExecutionOutput(input: {
+    sessionId: string;
+    executionId: string;
+    stream: "stdout" | "stderr";
+    fromCursorBytes: number;
+    maximumBytes?: number;
+  }): Promise<{
+    stream: "stdout" | "stderr";
+    outputText: string;
+    nextCursorBytes: number;
+    isTruncated: boolean;
+  }> {
+    this.host.assertOpen();
+    this.host.requireSession(input.sessionId);
+    try {
+      const output = await this.host.runtime.processExecutionController.readOutput({
+        requestingAgentInstanceIdentifier: this.host.runtime.mainAgentInstanceId,
+        executionId: input.executionId,
+        stream: input.stream,
+        fromCursorBytes: input.fromCursorBytes,
+        ...(input.maximumBytes === undefined ? {} : { maximumBytes: input.maximumBytes }),
+      });
+      return {
+        stream: output.stream,
+        outputText: redactSensitiveText(output.text),
+        nextCursorBytes: output.nextCursorBytes,
+        isTruncated: output.isTruncated,
       };
     } catch (error) {
       throw this.host.toProcessExecutionPublicError(error);

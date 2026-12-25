@@ -265,5 +265,12 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   （类 GuidanceRecordFacet，与既有 GuidanceFacet/`guidance-facet.ts` 区分；初次写入误覆盖既有文件，
   已 git checkout HEAD 恢复，最终 diff 不含该文件改动）；`public-sdk.ts` 8,478 → 8,407 行；
   验证：typecheck 0、verify:decoupling-imports 通过、5 个相关测试文件 30 tests + permission-guidance-user-instruction 单测通过。
+- 第 19 刀（2026-12-25，批量，先补推 6b5c8da0 成功）：`interruptMainAgentTurnMission` → 并入
+  `conversation-facet.ts`；`readProcessExecutionOutput` → 并入 `process-execution-facet.ts`
+  （redactSensitiveText 由子门面直接用）；`deliverMonitoringAgentTurn` → 并入 `completion-summary-facet.ts`
+  （host 增 submitTask）；`readAgentInbox` → 并入 `inbox-facet.ts`（host 增 assertOpen/requireSession）；
+  `public-sdk.ts` 8,409 → 8,337 行；验证：verify:decoupling-imports 通过、6 个相关测试文件 35 tests +
+  main-agent-tools 单测通过；tsc 在 packages/ 下 0 错误（仅并行会话的未跟踪调试文件
+  `tests/core/integration/z-dbgtmp.test.ts` 有语法错误，未触碰）。
 - 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。
