@@ -23,6 +23,12 @@ import {
   type ReadSideContentScanLabel,
 } from "../tools/read-side-content-scan.js";
 import { recordPromptContentScan } from "./prompt-scan-journal.js";
+import {
+  SENSE_CONTEXT_SECTION_HEADING,
+  SENSE_CONTEXT_SECTION_NOTE,
+  planSenseTurnInjection,
+  type SenseTurnInjectionCandidate,
+} from "./sense-source-injection.js";
 import { renderContextPacks, validateContextPack } from "./context-pack.js";
 import { planContextCapacity } from "./context-capacity-planner.js";
 import {
@@ -125,6 +131,14 @@ export interface AssembleContextPromptInput {
    */
   /** COMM-01：可选协调消息。 */
   coordinationMessages?: ReadonlyArray<PendingAssemblyMessage>;
+  /**
+   * SENSE-01：随回合感知块（可选；缺省不注入该区块，旧行为逐字不变）。
+   * 只由 `planSenseTurnInjection` 预算裁剪后传入，每条自带观测时间戳与新鲜度标记。
+   */
+  senseBlocks?: ReadonlyArray<{
+    readonly subscriptionId: string;
+    readonly text: string;
+  }>;
   /** P3：最终提示词硬上限（token 估算）；超限 fail-closed，不静默截断。 */
   maximumPromptTokenCount?: number | undefined;
   /** 可注入的 token 估算器；缺省按字符/4 的保守估算。 */
@@ -150,6 +164,8 @@ export interface AssembledContextPrompt {
   injectedContextPackIdentifiers?: string[];
   /** ALIGN-04-05：实际注入的回访节点标识（缺省区块不注入 ⇒ 空数组）。 */
   injectedRecalledContextNodeIdentifiers?: string[];
+  /** SENSE-01：实际注入的感知订阅标识（仅非空时返回，保持旧对象形状不变）。 */
+  injectedSenseSubscriptionIdentifiers?: string[];
   /** COMM-01：实际注入协调消息的标识（按装配顺序；缺省区块不注入 ⇒ 空数组）。 */
   injectedCoordinationMessageIdentifiers?: string[];
   /** COMM-01：未确认同一事实、单独列出的协调消息标识。 */
@@ -304,6 +320,24 @@ export function assembleContextPrompt(
   }
 
   /**
+   * SENSE-01：感知块分区（可选；只在有可用感知块时出现）。
+   * 标题走常量引用，避免字面量标题被 W3 静态分区清单的源码扫描正则误计为已登记分区；
+   * 分区重排器对未知标题随前块整块移动、不增不减，内容永不丢失。
+   */
+  const injectedSenseSubscriptionIdentifiers: string[] = [];
+  const usableSenseBlocks = (input.senseBlocks ?? []).filter(
+    (block) => block.subscriptionId.trim() !== "" && block.text.trim() !== "",
+  );
+  if (usableSenseBlocks.length > 0) {
+    lines.push("", SENSE_CONTEXT_SECTION_HEADING);
+    lines.push(SENSE_CONTEXT_SECTION_NOTE);
+    for (const block of usableSenseBlocks) {
+      lines.push(`- ${block.text.trim()}`);
+      injectedSenseSubscriptionIdentifiers.push(block.subscriptionId);
+    }
+  }
+
+  /**
    * COMM-01（2026-11-14 用户裁决第 3 条）：**协调消息分区渲染**。
    *
    * 分组依据"同任务 + 同序列"，**不依赖相邻性**（序列可被其它内容打断）；
@@ -389,6 +423,9 @@ export function assembleContextPrompt(
     unsatisfiedNecessaryConditionIdentifiers,
     injectedContextPackIdentifiers: renderedPacks.injectedPackIdentifiers.slice(),
     injectedRecalledContextNodeIdentifiers,
+    ...(injectedSenseSubscriptionIdentifiers.length > 0
+      ? { injectedSenseSubscriptionIdentifiers }
+      : {}),
     injectedCoordinationMessageIdentifiers,
     unmergedCoordinationMessageIdentifiers,
   };
@@ -491,6 +528,17 @@ export interface ContextPromptProviderOptions {
       readonly tier?: "strong" | "weak";
     }>
   >;
+  /**
+   * SENSE-01：随回合感知候选提供者（与 `recalledContextBlocksProvider` 同一装配阶段调用）。
+   * 只返回候选观测；预算裁剪与新鲜度标注由 `planSenseTurnInjection` 在装配内完成。
+   */
+  senseTurnCandidatesProvider?: (input: {
+    readonly missionIdentifier: string | null;
+    readonly agentInstanceIdentifier: string;
+    readonly missionTaskIdentifier: string;
+  }) => Promise<ReadonlyArray<SenseTurnInjectionCandidate>>;
+  /** 感知块自身 token 预算（缺省 512；若启用提示词硬上限则再取剩余硬预算与它的较小值）。 */
+  senseInjectionTokenBudget?: number;
   /**
    * 是否要求 mission↔序列映射（缺省 false）。
    *
@@ -805,7 +853,7 @@ export function createContextPromptProvider(
           .reduce((total, block) => total + estimateRecallTokenCount(block.text), 0),
       };
     }
-    const assembledRaw = assembleContextPrompt({
+    const baseAssembleInput: AssembleContextPromptInput = {
       ...(resolvedPack === null ? {} : { contextPacks: [resolvedPack] }),
       ...(recalledContextBlocks.length === 0 ? {} : { recalledContextBlocks }),
       systemRulesText: APPLICATION_CONTEXT_SYSTEM_RULES,
@@ -840,7 +888,54 @@ export function createContextPromptProvider(
               excludedClosedNodeCount: frontier.excludedClosedNodeCount,
             },
       maximumPromptTokenCount: effectivePromptTokenLimit,
-    });
+    };
+    let assembledRaw = assembleContextPrompt(baseAssembleInput);
+    /**
+     * SENSE-01：感知块在同一装配阶段注入。无候选/装不下时回退 `assembledRaw`，
+     * 绝不因感知块挤爆提示词硬上限而阻断任务回合。
+     */
+    if (options.senseTurnCandidatesProvider !== undefined) {
+      try {
+        const senseCandidates = await options.senseTurnCandidatesProvider({
+          missionIdentifier: input.missionId,
+          agentInstanceIdentifier: input.agentInstanceId,
+          missionTaskIdentifier: input.task.id,
+        });
+        if (senseCandidates.length > 0) {
+          const configuredSenseBudget = options.senseInjectionTokenBudget ?? 512;
+          const baseEstimatedTokens =
+            assembledRaw.estimatedPromptTokenCount ??
+            estimateRecallTokenCount(assembledRaw.promptText);
+          const remainingHardBudget =
+            effectivePromptTokenLimit !== undefined
+              ? Math.max(0, effectivePromptTokenLimit - baseEstimatedTokens)
+              : configuredSenseBudget;
+          const plan = planSenseTurnInjection({
+            candidates: senseCandidates,
+            budgetTokens: Math.min(configuredSenseBudget, remainingHardBudget),
+            nowIso: options.nowIso?.() ?? new Date().toISOString(),
+          });
+          if (plan.kind === "inject") {
+            const candidatePrompt = assembleContextPrompt({
+              ...baseAssembleInput,
+              senseBlocks: plan.blocks.map((block) => ({
+                subscriptionId: block.subscriptionId,
+                text: block.text,
+              })),
+              maximumPromptTokenCount: undefined,
+            });
+            if (
+              effectivePromptTokenLimit === undefined ||
+              (candidatePrompt.estimatedPromptTokenCount ?? 0) <= effectivePromptTokenLimit
+            ) {
+              assembledRaw = candidatePrompt;
+            }
+          }
+        }
+      } catch {
+        /** 感知读取异常不得阻断回合装配：保留无感知块的基础提示词。 */
+      }
+    }
     /** W3（2026-12-01）：给出分区顺序时只做整块重排；缺省逐字不变。 */
     const effectiveSectionOrder =
       options.sectionOrder !== undefined && options.sectionOrder.length > 0

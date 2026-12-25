@@ -17,6 +17,7 @@ import {
 import type { CoordinationContextDeliveryPort } from "./coordination-context-delivery.js";
 // G4（第 282 轮）：公开用法生产者 + 完整用法构造 + 注入器类型。
 import { buildToolPublicDocumentation } from "../tools/tool-public-documentation-registry.js";
+import { SENSE_TOOL_DESCRIPTORS } from "../tools/sense-tools.js";
 import type { ToolPublicDocumentationRegistryEntry } from "../tools/tool-public-documentation-registry.js";
 import { buildFullDocumentation } from "../tools/tool-documentation-recall.js";
 import type { ToolDocumentationRecallInjector } from "../tools/tool-documentation-recall.js";
@@ -2477,7 +2478,24 @@ export class MissionOrchestrator {
        * 此前 availableToolDescriptors 只在有委托工具时才覆盖，三级 Worker 的
        * 白名单（身份档案 / mission 级兜底授权）被整体丢弃 ⇒ 静默全量。
        */
-      availableToolDescriptors: [...filteredDescriptors, ...delegationDescriptors],
+      availableToolDescriptors: (() => {
+        /** SENSE-01：感知四件套对 L2/L3（及无身份档案的普通执行 worker）暴露；L4 不暴露。 */
+        const existingNames = new Set([
+          ...filteredDescriptors.map((descriptor) => descriptor.name),
+          ...delegationDescriptors.map((descriptor) => descriptor.name),
+        ]);
+        const senseDescriptorsToAdd =
+          identity === undefined || identity.hierarchyLevel <= 3
+            ? SENSE_TOOL_DESCRIPTORS.filter(
+                (descriptor) => !existingNames.has(descriptor.name),
+              )
+            : [];
+        return [
+          ...filteredDescriptors,
+          ...delegationDescriptors,
+          ...senseDescriptorsToAdd,
+        ];
+      })(),
       ...(delegationDescriptor === null ? {} : { toolPort: wrappedToolPort }),
       /**
        * G5（第 233 轮）：早停**只记录、不续跑**（本增量行为中性）。

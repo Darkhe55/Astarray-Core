@@ -66,6 +66,16 @@ import {
   MonitoringAlertStore,
   MonitoringMessageStore,
 } from "../tools/monitoring-delivery-store.js";
+import { SenseSourceManager } from "../orchestration/sense-source-manager.js";
+import type {
+  CommandSenseRunner,
+  CommandSenseSourceDefinition,
+} from "../orchestration/sense-source-adapter.js";
+import {
+  SENSE_TOOL_DESCRIPTORS,
+  SENSE_TOOL_NAMES,
+  createSenseToolHandlersForCaller,
+} from "../tools/sense-tools.js";
 import {
   SkillActivationStore,
   TemporaryToolDegradationStore,
@@ -544,6 +554,11 @@ export interface ApplicationRuntime {
    */
   processExecutionController: ProcessExecutionController;
   /**
+   * SENSE-01：感知源与订阅管理器（宿主经 `registerCommandSource`/`registerAdapter` 登记源；
+   * 订阅状态持久化在 stateDirectory，重启门面后恢复；回合注入与四件套工具共用此实例）。
+   */
+  sense: SenseSourceManager;
+  /**
    * ALIGN-03-07（2026-11-09）：读取某三级个体**最新**的移交文件（收口的接手侧）。
    *
    * 此前移交只写不读 ⇒ 关闭后档案无人接手。
@@ -935,6 +950,10 @@ export interface ApplicationRuntimeOptions {
    * 而不是各自绕开控制器。
    */
   sandboxExecutionBackend?: SandboxExecutionBackend | null;
+  /** SENSE-01：可选宿主预注册 command 感知源（直调 createApplicationRuntime 时用；门面也可后注册到 runtime.sense）。 */
+  senseCommandSources?: ReadonlyArray<CommandSenseSourceDefinition>;
+  /** SENSE-01：随回合感知块自身 token 预算（缺省 512；另受提示词硬上限剩余空间约束）。 */
+  senseInjectionTokenBudget?: number;
   /**
    * EXEC-01-02（2026-11-09）：**按平台自动探测**沙箱后端。
    *
@@ -1439,6 +1458,10 @@ export async function createApplicationRuntime(
   registry.register(GOAL_PROPOSAL_TOOL_DESCRIPTOR, { isHiddenFromPreview: true });
   /** WIRING-04-05：回访工具单独注册（非内置描述符，走自定义处理器）。 */
   registry.register(RECALL_CLOSED_CONTEXT_TOOL_DESCRIPTOR, { isHiddenFromPreview: true });
+  /** SENSE-01：感知管理四件套注册（主 Agent 预览隐藏；权限目录已映射 sense.*，Ponder 白名单不含它们）。 */
+  for (const senseDescriptor of SENSE_TOOL_DESCRIPTORS) {
+    registry.register(senseDescriptor, { isHiddenFromPreview: true });
+  }
   /**
    * TOOL-INDEX-01（2026-12-13）：检索式工具索引的两个查询工具。
    * 对所有 Agent 可见（索引的意义就是让工具可查），只读、低险能力。
@@ -3865,6 +3888,7 @@ export async function createApplicationRuntime(
   const historySegmentLabelStore = new HistorySegmentLabelStore({ stateDirectory });
   const recallIntentStore = new InMemoryRecallIntentStore();
   const historySegmentLabeler = createDeterministicHistorySegmentLabeler();
+  const senseHolder: { current: SenseSourceManager | null } = { current: null };
   const baseContextPromptProvider =
     options.contextPromptProvider ??
     createContextPromptProvider({
@@ -3998,6 +4022,14 @@ export async function createApplicationRuntime(
           nowIso: new Date().toISOString(),
         });
       },
+      senseTurnCandidatesProvider: async (providerInput) => {
+        const manager = senseHolder.current;
+        if (manager === null) return [];
+        return await manager.buildTurnCandidates({
+          agentInstanceId: providerInput.agentInstanceIdentifier,
+        });
+      },
+      senseInjectionTokenBudget: options.senseInjectionTokenBudget ?? 512,
       /**
        * WIRING-04-04（返修卡方案 C）：当前任务包经 **mission↔序列精确映射** 解析。
        * 缺映射 / 声明有包却读不到 ⇒ 返回失败由提供者阻塞（不按名称或最近任务猜）。
@@ -5099,6 +5131,191 @@ export async function createApplicationRuntime(
     policyWrapperInstance = policyWrapper;
     return policyWrapper;
   };
+
+  /**
+   * SENSE-01：command 感知适配器的受控命令执行端口。
+   * 每次起命令都走 `PolicyWrapper("processExecution")`（权限能力 process.execute-sandboxed /
+   * process.read 裁决）→ `ProcessExecutionController`（环境/可执行标识白名单 + 沙箱后端 +
+   * 超时与输出敏感扫描），绝无宿主直 exec 旁路。权限为 ask/deny 或沙箱不可用均如实失败并记入订阅 lastError。
+   */
+  const SENSE_PROCESS_PRINCIPAL_ID = "system:sense-source";
+  const senseProcessPolicyWrappers = new Map<string, PolicyWrapper>();
+  const getSenseProcessPolicyWrapper = (projectIdentifier: string): PolicyWrapper => {
+    const cached = senseProcessPolicyWrappers.get(projectIdentifier);
+    if (cached !== undefined) return cached;
+    const wrapper = createPolicyWrapperForAgent({
+      agentInstanceId: SENSE_PROCESS_PRINCIPAL_ID,
+      allowedToolNames: new Set(["processExecution"]),
+      factVerificationClaimIdentifier: null,
+      taskExecutionId: null,
+      useConfigurablePermissionProfileEngine: true,
+      ...(options.workspaceRootPath === undefined
+        ? {}
+        : { workspaceRootPath: options.workspaceRootPath }),
+      projectIdentifier,
+      processExecutionController,
+      processExecutionOwnership: {
+        projectIdentifier,
+        agentInstanceIdentifier: SENSE_PROCESS_PRINCIPAL_ID,
+        missionIdentifier: null,
+        taskIdentifier: "sense-source-poll",
+        attemptNumber: 1,
+        authorizationRevision: 1,
+      },
+    });
+    senseProcessPolicyWrappers.set(projectIdentifier, wrapper);
+    return wrapper;
+  };
+  const commandSenseRunner: CommandSenseRunner = async (request, runContext) => {
+    const wrapper = getSenseProcessPolicyWrapper(request.projectIdentifier);
+    const signal = runContext?.signal ?? new AbortController().signal;
+    const startResult = await wrapper.execute(
+      "processExecution",
+      JSON.stringify({
+        action: "start",
+        environmentIdentifier: request.environmentIdentifier,
+        executableIdentifier: request.executableIdentifier,
+        arguments: [...request.arguments],
+        workingDirectory: request.workingDirectory,
+        timeoutMilliseconds: request.timeoutMilliseconds,
+        idempotencyKey: `sense-cmd-${randomUUID()}`,
+      }),
+      `sense-cmd-start-${randomUUID()}`,
+      signal,
+    );
+    if (startResult.kind !== "success") {
+      throw new DomainError(
+        "sense-source-read-failed",
+        `感知命令未获准启动：${startResult.errorMessage}`,
+      );
+    }
+    const started = JSON.parse(startResult.outputText) as { readonly executionId: string };
+    const deadlineMs = Date.now() + request.timeoutMilliseconds + 10_000;
+    const terminalStatuses = new Set([
+      "succeeded",
+      "failed",
+      "cancelled",
+      "timed-out",
+      "unknown",
+      "rejected",
+    ]);
+    let finalStatus: { readonly status: string; readonly exitCode: number | null } | null = null;
+    while (Date.now() < deadlineMs) {
+      if (signal.aborted) {
+        throw new DomainError("provider-cancelled", "感知命令读取被取消");
+      }
+      const statusResult = await wrapper.execute(
+        "processExecution",
+        JSON.stringify({ action: "status", executionId: started.executionId }),
+        `sense-cmd-status-${randomUUID()}`,
+        signal,
+      );
+      if (statusResult.kind !== "success") {
+        throw new DomainError(
+          "sense-source-read-failed",
+          `感知命令状态查询失败：${statusResult.errorMessage}`,
+        );
+      }
+      const status = JSON.parse(statusResult.outputText) as {
+        readonly status: string;
+        readonly exitCode: number | null;
+      };
+      if (terminalStatuses.has(status.status)) {
+        finalStatus = status;
+        break;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    }
+    if (finalStatus === null) {
+      await wrapper
+        .execute(
+          "processExecution",
+          JSON.stringify({
+            action: "cancel",
+            executionId: started.executionId,
+            reason: "感知命令轮询超时",
+          }),
+          `sense-cmd-cancel-${randomUUID()}`,
+          new AbortController().signal,
+        )
+        .catch(() => undefined);
+      throw new DomainError("sense-source-read-failed", "感知命令轮询状态超时未完成");
+    }
+    const readStreamText = async (stream: "stdout" | "stderr"): Promise<string> => {
+      const readResult = await wrapper.execute(
+        "processExecution",
+        JSON.stringify({
+          action: "readOutput",
+          executionId: started.executionId,
+          stream,
+          fromCursorBytes: 0,
+          maximumBytes: 65_536,
+        }),
+        `sense-cmd-read-${randomUUID()}`,
+        signal,
+      );
+      if (readResult.kind !== "success") {
+        throw new DomainError(
+          "sense-source-read-failed",
+          `感知命令输出读取失败：${readResult.errorMessage}`,
+        );
+      }
+      return (JSON.parse(readResult.outputText) as { readonly text: string }).text;
+    };
+    const stdoutText = await readStreamText("stdout");
+    const stderrText = await readStreamText("stderr");
+    if (finalStatus.status !== "succeeded" || finalStatus.exitCode !== 0) {
+      throw new DomainError(
+        "sense-source-read-failed",
+        `感知命令未成功（status=${finalStatus.status}, exitCode=${String(finalStatus.exitCode)}）：${stderrText.slice(0, 200)}`,
+      );
+    }
+    return { stdout: stdoutText, stderr: stderrText, exitCode: finalStatus.exitCode ?? 0 };
+  };
+  const monitoringAgentBridge = options.monitoringAgentDeliveryBridge;
+  const senseManager = new SenseSourceManager({
+    stateDirectory: options.stateDirectory,
+    commandRunner: commandSenseRunner,
+    bubbleDelivery: async (bubbleInput) => {
+      await new MonitoringMessageStore({ stateDirectory: options.stateDirectory }).append({
+        messageIdentifier: bubbleInput.messageIdentifier,
+        projectIdentifier: bubbleInput.projectIdentifier,
+        sourceToolIdentifier: `sense:${bubbleInput.sourceId}`,
+        triggerEvent: "on-schedule",
+        label: bubbleInput.label,
+        text: bubbleInput.text,
+        occurredAtIso: bubbleInput.occurredAtIso,
+      });
+    },
+    ...(monitoringAgentBridge === undefined
+      ? {}
+      : {
+          agentTurnDelivery: async (turnInput) => {
+            await monitoringAgentBridge({
+              projectIdentifier: turnInput.projectIdentifier,
+              agentInstanceId: turnInput.agentInstanceId,
+              prompt: turnInput.prompt,
+              idempotencyKey: turnInput.idempotencyKey,
+            });
+          },
+        }),
+    alertSink: async (alert) => {
+      await new MonitoringAlertStore({ stateDirectory: options.stateDirectory }).append({
+        alertIdentifier: alert.alertIdentifier,
+        sourceToolIdentifier: `sense:${alert.sourceId}`,
+        triggerEvent: "on-schedule",
+        targetToolName: "sense_source",
+        errorMessage: alert.errorMessage,
+        triggerDisabled: false,
+        occurredAtIso: alert.occurredAtIso,
+      });
+    },
+  });
+  for (const sourceDefinition of options.senseCommandSources ?? []) {
+    senseManager.registerCommandSource(sourceDefinition);
+  }
+  senseManager.startBackgroundTimer();
+  senseHolder.current = senseManager;
 
   /**
    * META-TOOL-01 §5（触发器时序联动）：on-schedule / on-event 调度器装配。
@@ -6739,6 +6956,19 @@ const controller = new MainController({
        */
       const effectiveAllowedToolNames = new Set(allowedToolNames);
       /**
+       * SENSE-01：感知四件套纳入 worker 工具执行面（与索引常驻工具同理；模型可见面在
+       * mission-orchestrator 限定 L2/L3，权限仍由 PolicyWrapper 按 sense.* 能力逐次裁决）。
+       * Ponder 走 `ponderReadonlyToolingFactory`，不会获得本组工具。
+       */
+      for (const senseToolName of SENSE_TOOL_NAMES) {
+        effectiveAllowedToolNames.add(senseToolName);
+      }
+      const senseToolHandlers = createSenseToolHandlersForCaller({
+        manager: senseManager,
+        callerAgentInstanceId: agentInstanceId ?? `worker:${task.id}`,
+        projectIdentifier: projectIdentifier ?? options.projectIdentifier ?? "workspace",
+      });
+      /**
        * TOOL-INDEX-01 三期：索引模式的常驻工具（searchTools/describeTools）由
        * 装配层常驻授权 —— 它们是索引模式的基础设施，不属于"任务工具子集"语义；
        * 只读元数据能力 tool.index.read 在内置 profile 默认 allow。
@@ -6784,7 +7014,11 @@ const controller = new MainController({
           taskChainCumulativeBudget: taskChainCumulativeBudgetController,
 
           taskChainIdentifier: missionIdentifier ?? "unknown-mission",
-          customToolHandlers: new Map([
+          customToolHandlers: new Map<
+            string,
+            (argumentsJson: string, callId: string) => Promise<ToolCallResult>
+          >([
+            ...Array.from(senseToolHandlers.entries()),
             [GOAL_PROPOSAL_TOOL_NAME, goalProposalHandler],
             /**
              * PAINT-01：图像合成工具走自定义处理器。实验关闭时工具未注册，不会走到这里。
@@ -7103,6 +7337,8 @@ const controller = new MainController({
   const shutdown = async (): Promise<void> => {
     /** META-TOOL-01 §5：先停时序触发器调度器（清定时器+退订事件源；幂等）。 */
     temporaryToolTriggerScheduler?.stop();
+    /** SENSE-01：停止感知周期轮询定时器并收敛在途读取（幂等）。 */
+    await senseManager.dispose();
     /** 接线缺口第 ④ 项：先停时段检测器（幂等；未启动时返回 not-running）。 */
     if (startupRecoveryBootTimer !== null) {
       clearTimeout(startupRecoveryBootTimer);
@@ -7718,6 +7954,7 @@ const runStartupRecovery = async (): Promise<{
     runStartupRecovery,
     readStartupRecoveryReport,
     processExecutionController,
+    sense: senseManager,
     readTertiaryHandoff: (input: { readonly agentInstanceId: string }) =>
       readLatestTertiaryHandoff({
         handoffDirectoryPath: path.join(stateDirectory, "agent-handoffs"),

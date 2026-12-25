@@ -18,8 +18,11 @@ import { DomainError } from "../core/errors.js";
  * 新增 `process.read` / `process.control` 两项能力并登记 `processExecution` 的
  * 逐 action 映射 —— 目录内容变了，版本必须跟着变，否则"profile 快照"会
  * 声称与目录一致而实际缺少新能力。
+ *
+ * SENSE-01（2026-12-25）：版本 2 → 3。新增 `sense.read` / `sense.subscribe` / `sense.manage`
+ * 三项感知订阅能力与 `sense_*` 四件套映射。
  */
-export const PERMISSION_CATALOG_VERSION = 2;
+export const PERMISSION_CATALOG_VERSION = 3;
 
 export type PermissionDecision = PermissionResult;
 
@@ -112,6 +115,13 @@ const CAPABILITY_DEFINITIONS: CapabilityDefinition[] = [
    * 用专用低险能力，不冒充项目读取（与 proposeGoal 的专用能力同理）。
    */
   { capabilityId: "tool.index.read", displayName: "工具索引查询", description: "检索工具索引并按需加载工具描述（只读元数据）", devolveDefault: "allow", assistDefault: "allow", applicableResources: ["extension"], riskSummary: "低" },
+  /**
+   * SENSE-01（2026-12-25）：感知订阅管理是**产品能力**（只订阅宿主已声明的源，命令执行本身
+   * 仍逐次走 process.execute-sandboxed 权限裁决与沙箱后端）。Ponder 下全部 deny。
+   */
+  { capabilityId: "sense.read", displayName: "感知订阅读取", description: "查询自身感知订阅的状态与最新读数及可订阅源清单（只读）", devolveDefault: "allow", assistDefault: "allow", applicableResources: ["environment"], riskSummary: "低" },
+  { capabilityId: "sense.subscribe", displayName: "感知订阅创建", description: "订阅宿主已登记的感知源（不创建命令、不授予命令执行权限）", devolveDefault: "allow", assistDefault: "allow", applicableResources: ["environment"], riskSummary: "中" },
+  { capabilityId: "sense.manage", displayName: "感知订阅管理", description: "调整自身感知订阅的频率/格式/投递方式或暂停、恢复、关闭", devolveDefault: "allow", assistDefault: "allow", applicableResources: ["environment"], riskSummary: "低" },
 ];
 
 /** 内置工具 → 权限映射（注册校验与执行裁决用）。 */
@@ -160,6 +170,10 @@ const DEFAULT_TOOL_CAPABILITY_MAPPINGS: Record<string, string[]> = {
   /** TOOL-INDEX-01：工具索引两个查询工具（只读元数据）。 */
   searchTools: ["tool.index.read"],
   describeTools: ["tool.index.read"],
+  sense_subscribe: ["sense.subscribe"],
+  sense_adjust: ["sense.manage"],
+  sense_close: ["sense.manage"],
+  sense_list: ["sense.read"],
 };
 
 /**

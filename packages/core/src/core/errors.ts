@@ -254,6 +254,22 @@ export type DomainErrorCode =
    * 校验失败发生在任何写盘之前，不产生副作用。
    */
   | "project-trace-relocation-invalid"
+  /**
+   * SENSE-01（2026-12-25）：感知源与订阅（一期）。
+   * 订阅参数/所有权/源目录错误发生在写盘前；存储损坏 fail-closed；读失败保留真实旧观测。
+   */
+  | "sense-source-invalid"
+  | "sense-source-not-found"
+  | "sense-source-duplicate"
+  | "sense-source-read-failed"
+  | "sense-subscription-invalid"
+  | "sense-subscription-not-found"
+  | "sense-subscription-conflict"
+  | "sense-condition-unsupported"
+  | "sense-store-corrupted"
+  | "sense-manager-disposed"
+  | "sense-delivery-unavailable"
+  | "sense-invalid-arguments"
   | "unknown";
 
 export class DomainError extends Error {

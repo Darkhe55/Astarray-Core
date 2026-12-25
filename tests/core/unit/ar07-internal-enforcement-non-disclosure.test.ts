@@ -70,6 +70,8 @@ const PUBLIC_CAPABILITY_NAMESPACES = [
   "task",
   /** TOOL-INDEX-01：工具索引查询是**产品能力**（只读元数据检索），不是内部强制层。 */
   "tool",
+  /** SENSE-01：感知订阅管理是**产品能力**（宿主源目录订阅），不是内部强制层。 */
+  "sense",
 ] as const;
 
 describe("AR-07：内部强制执行层不得披露为可配置权限", () => {

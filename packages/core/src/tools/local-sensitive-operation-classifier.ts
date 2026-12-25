@@ -77,6 +77,11 @@ const TOOL_NAME_CLASS: Record<string, SensitiveOperationClass> = {
    */
   searchTools: "state-query",
   describeTools: "state-query",
+  /** SENSE-01：感知四件套只读写本地订阅状态（命令执行走 processExecution 自身链路），不进安装门禁。 */
+  sense_subscribe: "local-state-mutation",
+  sense_adjust: "local-state-mutation",
+  sense_close: "local-state-mutation",
+  sense_list: "state-query",
   gitReadonlyView: "git-readonly",
   /**
    * V5-#1/#2（2026-12-20）：中心任务协作与环境提案工具此前未登记 ⇒ 被判 unknown ⇒
