@@ -11,6 +11,7 @@ import path from "node:path";
 import { AgentProfileRegistry } from "../orchestration/agent-profile-registry.js";
 import { ArtifactManifestStore } from "../orchestration/artifact-manifest-store.js";
 import { formatConversationContext } from "../orchestration/conversation-context.js";
+import { stripInternalCompletionMarkers } from "../core/completion-protocol.js";
 import type { PlanningLayer } from "../orchestration/project-settings-store.js";
 import type { RunHistoryStore } from "../orchestration/run-history-store.js";
 import { InterjectionQueue } from "../runtime/interjection-queue.js";
@@ -420,7 +421,7 @@ async submitConversationTurn(input: {
       for (const note of lengthContinuationNotes) {
         await this.host.appendLengthContinuationRunHistory(reply.missionIdentifier, note);
       }
-      return { kind: "reply", ...reply, replyText: plainReplyText };
+      return { kind: "reply", ...reply, replyText: stripInternalCompletionMarkers(plainReplyText) };
     }
     const dispatched = await this.host.dispatchMainAgentGroups(input, delegationOutcome.groups);
     const summary = await this.host.submitMainAgentReply({
@@ -546,7 +547,7 @@ async loadConversationContext(
             try {
               const payload = JSON.parse(event.payloadJson) as { text?: unknown };
               if (typeof payload.text === "string" && payload.text.trim() !== "") {
-                reply = payload.text;
+                reply = stripInternalCompletionMarkers(payload.text);
               }
             } catch {
               // 单条损坏不阻塞上下文构建
@@ -948,6 +949,37 @@ async failMainAgentTurnMission(
       status: "blocked",
       revision: 1,
       idempotencyId: this.host.nextEventIdempotencyId(),
+    });
+  }
+
+async interruptMainAgentTurnMission(missionIdentifier: string): Promise<void> {
+    if (this.host.stateDirectory === null) return;
+    const { writeAtomicJson } = await import("../infra/atomic-json.js");
+    const missionDirectory = path.join(this.host.stateDirectory, "missions", missionIdentifier);
+    const summaryPath = path.join(missionDirectory, "summary.json");
+    const nowIso = new Date().toISOString();
+    let summary: Record<string, unknown>;
+    try {
+      summary = JSON.parse(await fs.readFile(summaryPath, "utf8")) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    /** 与 done/失败收尾同一纪律：先落历史，再置终态。 */
+    await this.host.getSharedRunHistoryStore().appendEvent({
+      missionIdentifier,
+      event: {
+        eventIdentifier: "main-reply-interrupted:" + missionIdentifier + ":" + nowIso,
+        kind: "model-note",
+        recordedAtIso: nowIso,
+        payloadJson: JSON.stringify({
+          text: "[打断] 该回合被新消息打断，未产出回复。",
+        }),
+      },
+    });
+    await writeAtomicJson(summaryPath, {
+      ...summary,
+      status: "blocked",
+      statusUpdatedAtIso: nowIso,
     });
   }
 }

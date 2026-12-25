@@ -7024,6 +7024,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly childOutcomes: ReadonlyArray<{
       missionIdentifier: string;
       status: "done" | "cancelled" | "blocked";
+      failureReason?: string | null;
     }>;
     readonly projectIdentifier: string | null;
     readonly conversationIdentifier: string | null;
@@ -7050,6 +7051,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly childOutcomes: ReadonlyArray<{
       missionIdentifier: string;
       status: "done" | "cancelled" | "blocked";
+      failureReason?: string | null;
     }>;
     readonly projectIdentifier: string | null;
     readonly conversationIdentifier: string | null;

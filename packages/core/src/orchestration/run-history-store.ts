@@ -14,6 +14,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import { redactSensitiveText } from "./diagnostic-event-store.js";
+import { stripInternalCompletionMarkers } from "../core/completion-protocol.js";
 
 import { writeAtomicJson } from "../infra/atomic-json.js";
 
@@ -104,8 +105,15 @@ export class RunHistoryStore {
     return path.join(this.baseDirectory, "run-history");
   }
 
-  /** 读取；文件不存在 ⇒ absent；坏 JSON 或结构非法 ⇒ invalid（**不伪造完整**）。 */
-  async read(missionIdentifier: string): Promise<RunHistoryReadOutcome> {
+  /**
+   * 读取；文件不存在 ⇒ absent；坏 JSON 或结构非法 ⇒ invalid（**不伪造完整**）。
+   * 磁盘 run-history 文件永远保留原文；默认在返回的读取视图里剥离 model-note 用户文本中的内部完成标记
+   * （供 GUI 回复升格对账直接消费为干净气泡）；需要原文读取视图时传 preserveProtocolMarkers: true。
+   */
+  async read(
+    missionIdentifier: string,
+    options?: { readonly preserveProtocolMarkers?: boolean },
+  ): Promise<RunHistoryReadOutcome> {
     let rawContent: string;
     try {
       rawContent = await fs.readFile(this.filePath(missionIdentifier), "utf8");
@@ -128,7 +136,32 @@ export class RunHistoryStore {
     if (validated.document.missionIdentifier !== missionIdentifier) {
       return { kind: "invalid", reason: "运行历史所属 mission 与请求不一致。" };
     }
-    return validated;
+    if (options?.preserveProtocolMarkers === true) return validated;
+    let changedAny = false;
+    const segments = validated.document.segments.map((segment) => ({
+      ...segment,
+      events: segment.events.map((event) => {
+        if (event.kind !== "model-note") return event;
+        try {
+          const payload = JSON.parse(event.payloadJson) as Record<string, unknown>;
+          if (typeof payload["text"] !== "string") return event;
+          const stripped = stripInternalCompletionMarkers(payload["text"] as string);
+          if (stripped === payload["text"]) return event;
+          changedAny = true;
+          return {
+            ...event,
+            payloadJson: JSON.stringify({ ...payload, text: stripped }),
+          };
+        } catch {
+          return event;
+        }
+      }),
+    }));
+    if (!changedAny) return validated;
+    return {
+      kind: "valid",
+      document: { ...validated.document, segments },
+    };
   }
 
   /**

@@ -8,6 +8,10 @@ import type { AgentMode } from "../core/types.js";
 import type { RunHistoryStore } from "../orchestration/run-history-store.js";
 import type { PublicSessionState } from "../public-sdk-types.js";
 import type { ConversationFacet } from "./conversation-facet.js";
+import type { SubmissionFacet } from "./submission-facet.js";
+
+type SubmitTaskInput = Parameters<SubmissionFacet["submitTask"]>[0];
+type SubmitTaskResult = Awaited<ReturnType<SubmissionFacet["submitTask"]>>;
 
 export interface CompletionSummaryFacetHost {
   readonly sessionStates: Map<string, PublicSessionState>;
@@ -28,6 +32,7 @@ export interface CompletionSummaryFacetHost {
   ): ReturnType<ConversationFacet["submitConversationTurn"]>;
   readonly stateDirectory: string | null;
   getSharedRunHistoryStore(): RunHistoryStore;
+  submitTask(input: SubmitTaskInput): Promise<SubmitTaskResult>;
 }
 
 export class CompletionSummaryFacet {
@@ -39,6 +44,7 @@ async deliverMainAgentCompletionSummary(input: {
     readonly childOutcomes: ReadonlyArray<{
       missionIdentifier: string;
       status: "done" | "cancelled" | "blocked";
+      readonly failureReason?: string | null;
     }>;
     readonly projectIdentifier: string | null;
     readonly conversationIdentifier: string | null;
@@ -53,7 +59,12 @@ async deliverMainAgentCompletionSummary(input: {
       this.host.createSession({ sessionId, mode: this.host.runtime.controller.getCurrentMode() });
     }
     const outcomesText = input.childOutcomes
-      .map((outcome) => `- ${outcome.missionIdentifier}：${outcome.status}`)
+      .map((outcome) => {
+        const base = `- ${outcome.missionIdentifier}：${outcome.status}`;
+        return typeof outcome.failureReason === "string" && outcome.failureReason.trim() !== ""
+          ? `${base}（机器记录失败原因：${outcome.failureReason.trim()}）`
+          : base;
+      })
       .join("\n");
     const prompt = [
       input.isPostRestartRecovery === true
@@ -61,6 +72,8 @@ async deliverMainAgentCompletionSummary(input: {
         : `你之前派发的任务组（父回合 ${input.parentMissionIdentifier}）的全部子任务已到达终态：`,
       outcomesText,
       "请只向用户做一次汇总回复：概述各子任务的最终状态与关键结果。",
+      "引用子任务失败原因时必须以下方提供的事实为准，禁止推断或编造未提供的原因。",
+      "禁止在回复正文中复述完成标记（如 ASTARRAY_TASK_COMPLETION_V1 控制行及其附带 JSON 负载）。",
       "不要委派新任务，不要调用任何任务委派/管理工具；若用户需要后续动作，等用户明确指示。",
     ].join("\n");
     const summaryWorkspaceRoot =
@@ -120,6 +133,7 @@ async deliverAgentDelegatedChildrenReview(input: {
     readonly childOutcomes: ReadonlyArray<{
       missionIdentifier: string;
       status: "done" | "cancelled" | "blocked";
+      readonly failureReason?: string | null;
     }>;
     readonly projectIdentifier: string | null;
     readonly conversationIdentifier: string | null;
@@ -131,12 +145,18 @@ async deliverAgentDelegatedChildrenReview(input: {
       this.host.createSession({ sessionId, mode: this.host.runtime.controller.getCurrentMode() });
     }
     const outcomesText = input.childOutcomes
-      .map((outcome) => `- ${outcome.missionIdentifier}：${outcome.status}`)
+      .map((outcome) => {
+        const base = `- ${outcome.missionIdentifier}：${outcome.status}`;
+        return typeof outcome.failureReason === "string" && outcome.failureReason.trim() !== ""
+          ? `${base}（机器记录失败原因：${outcome.failureReason.trim()}）`
+          : base;
+      })
       .join("\n");
     const prompt = [
       `你此前交办的任务组（原任务 ${input.parentMissionIdentifier}）的子任务已全部到达终态（第 ${String(input.reviewRound)} 轮验收）：`,
       outcomesText,
       "请验收产物、决定返工（继续 agent_delegate）或收口。",
+      "引用子任务失败原因时必须以下方提供的事实为准，禁止推断或编造未提供的原因；禁止在回复正文中复述完成标记。",
       "- 需要返工时：调用 agent_delegate / agent_spawn 派发具体返工子任务（返工子任务会挂回原任务名下，原任务继续待命）；完成派发后本轮验收即可结束。",
       "- 验收通过无需返工时：直接说明验收结论后收口，不要再调用 agent_spawn / agent_delegate 或新建下级，原任务将按本轮验收结果收口并向上汇报。",
     ].join("\n");
@@ -175,5 +195,34 @@ async deliverAgentDelegatedChildrenReview(input: {
       );
     }
     return { reviewMissionIdentifier };
+  }
+
+async deliverMonitoringAgentTurn(input: {
+    readonly projectIdentifier: string;
+    readonly agentInstanceId: string | null;
+    readonly prompt: string;
+    readonly idempotencyKey: string;
+  }): Promise<void> {
+    const sessionId = "monitoring-delivery";
+    if (!this.host.sessionStates.has(sessionId)) {
+      this.host.createSession({ sessionId, mode: this.host.runtime.controller.getCurrentMode() });
+    }
+    const monitoringWorkspaceRoot = await this.host.resolveProjectWorkspaceRootPath(
+      input.projectIdentifier,
+    );
+    await this.host.submitTask({
+      sessionId,
+      taskIdentifier:
+        "monitoring-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+      prompt: input.prompt,
+      projectIdentifier: input.projectIdentifier,
+      ...(monitoringWorkspaceRoot !== undefined
+        ? { workspaceRootPath: monitoringWorkspaceRoot }
+        : {}),
+      ...(input.agentInstanceId === null
+        ? {}
+        : { targetAgentInstanceIdentifier: input.agentInstanceId }),
+      idempotencyKey: input.idempotencyKey,
+    });
   }
 }

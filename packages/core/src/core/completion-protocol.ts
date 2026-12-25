@@ -132,6 +132,69 @@ export class CompletionControlParser {
 }
 
 /** 构造文本兼容完成事件行（模型/测试用）。 */
+/**
+ * 剥离文本中复述的内部完成控制标记（ASTARRAY_TASK_COMPLETION_V1）标记行及其附带 JSON 负载，
+ * 返回标记外的正文供用户气泡/呈现使用（存储层原始文本不由本函数改动）。
+ * 普通散文里仅提及该名字但未跟 JSON 负载且非独立标记行的句子不删，避免误伤正常表述。
+ */
+export function stripInternalCompletionMarkers(text: string): string {
+  if (!text.includes(TASK_COMPLETION_MARKER)) return text;
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  const countBrace = (s: string): { open: number; close: number } => ({
+    open: (s.match(/\{/g) ?? []).length,
+    close: (s.match(/\}/g) ?? []).length,
+  });
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const idx = line.indexOf(TASK_COMPLETION_MARKER);
+    if (idx === -1) {
+      out.push(line);
+      continue;
+    }
+    const before = line.slice(0, idx);
+    const after = line.slice(idx + TASK_COMPLETION_MARKER.length).trim();
+    const beforeTrimmed = before.trim().replace(/`+$/, "").trim();
+    const isStandaloneMarkerLine = beforeTrimmed === "" || before.trim() === "```";
+    const hasInlinePayload = after.startsWith("{");
+    if (!isStandaloneMarkerLine && !hasInlinePayload) {
+      out.push(line);
+      continue;
+    }
+    let consumedExtra = 0;
+    if (after.startsWith("{") || (after === "" && (lines[i + 1] ?? "").trim().startsWith("{"))) {
+      let combined = after === "" ? (lines[i + 1] ?? "").trim() : after;
+      if (after === "") consumedExtra = 1;
+      let braces = countBrace(combined);
+      while (
+        braces.open > braces.close &&
+        consumedExtra < 30 &&
+        i + consumedExtra + 1 < lines.length
+      ) {
+        const nextLine = lines[i + consumedExtra + 1]!;
+        combined += "\n" + nextLine;
+        consumedExtra += 1;
+        braces = countBrace(combined);
+      }
+    }
+    i += consumedExtra;
+    if (beforeTrimmed !== "") out.push(beforeTrimmed);
+  }
+  const compacted: string[] = [];
+  for (let j = 0; j < out.length; j++) {
+    const cur = out[j]!;
+    if (
+      cur.trim().startsWith("```") &&
+      (out[j + 1] ?? "").trim() === cur.trim()
+    ) {
+      j += 1;
+      continue;
+    }
+    compacted.push(cur);
+  }
+  return compacted.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 export function formatCompletionMarkerLine(
   event: TaskCompletionEventV1,
 ): string {

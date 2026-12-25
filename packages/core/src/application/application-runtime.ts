@@ -1220,6 +1220,7 @@ export interface ApplicationRuntimeOptions {
     childOutcomes: ReadonlyArray<{
       missionIdentifier: string;
       status: "done" | "cancelled" | "blocked";
+      failureReason?: string | null;
     }>;
     projectIdentifier: string | null;
     conversationIdentifier: string | null;
@@ -1239,6 +1240,7 @@ export interface ApplicationRuntimeOptions {
     childOutcomes: ReadonlyArray<{
       missionIdentifier: string;
       status: "done" | "cancelled" | "blocked";
+      failureReason?: string | null;
     }>;
     projectIdentifier: string | null;
     conversationIdentifier: string | null;
