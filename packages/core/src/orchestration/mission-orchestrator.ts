@@ -18,6 +18,7 @@ import type { CoordinationContextDeliveryPort } from "./coordination-context-del
 // G4（第 282 轮）：公开用法生产者 + 完整用法构造 + 注入器类型。
 import { buildToolPublicDocumentation } from "../tools/tool-public-documentation-registry.js";
 import { SENSE_TOOL_DESCRIPTORS } from "../tools/sense-tools.js";
+import { PROPOSE_ENVIRONMENT_TOOL_DESCRIPTOR } from "../tools/environment-proposal-descriptor.js";
 import type { ToolPublicDocumentationRegistryEntry } from "../tools/tool-public-documentation-registry.js";
 import { buildFullDocumentation } from "../tools/tool-documentation-recall.js";
 import type { ToolDocumentationRecallInjector } from "../tools/tool-documentation-recall.js";
@@ -2112,14 +2113,28 @@ export class MissionOrchestrator {
         : this.options.delegatedToolNames !== undefined
           ? new Set(this.options.delegatedToolNames)
           : null;
+    /** V18 P1：proposeEnvironment 只对 L2 开放（L3 执行层不开放环境提案权）。 */
+    const canProposeEnvironment =
+      isDelegatingLayer && identity !== undefined && identity.hierarchyLevel === 2;
     const filteredDescriptors = isDelegatingLayer
-      ? (options.availableToolDescriptors ?? []).filter((descriptor) =>
-          readonlyNames.has(descriptor.name),
-        )
+      ? (() => {
+          const base = (options.availableToolDescriptors ?? []).filter(
+            (descriptor) =>
+              readonlyNames.has(descriptor.name) ||
+              (canProposeEnvironment && descriptor.name === "proposeEnvironment"),
+          );
+          if (
+            canProposeEnvironment &&
+            !base.some((descriptor) => descriptor.name === "proposeEnvironment")
+          ) {
+            return [...base, PROPOSE_ENVIRONMENT_TOOL_DESCRIPTOR];
+          }
+          return base;
+        })()
       : filterToolDescriptorsByAllowedNames(
           options.availableToolDescriptors ?? [],
           grantedNames === null ? null : [...grantedNames],
-        );
+        ).filter((descriptor) => descriptor.name !== "proposeEnvironment");
     const delegationDescriptor =
       isDelegatingLayer || canSpawnQuaternary
         ? {

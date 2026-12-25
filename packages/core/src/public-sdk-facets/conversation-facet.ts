@@ -11,6 +11,11 @@ import path from "node:path";
 import { AgentProfileRegistry } from "../orchestration/agent-profile-registry.js";
 import { ArtifactManifestStore } from "../orchestration/artifact-manifest-store.js";
 import { formatConversationContext } from "../orchestration/conversation-context.js";
+import {
+  buildSubordinateDispatchCorrectionPrompt,
+  evaluateSubordinateDispatchConsistency,
+  parseDelegateGroupsFromAnswer,
+} from "../orchestration/subordinate-dispatch-gate.js";
 import { stripInternalCompletionMarkers } from "../core/completion-protocol.js";
 import type { PlanningLayer } from "../orchestration/project-settings-store.js";
 import type { RunHistoryStore } from "../orchestration/run-history-store.js";
@@ -134,6 +139,7 @@ export interface ConversationFacetHost {
     readonly missionIdentifier: string;
     readonly replyText: string;
     readonly toolEvents: ReadonlyArray<ToolEvent>;
+    readonly forceBlockedReason?: string;
   }): Promise<void>;
   failMainAgentTurnMission(missionIdentifier: string, error: unknown): Promise<void>;
   interruptMainAgentTurnMission(missionIdentifier: string): Promise<void>;
@@ -146,6 +152,63 @@ export interface ConversationFacetHost {
 
 export class ConversationFacet {
   constructor(private readonly host: ConversationFacetHost) {}
+
+  private async applyCreatedSubordinateConsistencyRetry(input: {
+    readonly raw: string;
+    readonly firstOutcome: {
+      readonly groups: ReadonlyArray<DelegationGroup>;
+      readonly plainReplyText: string | null;
+      readonly toolEvents: ReadonlyArray<ToolEvent>;
+      readonly correctionDiagnostic: string | null;
+    };
+    readonly retryDecision: (correctedPrompt: string) => Promise<DecisionResult>;
+  }): Promise<{
+    readonly groups: ReadonlyArray<DelegationGroup>;
+    readonly plainReplyText: string | null;
+    readonly toolEvents: ReadonlyArray<ToolEvent>;
+    readonly correctionDiagnostic: string | null;
+  }> {
+    if (input.firstOutcome.groups.length > 0) return input.firstOutcome;
+    const initialGate = evaluateSubordinateDispatchConsistency({
+      toolEvents: input.firstOutcome.toolEvents,
+      replyText: input.firstOutcome.plainReplyText ?? input.raw,
+    });
+    if (initialGate.isAllowed) return input.firstOutcome;
+    const retryDecision = await input.retryDecision(
+      buildSubordinateDispatchCorrectionPrompt(input.firstOutcome.toolEvents),
+    );
+    const retryRaw = retryDecision.answerText.trim();
+    const retryGroups = parseDelegateGroupsFromAnswer(retryRaw) ?? [];
+    const mergedToolEvents = [...input.firstOutcome.toolEvents, ...retryDecision.toolEvents];
+    const delegatedByTool = mergedToolEvents.some(
+      (event) =>
+        event.result === "success" &&
+        (event.toolName === "agent_delegate" || event.toolName === "agent_spawn"),
+    );
+    const previousDiagnostic =
+      input.firstOutcome.correctionDiagnostic === null
+        ? ""
+        : input.firstOutcome.correctionDiagnostic + "；";
+    if (retryGroups.length > 0 || delegatedByTool) {
+      return {
+        groups: retryGroups,
+        plainReplyText: null,
+        toolEvents: mergedToolEvents,
+        correctionDiagnostic:
+          previousDiagnostic +
+          "[委派纠偏] 已创建下级但从未下派任务，已提示下派并重跑 1 次：纠偏后完成下派",
+      };
+    }
+    return {
+      groups: [],
+      plainReplyText:
+        retryRaw === "" ? (input.firstOutcome.plainReplyText ?? input.raw) : retryRaw,
+      toolEvents: mergedToolEvents,
+      correctionDiagnostic:
+        previousDiagnostic +
+        "[委派纠偏] 已创建下级但从未下派任务，已提示下派或说明理由并重跑 1 次：仍未下派，交完成门禁判定",
+    };
+  }
 
 async submitConversationTurn(input: {
     readonly sessionId: string;
@@ -364,7 +427,7 @@ async submitConversationTurn(input: {
       );
     }
     // 模型跑完工具但未给最终文本时给占位说明，不把工具结果 JSON 原样当作给用户的回复。
-    const delegationOutcome = await this.host.parseAndMaybeRetryMainAgentDelegation({
+    const delegationOutcomeBase = await this.host.parseAndMaybeRetryMainAgentDelegation({
       raw,
       firstDecision: decision,
       retryDecision: (correctedPrompt) =>
@@ -390,15 +453,51 @@ async submitConversationTurn(input: {
           },
         }),
     });
+    const delegationOutcome = await this.applyCreatedSubordinateConsistencyRetry({
+      raw,
+      firstOutcome: delegationOutcomeBase,
+      retryDecision: (correctedPrompt) =>
+        this.host.runMainAgentDecision({
+          sessionId: input.sessionId,
+          prompt: correctedPrompt,
+          ...(conversationContext === undefined ? {} : { conversationContext }),
+          ...(input.projectIdentifier === undefined
+            ? {}
+            : { projectIdentifier: input.projectIdentifier }),
+          ...(input.workspaceRootPath === undefined
+            ? {}
+            : { workspaceRootPath: input.workspaceRootPath }),
+          ...(input.conversationIdentifier === undefined
+            ? {}
+            : { conversationIdentifier: input.conversationIdentifier }),
+          ...(input.targetAgentInstanceIdentifier === undefined
+            ? {}
+            : { agentInstanceId: input.targetAgentInstanceIdentifier }),
+          planningLayer,
+          onLengthContinuationNote: (note) => {
+            lengthContinuationNotes.push(note);
+          },
+        }),
+    });
     if (delegationOutcome.groups.length === 0) {
-      const plainReplyText =
+      const plainReplyBase =
         raw === ""
           ? "已完成工具调用，详见执行过程。"
           : (delegationOutcome.plainReplyText ?? raw);
+      const subordinateGate = evaluateSubordinateDispatchConsistency({
+        toolEvents: delegationOutcome.toolEvents,
+        replyText: plainReplyBase,
+      });
+      const forceBlockedReason = subordinateGate.reason;
+      const plainReplyText =
+        forceBlockedReason === null
+          ? plainReplyBase
+          : `${plainReplyBase}\n\n${forceBlockedReason}（完成门禁已将本任务标记为 blocked，未判完成。）`;
       const reply = await this.host.submitMainAgentReply({
         sessionId: input.sessionId,
         prompt: input.prompt,
         replyText: plainReplyText,
+        ...(forceBlockedReason === null ? {} : { forceBlockedReason }),
         ...(interimReplies.length === 0 ? {} : { interimReplies }),
         ...(delegationOutcome.toolEvents.length === 0
           ? {}
@@ -664,9 +763,35 @@ async runOneMainAgentTurn(
           "主 Agent 没有返回内容。请重试；若持续为空，请检查当前模型账户是否可用。",
         );
       }
-      const delegationOutcome = await this.host.parseAndMaybeRetryMainAgentDelegation({
+      const delegationOutcomeBase = await this.host.parseAndMaybeRetryMainAgentDelegation({
         raw,
         firstDecision: decision,
+        retryDecision: (correctedPrompt) =>
+          this.host.runMainAgentDecision({
+            sessionId: input.sessionId,
+            prompt: correctedPrompt,
+            ...(conversationContext === undefined ? {} : { conversationContext }),
+            ...(input.projectIdentifier === undefined
+              ? {}
+              : { projectIdentifier: input.projectIdentifier }),
+            ...(input.workspaceRootPath === undefined
+              ? {}
+              : { workspaceRootPath: input.workspaceRootPath }),
+            ...(input.conversationIdentifier === undefined
+              ? {}
+              : { conversationIdentifier: input.conversationIdentifier }),
+            ...(input.targetAgentInstanceIdentifier === undefined
+              ? {}
+              : { agentInstanceId: input.targetAgentInstanceIdentifier }),
+            planningLayer,
+            cancellationSignal: abortController.signal,
+            onLengthContinuationNote: (note) =>
+              this.host.appendLengthContinuationRunHistory(missionIdentifier, note),
+          }),
+      });
+      const delegationOutcome = await this.applyCreatedSubordinateConsistencyRetry({
+        raw,
+        firstOutcome: delegationOutcomeBase,
         retryDecision: (correctedPrompt) =>
           this.host.runMainAgentDecision({
             sessionId: input.sessionId,
@@ -695,12 +820,23 @@ async runOneMainAgentTurn(
         groups.length === 0
           ? null
           : await this.host.dispatchMainAgentGroups(input, groups);
-      const replyText =
+      const replyBase =
         dispatched !== null
           ? dispatched.summaryText
           : raw === ""
             ? "已完成工具调用，详见执行过程。"
             : (delegationOutcome.plainReplyText ?? raw);
+      const subordinateGate = evaluateSubordinateDispatchConsistency({
+        toolEvents: delegationOutcome.toolEvents,
+        replyText: replyBase,
+        hasDispatchedGroups:
+          dispatched !== null && dispatched.childMissionIdentifiers.length > 0,
+      });
+      const forceBlockedReason = subordinateGate.reason;
+      const replyText =
+        forceBlockedReason === null
+          ? replyBase
+          : `${replyBase}\n\n${forceBlockedReason}（完成门禁已将本任务标记为 blocked，未判完成。）`;
       if (abortController.signal.aborted) {
         await this.host.interruptMainAgentTurnMission(missionIdentifier);
         return;
@@ -709,6 +845,7 @@ async runOneMainAgentTurn(
         missionIdentifier,
         replyText,
         toolEvents: delegationOutcome.toolEvents,
+        ...(forceBlockedReason === null ? {} : { forceBlockedReason }),
       });
       if (delegationOutcome.correctionDiagnostic !== null) {
         await this.host.appendDelegationCorrectionRunHistory(
@@ -852,6 +989,7 @@ async completeMainAgentTurnMission(input: {
       readonly result: "success" | "error";
       readonly outputSummary: string;
     }>;
+    readonly forceBlockedReason?: string;
   }): Promise<void> {
     if (this.host.stateDirectory === null) return;
     const { writeAtomicJson } = await import("../infra/atomic-json.js");
@@ -895,16 +1033,28 @@ async completeMainAgentTurnMission(input: {
         payloadJson: JSON.stringify({ text: input.replyText }),
       },
     });
+    const finalStatus = input.forceBlockedReason === undefined ? "done" : "blocked";
+    if (input.forceBlockedReason !== undefined) {
+      await historyStore.appendEvent({
+        missionIdentifier: input.missionIdentifier,
+        event: {
+          eventIdentifier: "main-subordinate-gate:" + input.missionIdentifier + ":" + nowIso,
+          kind: "model-note",
+          recordedAtIso: nowIso,
+          payloadJson: JSON.stringify({ text: "[完成门禁] " + input.forceBlockedReason }),
+        },
+      });
+    }
     await writeAtomicJson(summaryPath, {
       ...summary,
-      status: "done",
+      status: finalStatus,
       statusUpdatedAtIso: nowIso,
     });
-    // summary 已落 done（run-history 先于 summary 落盘）后发布主回合终态事件，供订阅方触发对账。
+    // summary 已落终态（run-history 先于 summary 落盘）后发布主回合终态事件，供订阅方触发对账。
     this.host.emit({
       eventType: "main-turn-finished",
       missionIdentifier: input.missionIdentifier,
-      status: "done",
+      status: finalStatus,
       revision: 1,
       idempotencyId: this.host.nextEventIdempotencyId(),
     });

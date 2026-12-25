@@ -334,9 +334,13 @@ describe("EXEC-01-01 权限：逐 action 映射，未登记 action 回退整工�
 
   it("目录版本随能力变化递增", () => {
     const catalog = new PermissionCapabilityCatalog();
-    expect(catalog.getCatalogVersion()).toBe(2);
+    /** SENSE-01（74f5d14d）版本 2 → 3：新增 sense.read/subscribe/manage。 */
+    expect(catalog.getCatalogVersion()).toBe(3);
     expect(catalog.getCapability("process.read")).toBeDefined();
     expect(catalog.getCapability("process.control")).toBeDefined();
+    expect(catalog.getCapability("sense.read")).toBeDefined();
+    expect(catalog.getCapability("sense.subscribe")).toBeDefined();
+    expect(catalog.getCapability("sense.manage")).toBeDefined();
   });
 });
 

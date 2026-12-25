@@ -11,6 +11,7 @@ import type { AgentIdentityProfile } from "./agent-identity-profile.js";
 import { resolveDelegatedToolScope } from "./delegated-tool-scope.js";
 import type { DelegatedThinkingIntensity } from "./delegated-tool-scope.js";
 import { toolNamesAllowedByDefault } from "./permission-tool-mapping.js";
+import { evaluateSubordinateDispatchConsistency } from "./subordinate-dispatch-gate.js";
 import {
   buildMainAgentToolDescriptors,
   createMainAgentToolPort,
@@ -678,6 +679,7 @@ export interface MainControllerOptions {
         agentInstanceIdentifier: string;
         displayName: string;
         hierarchyLevel: number;
+        parentAgentInstanceIdentifier?: string | null;
       }>
     >;
     createSecondaryAgent(input: {
@@ -3363,6 +3365,50 @@ export class MainController {
   }
 
   /**
+   * V18 P1：L1/L2「创建下级未下派」完成一致性门禁（复用本类既有 done 收口前门禁结构）。
+   * 事实来源：本 mission run-history 中成功的 createSecondaryAgent/createAgent 记录 +
+   * 已登记的委派子 mission（delegatedChildMissionIdentifiers）；有创建但零 delegate/spawn ⇒ 判不一致。
+   */
+  private async evaluateSubordinateDispatchMissionGate(
+    missionId: string,
+  ): Promise<{ readonly isAllowed: boolean; readonly reason: string | null }> {
+    const identityProfile = this.missionAgentIdentityProfiles.get(missionId) ?? null;
+    const missionLevel =
+      identityProfile?.hierarchyLevel ?? (missionId.startsWith("mission-main-") ? 1 : null);
+    if (missionLevel === null || missionLevel > 2) {
+      return { isAllowed: true, reason: null };
+    }
+    if ((this.delegatedChildMissionIdentifiers.get(missionId)?.size ?? 0) > 0) {
+      return { isAllowed: true, reason: null };
+    }
+    const historyStore = this.options.runHistoryStore;
+    if (historyStore === undefined || historyStore === null) {
+      return { isAllowed: true, reason: null };
+    }
+    const history = await historyStore.read(missionId).catch(() => null);
+    if (history === null || history.kind !== "valid") {
+      return { isAllowed: true, reason: null };
+    }
+    const toolEvents: Array<{ toolName: string; result: string }> = [];
+    for (const event of history.document.segments.flatMap((segment) => segment.events)) {
+      if (event.kind !== "tool-call") continue;
+      try {
+        const payload = JSON.parse(event.payloadJson) as { toolName?: unknown };
+        if (typeof payload.toolName === "string") {
+          toolEvents.push({ toolName: payload.toolName, result: "success" });
+        }
+      } catch {
+        continue;
+      }
+    }
+    const verdict = evaluateSubordinateDispatchConsistency({
+      toolEvents,
+      hasDispatchedGroups: false,
+    });
+    return { isAllowed: verdict.isAllowed, reason: verdict.reason };
+  }
+
+  /**
    * R86（2026-10-31）：**mission 终态单点写入**。
    *
    * 终态（done/cancelled/blocked/failed）只能由这里落库：已是终态且新状态不同 ⇒ 忽略并记录，
@@ -3385,6 +3431,20 @@ export class MainController {
         this.options.streamOutput(
           missionId,
           `[完成门禁] 声明交付目标从未成功读取/写入（${denialGate.targets.join("、")}），mission 由 done 改落 blocked。`,
+        );
+        status = "blocked";
+      }
+      const subordinateGate = await this.evaluateSubordinateDispatchMissionGate(missionId).catch(
+        () => ({ isAllowed: true, reason: null }),
+      );
+      if (!subordinateGate.isAllowed && subordinateGate.reason !== null) {
+        await this.appendDelegationLifecycleNote(
+          missionId,
+          `[完成门禁] ${subordinateGate.reason}`,
+        );
+        this.options.streamOutput(
+          missionId,
+          `[完成门禁] ${subordinateGate.reason}，mission 由 done 改落 blocked。`,
         );
         status = "blocked";
       }
@@ -6174,9 +6234,15 @@ export class MainController {
             }),
       },
     });
+    const subordinateGate = await this.evaluateSubordinateDispatchMissionGate(missionId).catch(
+      () => ({ isAllowed: true as const, reason: null }),
+    );
     return {
-      isAllowed: decision.isAllowed,
-      blockedReasons: decision.blockedReasons,
+      isAllowed: decision.isAllowed && subordinateGate.isAllowed,
+      blockedReasons:
+        subordinateGate.reason === null
+          ? decision.blockedReasons
+          : [...decision.blockedReasons, subordinateGate.reason],
       incompleteTaskIdentifiers: decision.incompleteTaskIdentifiers,
     };
   }
@@ -7628,7 +7694,8 @@ export class MainController {
         : "（B）需要项目执行：由你完成任务的完整规划；不要自己执行项目写/执行工具；" +
           "委派前必须先调用 listProjectAgents 查看项目现有次级 Agent：" +
           "有能承接的次级就把它的标识填入 targetSecondary；" +
-          "没有合适的就先调用 createSecondaryAgent 创建一个（displayName 取贴合任务的名称），" +
+          "没有合适的就先调用 createSecondaryAgent 创建一个（displayName 取贴合任务的名称），创建前先查已有下级避免重复建同级；" +
+          "一旦调用 createSecondaryAgent 创建了下级，本回合后续就必须输出 delegate JSON 把任务下派给它（只建不派将被完成门禁判不一致并阻塞为 blocked），" +
           "等工具确认创建成功后，用返回的标识作为 targetSecondary；" +
           "然后只输出一行 JSON：{\"decision\":\"delegate\",\"groups\":[{\"title\":\"任务组标题\",\"description\":\"可执行说明（含可读范围）\",\"targetSecondary\":\"次级标识\",\"assignedFileList\":[\"本组涉及的项目相对文件或目录\"],\"executionPath\":\"允许写入的项目相对目录\",\"dependsOn\":[\"依赖的产出组标题或标识（仅验收/依赖组填写）\"]}]}。" +
           "targetSecondary 禁止留空、禁止编造标识——必须来自 listProjectAgents 或 createSecondaryAgent 的真实返回；" +
@@ -7643,7 +7710,7 @@ export class MainController {
       "如果历史记录为空，就明确说你看不到此前消息，不要编造历史任务。" +
       "你可以使用主 Agent 控制面工具：listProjectAgents、createSecondaryAgent、removeSecondaryAgent、sendAgentMessage、readAgentInbox、getProjectOverview、readConversationHistory、requestCrossProjectCommunication、replyToUser；" +
       "用户明确要求创建/移除/列出/发送 Agent 消息或读取收件箱时，必须直接调用对应工具，禁止用 delegate 或任务组分代替；" +
-      "创建时从用户消息提取 displayName；工具结果确认成功后才能声称已创建。" +
+      "创建时从用户消息提取 displayName；工具结果确认成功后才能声称已创建；创建下级前先查已有下级，任务场景下创建下级后必须立即下派任务（只建不派会被完成门禁阻塞）。" +
       "全双工约定：收到需要执行或需要查证的消息时，第一轮迭代必须先调用 replyToUser 给用户一条即时应答" +
       "（说明已收到、你接下来要做什么），然后再执行后续操作；中途有阶段性进展可再用 replyToUser（kind=progress）更新；" +
       "回合末你自然输出的文本会作为本次的总结回复，不要与中途回复重复。纯问候/直接问答类消息不必调用 replyToUser。";
@@ -8142,7 +8209,21 @@ export class MainController {
               (candidate.dependsOn === undefined || candidate.dependsOn.length === 0) &&
               all.some((other, otherIndex) => otherIndex !== index && !reviewIntentPattern.test(other.description)),
           );
+          const hasNewSpawnInBatch =
+            delegateInput.spawn === true &&
+            delegateInput.tasks.some(
+              (candidate) => (candidate.targetAgentInstanceIdentifier?.trim() ?? "") === "",
+            );
+          const siblingReuseHint =
+            hasNewSpawnInBatch && delegatesAtLevel.length > 0
+              ? [
+                  `父级下已有未移除的同级 L${String(expectedChildLevel)} 下级：${delegatesAtLevel
+                    .map((entry) => `${entry.displayName}（${entry.agentInstanceIdentifier}）`)
+                    .join("、")}；建议优先 agent_delegate 或给 agent_spawn 传 targetAgentInstanceIdentifier 复用已有下级，避免同一父级重复建同级。`,
+                ]
+              : [];
           const delegationHints = [
+            ...siblingReuseHint,
             ...(mentionedUnlistedPaths.size === 0
               ? []
               : [

@@ -6,6 +6,7 @@ import { AssemblySectionChurnTracker } from "../orchestration/context-assembly-c
 import { buildProjectOverview } from "../orchestration/project-overview.js";
 import { ArtifactManifestStore, evaluateDocumentArtifactManifestGuard } from "../orchestration/artifact-manifest-store.js";
 import { EnvironmentProposalStore } from "../orchestration/environment-proposal-store.js";
+import { createApprovedEnvironmentMaterializer } from "../orchestration/approved-environment-materializer.js";
 import { TieredAuthorizationCoordinator, TieredAuthorizationStore } from "../orchestration/tiered-authorization-store.js";
 import { CentralTaskClosureService } from "../orchestration/central-task-closure-service.js";
 import { CentralTaskStore } from "../orchestration/central-task-store.js";
@@ -2137,6 +2138,10 @@ export async function createApplicationRuntime(
   const processExecutionController = new ProcessExecutionController({
     environmentRegistry: executionEnvironmentRegistry,
     store: new FileSystemProcessExecutionStore({ stateDirectory }),
+    materializeApprovedEnvironment: createApprovedEnvironmentMaterializer({
+      stateDirectory,
+      registry: executionEnvironmentRegistry,
+    }),
     sandboxBackend: sandboxExecutionBackend,
     /** EXEC-01-02：把"是否已尝试探测"传下去，区分"未装配"与"探测未命中"。 */
     isSandboxBackendDetectionAttempted: options.isSandboxBackendAutoDetected === true,
@@ -6873,6 +6878,7 @@ const controller = new MainController({
           agentInstanceIdentifier: profile.agentInstanceIdentifier,
           displayName: profile.displayName,
           hierarchyLevel: profile.hierarchyLevel,
+          parentAgentInstanceIdentifier: profile.parentAgentInstanceIdentifier,
         }));
       },
       createSecondaryAgent: async (input) => {
@@ -6892,6 +6898,7 @@ const controller = new MainController({
           agentInstanceIdentifier: record.agentInstanceIdentifier,
           displayName: record.displayName,
           hierarchyLevel: record.hierarchyLevel,
+          parentAgentInstanceIdentifier: record.parentAgentInstanceIdentifier,
         };
       },
       removeAgent: async (agentInstanceIdentifier) => {
@@ -7204,6 +7211,12 @@ const controller = new MainController({
       for (const senseToolName of SENSE_TOOL_NAMES) {
         effectiveAllowedToolNames.add(senseToolName);
       }
+      /**
+       * V18 P1：proposeEnvironment 模型可见面在 mission-orchestrator 限定 L2（L3 描述符剔除），
+       * 执行侧 executeProposeEnvironment 再按 resolveCallerHierarchyLevel 强制 L2-only；
+       * 这里放行子集使 L2 可经 PolicyWrapper（project.read 权限裁决）调用。
+       */
+      effectiveAllowedToolNames.add("proposeEnvironment");
       const senseToolHandlers = createSenseToolHandlersForCaller({
         manager: senseManager,
         callerAgentInstanceId: agentInstanceId ?? `worker:${task.id}`,

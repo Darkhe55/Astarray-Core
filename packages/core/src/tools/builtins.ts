@@ -56,6 +56,7 @@ import {
 
 import type { ArtifactManifestStore } from "../orchestration/artifact-manifest-store.js";
 import type { EnvironmentProposalStore } from "../orchestration/environment-proposal-store.js";
+import { PROPOSE_ENVIRONMENT_TOOL_DESCRIPTOR } from "./environment-proposal-descriptor.js";
 import {
   renderFileViewOutline,
   renderFileViewSummary,
@@ -639,46 +640,7 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
       },
     },
   },
-  {
-    name: "proposeEnvironment",
-    summary: "由 Agent 提交环境安装提案；只登记，不安装、不推荐版本",
-    category: "restricted",
-    toolGroup: "environment",
-    mutationKind: "none",
-    backupPolicy: "not-required",
-    authorizationPolicy: "standard",
-    supportedTaskTypes: ["data", "doc", "code"],
-    isIdempotent: false,
-    inputSchema: {
-      type: "object",
-      properties: {
-        capability: { type: "string" },
-        disclaimer: { type: "string" },
-        recommendedOptionId: { type: "string" },
-        options: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              optionId: { type: "string" },
-              summary: { type: "string" },
-              whyNow: { type: "string" },
-              packageManager: { type: "string" },
-              commands: { type: "array", items: { type: "string" } },
-              requestedVersion: { type: "string" },
-              sourceUrls: { type: "array", items: { type: "string" } },
-              license: { type: "string" },
-              downloadBytes: { type: "number" },
-              risks: { type: "array", items: { type: "string" } },
-              rollback: { type: "string" },
-            },
-            required: ["optionId", "summary", "commands", "sourceUrls"],
-          },
-        },
-      },
-      required: ["capability", "disclaimer", "options"],
-    },
-  },
+  PROPOSE_ENVIRONMENT_TOOL_DESCRIPTOR,
   {
     name: "processExecution",
     summary:
@@ -1889,6 +1851,18 @@ async function executeProposeEnvironment(
   const store = executionContext.environmentProposalStore ?? null;
   if (store === null) {
     throw new Error("proposeEnvironment 不可用：环境提案存储未装配");
+  }
+  /** V18 P1：环境提案权只对 L2 开放（L3 执行层不开放）；未装层级解析端口的纯单测不收紧。 */
+  if (executionContext.resolveCallerHierarchyLevel != null) {
+    const callerLevel = await executionContext.resolveCallerHierarchyLevel(
+      executionContext.requestingAgentInstanceId,
+    );
+    if (callerLevel !== null && callerLevel !== 2) {
+      throw new DomainError(
+        "tool-permission-denied",
+        "proposeEnvironment 仅对 L2 次级 Agent 开放：L3 执行层不开放环境提案登记。L3 遇到未登记执行环境时请把 need-environment-proposal 上报上级，由上级提案环境。",
+      );
+    }
   }
   const capability = args["capability"];
   const disclaimer = args["disclaimer"];

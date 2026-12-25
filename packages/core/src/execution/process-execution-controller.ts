@@ -196,6 +196,13 @@ export interface ProcessExecutionControllerOptions {
   }) => boolean;
   readonly nowIso?: () => string;
   readonly generateExecutionId?: () => string;
+  /**
+   * V18 P1：环境缓存未命中时尝试从「用户已批准的环境提案」幂等物化登记。
+   * 返回 true 表示环境已可查询；未装配返回 false/跳过即按原未登记错误拒绝。
+   */
+  readonly materializeApprovedEnvironment?: (
+    environmentIdentifier: string,
+  ) => Promise<boolean>;
 }
 
 export interface ProcessExecutionStartResult {
@@ -253,6 +260,9 @@ export class ProcessExecutionController {
   private readonly requireWholeStreamScan: boolean;
   private readonly outputScanAccumulatorMaximumBytes: number;
   private readonly outputScanAccumulatorByStream = new Map<string, string>();
+  private readonly materializeApprovedEnvironment:
+    | ((environmentIdentifier: string) => Promise<boolean>)
+    | null;
 
   constructor(options: ProcessExecutionControllerOptions) {
     this.environmentRegistry = options.environmentRegistry;
@@ -274,6 +284,7 @@ export class ProcessExecutionController {
     this.requireWholeStreamScan = options.requireWholeStreamScan !== false;
     this.outputScanAccumulatorMaximumBytes =
       options.outputScanAccumulatorMaximumBytes ?? 8 * 1024 * 1024;
+    this.materializeApprovedEnvironment = options.materializeApprovedEnvironment ?? null;
   }
 
   /** 后端能力探测（供装配自检与分诊使用；不启动进程）。 */
@@ -317,24 +328,31 @@ export class ProcessExecutionController {
         `当前平台没有可用的隔离执行后端：${String(capabilityFirst.reasonUnavailable ?? "未知原因")}`,
       );
     }
-    const environmentEntry = this.environmentRegistry.get(
+    let environmentEntry = this.environmentRegistry.get(
       input.request.environmentIdentifier,
     );
+    if (environmentEntry === null && this.materializeApprovedEnvironment !== null) {
+      await this.materializeApprovedEnvironment(input.request.environmentIdentifier).catch(
+        () => false,
+      );
+      environmentEntry = this.environmentRegistry.get(input.request.environmentIdentifier);
+    }
     if (environmentEntry === null) {
       /**
-       * V4-#1（2026-12-20）：报错必须**可恢复**——给出已登记环境清单与
+       * V4-#1（2026-12-20）/ V18 P1：报错必须**可恢复**——给出已登记环境清单与
        * 提案入口，否则模型只能瞎猜环境名（V4 实测猜「sandbox」连错）。
+       * L3 不开放 proposeEnvironment：携带 need-environment-proposal 标记引导上报上级。
        */
       const registeredIdentifiers = this.environmentRegistry
         .list()
         .map((entry) => entry.policy.environmentIdentifier);
       throw new DomainError(
         "execution-environment-not-found",
-        `未登记的执行环境：${input.request.environmentIdentifier}（不得临时创建环境）。` +
+        `未登记的执行环境：${input.request.environmentIdentifier}（不得临时创建环境；need-environment-proposal）。` +
           (registeredIdentifiers.length === 0
-            ? "当前没有任何已登记环境；"
+            ? "当前无任何已登记环境；"
             : `已登记环境：${registeredIdentifiers.join("、")}；`) +
-          "如需新环境，请先用 proposeEnvironment 提交环境提案（经批准后登记）再执行。",
+          "不要反复猜测环境名：L3 执行层不要自行调用 proposeEnvironment（仅 L2 开放），请把 need-environment-proposal 需求上报上级，由上级用 proposeEnvironment 提交环境提案（经用户批准并登记环境）后再重试。",
       );
     }
     const executableEntryPoint =
@@ -342,7 +360,8 @@ export class ProcessExecutionController {
     if (executableEntryPoint === undefined) {
       throw new DomainError(
         "execution-request-invalid",
-        `执行环境 ${environmentEntry.policy.environmentIdentifier} 未登记可执行标识：${input.request.executableIdentifier}`,
+        `执行环境 ${environmentEntry.policy.environmentIdentifier} 未登记可执行标识：${input.request.executableIdentifier}` +
+          `（可用可执行标识：${Object.keys(environmentEntry.policy.executableIdentifiers).join("、")}）`,
       );
     }
     this.assertWorkingDirectoryInsideInputScope(

@@ -14,6 +14,7 @@ export interface MainAgentToolPorts {
       readonly agentInstanceIdentifier: string;
       readonly displayName: string;
       readonly hierarchyLevel: number;
+      readonly parentAgentInstanceIdentifier?: string | null;
     }>
   >;
   readonly createSecondaryAgent: (input: {
@@ -23,6 +24,7 @@ export interface MainAgentToolPorts {
     readonly agentInstanceIdentifier: string;
     readonly displayName: string;
     readonly hierarchyLevel: number;
+    readonly parentAgentInstanceIdentifier?: string | null;
   }>;
   readonly removeAgent: (agentInstanceIdentifier: string) => Promise<void>;
   readonly sendMessage?: (input: {
@@ -104,7 +106,7 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
     }),
     delegateToolDescriptor(
       "createSecondaryAgent",
-      "创建一个次级 Agent（2 级），归属于当前主 Agent。",
+      "创建一个次级 Agent（2 级），归属于当前主 Agent。创建前先调用 listProjectAgents 查已有下级，避免同一父级重复建同级；创建后须立即输出 delegate JSON 把任务下派给它，只建不派将被完成门禁判不一致并阻塞为 blocked。",
       {
         type: "object",
         properties: {
@@ -324,7 +326,46 @@ export function createMainAgentToolPort(ports: MainAgentToolPorts): ToolPort {
               ? { modelIdentifier: parsed["modelIdentifier"] }
               : {}),
           });
-          return success(callId, JSON.stringify(created));
+          let siblings: ReadonlyArray<{
+            agentInstanceIdentifier: string;
+            displayName: string;
+            hierarchyLevel: number;
+          }> = [];
+          try {
+            const agents = await ports.listAgents();
+            siblings = agents
+              .filter(
+                (agent) =>
+                  agent.agentInstanceIdentifier !== created.agentInstanceIdentifier &&
+                  agent.hierarchyLevel === created.hierarchyLevel &&
+                  (agent.parentAgentInstanceIdentifier === undefined ||
+                    agent.parentAgentInstanceIdentifier === null ||
+                    created.parentAgentInstanceIdentifier === undefined ||
+                    agent.parentAgentInstanceIdentifier === created.parentAgentInstanceIdentifier),
+              )
+              .map((agent) => ({
+                agentInstanceIdentifier: agent.agentInstanceIdentifier,
+                displayName: agent.displayName,
+                hierarchyLevel: agent.hierarchyLevel,
+              }));
+          } catch {
+            siblings = [];
+          }
+          return success(
+            callId,
+            JSON.stringify({
+              ...created,
+              ...(siblings.length === 0
+                ? {}
+                : {
+                    existingSubordinates: siblings,
+                    siblingHint:
+                      "提示：当前同级下已存在未移除的同级下级（" +
+                      siblings.map((s) => `${s.displayName}（${s.agentInstanceIdentifier}）`).join("、") +
+                      "）。建议优先复用已有下级（将其标识作为 targetSecondary 下派任务），避免重复建同级；本次创建未拒绝，请记得下派任务。",
+                  }),
+            }),
+          );
         }
         if (toolName === "sendAgentMessage") {
           if (ports.sendMessage === undefined) {

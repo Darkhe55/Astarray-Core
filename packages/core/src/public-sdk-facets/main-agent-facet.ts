@@ -149,6 +149,7 @@ async submitMainAgentReply(input: {
       readonly result: "success" | "error";
       readonly outputSummary: string;
     }>;
+    readonly forceBlockedReason?: string;
   }): Promise<{ readonly missionIdentifier: string; readonly taskIdentifier: string }> {
     this.host.assertOpen();
     this.host.requireSession(input.sessionId);
@@ -167,7 +168,7 @@ async submitMainAgentReply(input: {
       mode: "assist",
       prompt: input.prompt,
       createdAtIso: nowIso,
-      status: "done",
+      status: input.forceBlockedReason === undefined ? "done" : "blocked",
       statusUpdatedAtIso: nowIso,
       /** COMM-ENVELOPE P0：主回合 mission 的 prompt 就是用户原文，来源显式落盘。 */
       origin: { kind: "user" },
@@ -210,6 +211,17 @@ async submitMainAgentReply(input: {
           kind: "model-note",
           recordedAtIso: nowIso,
           payloadJson: JSON.stringify({ text: interim.text, kind: interim.kind, interim: true }),
+        },
+      });
+    }
+    if (input.forceBlockedReason !== undefined) {
+      await historyStore.appendEvent({
+        missionIdentifier,
+        event: {
+          eventIdentifier: "main-subordinate-gate:" + missionIdentifier + ":" + nowIso,
+          kind: "model-note",
+          recordedAtIso: nowIso,
+          payloadJson: JSON.stringify({ text: "[完成门禁] " + input.forceBlockedReason }),
         },
       });
     }

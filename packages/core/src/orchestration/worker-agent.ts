@@ -320,6 +320,8 @@ export class WorkerAgent {
   private lastToolCall: { toolName: string; argumentsJson: string } | null = null;
   /** R85：最近一次工具失败的 errorCode（用于结构化失败码，成功后清空）。 */
   private lastToolFailureCode: string | null = null;
+  /** V18 P1：最近一次「未登记执行环境」证据；成功执行 processExecution 后清除。 */
+  private environmentProposalBlockReason: string | null = null;
   private readonly outputTextChunks: string[] = [];
   /** 2026-12-02：Provider 返回的推理/思考增量（与最终回复分开）。 */
   private readonly reasoningTextChunks: string[] = [];
@@ -977,7 +979,10 @@ export class WorkerAgent {
             this.lastToolFailureCode = event.errorCode ?? null;
             // ENOENT（path-not-found，下游产物尚未就绪）不推进连续失败阈值与变更未决计数；
             // 工具仍返回 error 且 tool-loop 的 onToolFailed 照常写 run-history tool-failure，boundary-denied 计数不变。
-            if (event.errorCode !== "path-not-found") {
+            if (event.errorCode === "execution-environment-not-found") {
+              this.environmentProposalBlockReason = (event.outputSummary ?? "").slice(0, 800);
+            }
+            if (event.errorCode !== "path-not-found" && event.errorCode !== "execution-environment-not-found") {
               const thresholdReached = this.options.failureCounter.recordFailure(toolName);
               if (thresholdReached) {
                 toolFailureThresholdHit.add(toolName);
@@ -988,6 +993,9 @@ export class WorkerAgent {
             }
           } else {
             this.lastToolFailureCode = null;
+            if (toolName === "processExecution") {
+              this.environmentProposalBlockReason = null;
+            }
             this.options.failureCounter.recordSuccess(toolName);
             this.unresolvedMutatingToolFailures.delete(toolName);
             /** G3（第 138 轮）：**所有**成功工具都登记（含非变更类）。 */
@@ -1031,10 +1039,13 @@ export class WorkerAgent {
              * 此时重试改变不了事实，按 blocked 明确闭合，不进入失败重试链。
              * 无证据的阻塞声明按门禁失败处理（Agent 不能仅凭自报阻塞结案）。
              */
+            const hasEnvironmentProposalBlockEvidence =
+              this.environmentProposalBlockReason !== null;
             const isBlockedWithEvidence =
               completionGateVerdict.kind === "blocked" &&
               this.attemptedMutatingTools.size > 0 &&
-              this.successfullyExecutedMutatingTools.size === 0;
+              this.successfullyExecutedMutatingTools.size === 0 ||
+              hasEnvironmentProposalBlockEvidence;
             let completionGateFailure =
               completionGateVerdict.kind === "gate-failure"
                 ? completionGateVerdict.reason
@@ -1097,7 +1108,12 @@ export class WorkerAgent {
                */
               finalReason = {
                 outcome: "blocked",
-                blockReason: completionGateVerdict.reason,
+                blockReason:
+                  hasEnvironmentProposalBlockEvidence &&
+                  !completionGateVerdict.reason.includes("need-environment-proposal")
+                    ? completionGateVerdict.reason +
+                      "\n[need-environment-proposal] 未登记执行环境，需上级 L2 通过 proposeEnvironment 提案并经用户批准登记后重试；不得由 L3 猜测环境名。"
+                    : completionGateVerdict.reason,
               };
             } else if (unresolvedMutatingTools.length > 0) {
               // 完成声明与本地工具结果不一致：写操作未成功，禁止以文本结案。
@@ -1425,6 +1441,7 @@ export function buildWorkerSystemPrompt(
           ? [
               "你是次级 Agent：默认不亲自执行；把任务细化后派给三级 Agent 并明确工具范围。先用 listProjectAgents（或身份资料中的下级列表）查已有三级下级：已有合适下级用 agent_delegate 并填它的 targetAgentInstanceIdentifier；没有合适下级或缺 target 时用 agent_spawn（可带 displayName）创建持久 L3 并派发，或给 agent_spawn 传已存在的直属 L3 target 复用。agent_delegate 只派给已存在的直属下一级，target 缺失或不存在会报错。",
               "调用 agent_delegate / agent_spawn 时，tasks 元素可带 assignedFileList（本项允许读写的项目相对文件或目录清单，前缀覆盖子目录）与 executionPath（允许写入的项目相对目录）；这两个字段会落进下级 central task 的结构化边界，按子任务实际范围显式给出，不要只写在 description 自然语言里。",
+              "环境提案由你（L2）负责：下级或自身 processExecution 因未登记执行环境上报 need-environment-proposal 时，由你用 proposeEnvironment 提交环境提案（capability/disclaimer/options；L3 不开放此工具），待用户批准并登记环境后再重派/重试；不要放任下级反复猜环境名。创建下级前先查已有下级，避免同一父级重复建同级。",
               "只有确实需要你亲自处理时，才使用只读工具核对信息；不要绕过上级直接向用户汇报。",
             ]
           : isConversationMode
@@ -1499,7 +1516,7 @@ export function buildWorkerSystemPrompt(
           "- 工具连续失败达到阈值时上报失败；任务信息不足时上报模糊；完成后上报成功摘要。",
           ...(task.toolNames.includes("processExecution")
             ? [
-                "- processExecution 的 start 需要已登记的执行环境：environmentIdentifier + executableIdentifier 都来自环境登记表，不要猜测环境名；报「未登记的执行环境」时，从错误给出的已登记列表中选择，或先用 proposeEnvironment 提案新环境（经批准登记）后再执行。",
+                "- processExecution 的 start 需要已登记的执行环境：environmentIdentifier + executableIdentifier 都来自环境登记表，严禁猜测环境名（如 default-sandbox/local-node/node）。报「未登记的执行环境」或「当前无任何已登记环境」时，不要继续猜名重试（该错误不计入连续工具失败阈值），也不要自行调用 proposeEnvironment（仅 L2 开放）；请把 need-environment-proposal 需求连同所需能力如实上报给派发你的上级（L2/任务发布者），并以阻塞说明结束本任务，待上级提案经用户批准登记环境后由上级重派。",
                 "- 执行命令非 0 时：读取 stdout/stderr，定位并修复脚本或输入，然后重跑；不要仅凭一次失败就放弃。",
                 "- 每次重跑都要说明改了什么、为什么；只有达到失败阈值或无法继续时才上报失败。",
               ]
