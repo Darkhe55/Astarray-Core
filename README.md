@@ -168,6 +168,7 @@ npm run verify:security-coverage
 
 `test` 的 `pretest` 会执行构建；`verify:security-coverage` 读取 `coverage/coverage-summary.json`，需先运行 `test:coverage` 生成覆盖率报告。打包验收以本地 tarball 的隔离安装结果为准。先确认已有依赖，不在检查中隐式安装新工具或触发真实服务。
 
+- [统一使用手册](docs/manual/README.md)：按教程、操作指南、参考手册与架构原理四象限组织的当前代码使用手册（最后核实于 2026-12-25）。
 - [开发者指南与工程规范](docs/DEVELOPER_GUIDE.md)：命名、协作、开发命令与交付要求。
 - [架构大纲](agent-main-architecture.md)、[实施计划](IMPLEMENTATION_PLAN.md)、[状态记录](PLAN_STATUS.md)。
 - [任务索引](docs/tasks/README.md)、[产品 rollout](docs/tasks/PRODUCT_INTEGRATION_ROLLOUT.md)。

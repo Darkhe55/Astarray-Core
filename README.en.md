@@ -168,6 +168,7 @@ npm run verify:security-coverage
 
 `pretest` for `test` runs a build; `verify:security-coverage` reads `coverage/coverage-summary.json`, so run `test:coverage` first to generate the coverage report. Packaging acceptance is based on isolated installation of the local tarball. Confirm existing dependencies first; do not implicitly install new tools or trigger real services during checks.
 
+- [Unified User Manual](docs/manual/README.md): User manual organized by tutorials, how-to guides, reference, and architecture & principles (verified against code on 2026-12-25).
 - [Developer guide and engineering standards](docs/DEVELOPER_GUIDE.md): naming, collaboration, development commands, and delivery requirements.
 - [Architecture outline](agent-main-architecture.md), [implementation plan](IMPLEMENTATION_PLAN.md), [status records](PLAN_STATUS.md).
 - [Task index](docs/tasks/README.md), [product rollout](docs/tasks/PRODUCT_INTEGRATION_ROLLOUT.md).
