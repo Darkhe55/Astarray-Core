@@ -132,7 +132,13 @@ export type PublicApplicationService = Pick<
   | "listPermissionToolOverview"
   | "previewToolPermission"
   | "updatePermissionToolDecision"
->;
+> & {
+  /**
+   * 用户入口文本打码（供 GUI 在自行持久化用户消息气泡前调用；原文只入内存保险库，幂等）。
+   * 用交叉类型而非 Pick<MainController> 声明，避免给核心控制器加门面专属方法。
+   */
+  maskUserIngressTextForDisplay(text: string): string;
+};
 
 /** 公开 mission 状态（SDK/CLI 共用视图）。 */
 export interface PublicMissionState {

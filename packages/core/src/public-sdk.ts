@@ -3174,6 +3174,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     });
   }
 
+  /**
+   * 公开的用户入口打码端口（供 GUI 在自行持久化用户消息气泡前调用）。
+   * 与内部 `submitConversationTurn`/`submitTask` 入口共用同一保险库与同一幂等实现；未装配时原样返回。
+   */
+  maskUserIngressTextForDisplay(text: string): string {
+    return this.maskUserIngressText(text);
+  }
+
   private userIngressPlaceholderSeq = 1_000_000;
 
   /**
