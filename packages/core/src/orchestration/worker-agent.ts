@@ -982,7 +982,25 @@ export class WorkerAgent {
             if (event.errorCode === "execution-environment-not-found") {
               this.environmentProposalBlockReason = (event.outputSummary ?? "").slice(0, 800);
             }
-            if (event.errorCode !== "path-not-found" && event.errorCode !== "execution-environment-not-found") {
+            /**
+             * V19-P1-2 失败阈值分类：
+             * - resource-already-read 是读去重时间锁的纠偏引导信号：不计连续失败阈值、不计写未决；
+             * - tool-permission-denied 是安全门禁预期拒绝：不计「工具故障」阈值；但写类工具被它拒绝
+             *   仍未写成功，仍记入 unresolvedMutatingToolFailures 让完成门禁拦截文本假完成；
+             * - path-not-found / execution-environment-not-found 维持既有豁免。
+             * 豁免死循环有界性：所有豁免结果仍照常作为工具 error 进入 tool-loop 事件流（run-history
+             * tool-failure 与 lastToolFailureCode 照旧），循环总轮次受 maxLoopIterations 硬上限收敛，
+             * 早停/无进展观测守卫与读去重锁自身的窗口提示也继续生效。
+             */
+            if (event.errorCode === "tool-permission-denied") {
+              if (MUTATING_TOOL_NAMES.has(toolName)) {
+                this.unresolvedMutatingToolFailures.add(toolName);
+              }
+            } else if (
+              event.errorCode !== "path-not-found" &&
+              event.errorCode !== "execution-environment-not-found" &&
+              event.errorCode !== "resource-already-read"
+            ) {
               const thresholdReached = this.options.failureCounter.recordFailure(toolName);
               if (thresholdReached) {
                 toolFailureThresholdHit.add(toolName);

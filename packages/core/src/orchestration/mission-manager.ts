@@ -34,6 +34,9 @@ export interface MissionSummary {
   prompt: string;
   createdAtIso: string;
   status: "running" | "done" | "cancelled" | "blocked";
+  /** 终态失败/阻塞原因（仅 blocked 终态收口写入；旧摘要可无此字段）。 */
+  failureReason?: string;
+  blockReason?: string;
   /**
    * COMM-ENVELOPE P0（2026-12-17）：该 mission 的**真实来源**。
    *
@@ -270,6 +273,7 @@ export class MissionManager {
   async updateMissionStatus(
     missionId: string,
     status: MissionSummary["status"],
+    extraFields?: { readonly failureReason?: string; readonly blockReason?: string },
   ): Promise<void> {
     /**
      * R89（2026-11-01）：**终态写入追踪**（诊断开关，缺省关闭）。
@@ -293,6 +297,12 @@ export class MissionManager {
       await writeAtomicJson(this.summaryFilePath(missionId), {
         ...summary,
         status,
+        ...(extraFields?.failureReason !== undefined
+          ? { failureReason: extraFields.failureReason }
+          : {}),
+        ...(extraFields?.blockReason !== undefined
+          ? { blockReason: extraFields.blockReason }
+          : {}),
         /** RESUME-02：记录状态变更时刻（同一 mission 多次中断据此区分）。 */
         statusUpdatedAtIso: new Date().toISOString(),
       });

@@ -3125,7 +3125,46 @@ export class MainController {
     return baseline;
   }
 
-  /** 修复 7：机器提取子 mission 最后失败原因（summary 失败字段 → task-chain failureReason → run-history 末条 tool-failure），取不到返回 null 不编造。 */
+  /** V19-P1-2：倒序取最后一条带 terminalFailure: true 结构化标记的 model-note 终态原因（不靠中文正则匹配）。 */
+  private findLastTerminalFailureReasonInEvents(
+    events: ReadonlyArray<{ readonly kind: string; readonly payloadJson: string }>,
+  ): string | null {
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const event = events[i]!;
+      if (event.kind !== "model-note") continue;
+      try {
+        const payload = JSON.parse(event.payloadJson) as {
+          terminalFailure?: unknown;
+          failureReason?: unknown;
+          text?: unknown;
+        };
+        if (payload.terminalFailure !== true) continue;
+        const raw =
+          typeof payload.failureReason === "string" && payload.failureReason.trim() !== ""
+            ? payload.failureReason
+            : typeof payload.text === "string"
+              ? payload.text
+              : "";
+        if (raw.trim() !== "") return raw.trim();
+      } catch {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  private async readLastTerminalFailureReasonFromHistory(
+    missionId: string,
+  ): Promise<string | null> {
+    const store = this.options.runHistoryStore;
+    if (store === null || store === undefined) return null;
+    const history = await store.read(missionId).catch(() => null);
+    if (history === null || history.kind !== "valid") return null;
+    const events = history.document.segments.flatMap((segment) => segment.events);
+    return this.findLastTerminalFailureReasonInEvents(events);
+  }
+
+  /** 修复 7 + V19-P1-2：机器提取子 mission 最后失败原因（summary 失败字段 → task-chain failureReason → run-history 末条 terminalFailure model-note → 末条 tool-failure），取不到返回 null 不编造。 */
   private async extractChildFailureReason(
     childMissionIdentifier: string,
     childStatus: "done" | "cancelled" | "blocked",
@@ -3169,9 +3208,13 @@ export class MainController {
         .read(childMissionIdentifier, { preserveProtocolMarkers: true })
         .catch(() => null);
       if (history !== null && history.kind === "valid") {
-        const toolFailures = history.document.segments
-          .flatMap((segment) => segment.events)
-          .filter((event) => event.kind === "tool-failure");
+        const events = history.document.segments.flatMap((segment) => segment.events);
+        const terminalNoteReason = this.findLastTerminalFailureReasonInEvents(events);
+        if (terminalNoteReason !== null) {
+          const clipped = clipReason(terminalNoteReason);
+          if (clipped !== null) return clipped;
+        }
+        const toolFailures = events.filter((event) => event.kind === "tool-failure");
         const last = toolFailures.at(-1);
         if (last !== undefined) {
           try {
@@ -3504,7 +3547,13 @@ export class MainController {
       );
       return;
     }
-    await this.options.missionManager.updateMissionStatus(missionId, status);
+    const terminalReason =
+      status === "blocked" ? await this.readLastTerminalFailureReasonFromHistory(missionId) : null;
+    await this.options.missionManager.updateMissionStatus(
+      missionId,
+      status,
+      terminalReason === null ? undefined : { failureReason: terminalReason, blockReason: terminalReason },
+    );
     if (status === "blocked") {
       await this.cleanupSmallTmpPlaceholdersForBlockedMission(missionId).catch(() => undefined);
     }

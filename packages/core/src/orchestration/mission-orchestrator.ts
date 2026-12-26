@@ -2908,6 +2908,7 @@ export class MissionOrchestrator {
           const filterMessage =
             `任务 ${taskId} 供应商内容过滤中断（非任务本身失败，不计入任务失败阈值，不自动重试同一提示词）：` +
             outcome.failureReason;
+          this.lastTerminalFailureReason = filterMessage;
           this.options.onUserEscalation(filterMessage);
           await this.finishMission("blocked");
           return { status: "blocked", reason: filterMessage };
@@ -2957,10 +2958,12 @@ export class MissionOrchestrator {
           } catch {
             // 目标暂停落盘失败不得阻塞停止
           }
+          this.lastTerminalFailureReason = outcome.failureReason;
           await this.finishMission("blocked");
           return { status: "failed", reason: outcome.failureReason };
         }
         this.hasFailedTask = true;
+        this.lastTerminalFailureReason = outcome.failureReason;
         await this.dagScheduler.finishTask(taskId, "failed", null);
         this.options.onUserEscalation(
           `任务 ${taskId} 失败：${outcome.failureReason}（状态：${outcome.stateSummary}）`,
@@ -3009,6 +3012,7 @@ export class MissionOrchestrator {
          * 明确闭合为 blocked（**不进入**失败重试链/早停续跑——重试改变不了
          * 「写类工具全部被拒」的事实），交由人工/上级处理。
          */
+        this.lastTerminalFailureReason = outcome.blockReason;
         await this.dagScheduler.blockTaskForHumanDecision(taskId);
         this.options.onUserEscalation(
           `任务 ${taskId} 阻塞待人工处理：${outcome.blockReason}`,
@@ -3156,6 +3160,8 @@ export class MissionOrchestrator {
 
   /** R85：是否已经收口（防止后续 "cancelled" 覆盖已定的 blocked/done）。 */
   private isMissionFinished = false;
+  /** V19-P1-2：最近一次终态失败/阻塞原因（finishMission("blocked") 时落 summary 与 terminalFailure model-note）。 */
+  private lastTerminalFailureReason: string | null = null;
 
   private async finishMission(status: "done" | "cancelled" | "blocked"): Promise<void> {
     if (process.env.ASTARRAY_TRACE_MISSION_STATUS === "1") {
@@ -3214,6 +3220,29 @@ export class MissionOrchestrator {
         this.options.onUserEscalation(
           `Git 集成收尾失败: ${(error as Error).message}`,
         );
+      }
+    }
+    if (status === "blocked" && this.lastTerminalFailureReason !== null) {
+      const historyStore = this.options.workerFactories.runHistoryStore ?? null;
+      if (historyStore !== null) {
+        const nowIso = new Date().toISOString();
+        await historyStore
+          .appendEvent({
+            missionIdentifier: this.options.missionId,
+            event: {
+              eventIdentifier:
+                "terminal-failure:" + this.options.missionId + ":" + randomUUID().slice(0, 8),
+              kind: "model-note",
+              recordedAtIso: nowIso,
+              payloadJson: JSON.stringify({
+                text: this.lastTerminalFailureReason,
+                failureReason: this.lastTerminalFailureReason,
+                terminalFailure: true,
+                missionId: this.options.missionId,
+              }),
+            },
+          })
+          .catch(() => undefined);
       }
     }
     await this.options.onMissionFinished(status);
