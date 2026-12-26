@@ -19,6 +19,7 @@ import { DomainError } from "../core/errors.js";
 import {
   scanSensitiveContent,
 } from "../tools/sensitive-content-scan-contract.js";
+import { parseSensitivePlaceholders } from "../tools/sensitive-placeholder-masking.js";
 import type { SensitiveScanResult } from "../tools/sensitive-content-scan-contract.js";
 
 export type ProviderEgressScanMode = "off" | "record" | "block";
@@ -82,6 +83,8 @@ export interface ProviderEgressScanRecord {
   readonly requestBodyByteCount: number;
   readonly scannedByteCount: number;
   readonly didBlock: boolean;
+  /** 本次扫描前豁免（替换为惰性哨兵）的合法敏感占位符数量；clean 直接返回 null 时不产出本记录。 */
+  readonly exemptedPlaceholderCount: number;
 }
 
 export interface ProviderEgressScanOptions {
@@ -107,6 +110,35 @@ export function clearProviderEgressScanRecords(): void {
 }
 
 /**
+ * V19-P0-1：出站扫描只读不改写，因此只对**送给检测器的副本**做占位符豁免。
+ *
+ * 合法 `[[SECRET:<rule>:<n>]]` 占位符本身不含秘密，但其中的 `SECRET:<规则名>` 文本
+ * 可能误命中 `secret:xxx` 赋值规则；把合法占位符换成惰性哨兵 `【已打码】`（中文不在规则字符类内、
+ * 不含 secret/token/password 关键字），残缺/非法规格占位符不匹配 `parseSensitivePlaceholders`，
+ * 原样保留在文本片段中照常扫描（fail-closed）。
+ */
+export function buildProviderEgressScanSanitizedInput(requestBodyJson: string): {
+  readonly content: string;
+  readonly exemptedPlaceholderCount: number;
+} {
+  const segments = parseSensitivePlaceholders(requestBodyJson);
+  let exemptedPlaceholderCount = 0;
+  const parts: string[] = [];
+  for (const segment of segments) {
+    if (segment.kind === "placeholder") {
+      exemptedPlaceholderCount += 1;
+      parts.push("【已打码】");
+    } else {
+      parts.push(segment.text);
+    }
+  }
+  if (exemptedPlaceholderCount === 0) {
+    return { content: requestBodyJson, exemptedPlaceholderCount: 0 };
+  }
+  return { content: parts.join(""), exemptedPlaceholderCount };
+}
+
+/**
  * 在发送前扫描请求体。
  *
  * 返回 `null` 表示放行；`block` 模式命中时抛错（**不发送**）。
@@ -120,7 +152,9 @@ export function applyProviderEgressScan(input: {
   if (mode === "off") {
     return null;
   }
-  const scanResult = scanSensitiveContent({ content: input.requestBodyJson });
+  const { content: scanContent, exemptedPlaceholderCount } =
+    buildProviderEgressScanSanitizedInput(input.requestBodyJson);
+  const scanResult = scanSensitiveContent({ content: scanContent });
   if (scanResult.outcome === "clean") {
     return null;
   }
@@ -134,6 +168,7 @@ export function applyProviderEgressScan(input: {
     requestBodyByteCount: scanResult.totalByteCount,
     scannedByteCount: scanResult.scannedByteCount,
     didBlock: mode === "block",
+    exemptedPlaceholderCount,
   };
   providerEgressScanRecords.push(record);
   if (providerEgressScanRecords.length > MAXIMUM_PROVIDER_EGRESS_SCAN_RECORDS) {
