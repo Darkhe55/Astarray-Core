@@ -6,6 +6,22 @@
  */
 import type { MainAgentFacet } from "./main-agent-facet.js";
 
+/**
+ * V19-P0-2：显式「创建次级」捷径只接纯创建命令。
+ * 剥离名称说明、创建动词、层级/工具名、量词、礼貌前缀与空白标点后仍有剩余 ⇒ 视为携带任务内容。
+ */
+function isPureSecondaryCreationCommand(text: string): boolean {
+  const remainder = text
+    .replace(/(?:名字叫|名称[:：=]?|叫)\s*[^\s，。]+/g, "")
+    .replace(/创建|新建|添加/g, "")
+    .replace(/次级/g, "")
+    .replace(/agent/gi, "")
+    .replace(/请帮我|麻烦你|帮我|给我|替我|麻烦|请/g, "")
+    .replace(/一名|一位|一个|个|一/g, "")
+    .replace(/[\s，。,.、：:;；!！?？（）()【】"“”'‘’]+/g, "");
+  return remainder === "";
+}
+
 type ReplyInput = Parameters<MainAgentFacet["submitMainAgentReply"]>[0];
 type ReplyResult = Awaited<ReturnType<MainAgentFacet["submitMainAgentReply"]>>;
 
@@ -145,8 +161,13 @@ async tryExplicitMainAgentCommand(input: {
       );
     }
     if (/创建|新建|添加/.test(text) && /agent|次级/i.test(text)) {
+      if (!isPureSecondaryCreationCommand(text)) return null;
       const nameMatch = text.match(/(?:名字叫|名称[:：=]?|叫)\s*([^\s，。]+)/);
-      const displayName = nameMatch?.[1]?.trim() || "新次级";
+      const rawDisplayName = nameMatch?.[1]?.trim() || "";
+      const displayName =
+        rawDisplayName.replace(/^(.+?)\s*的(?:次级\s*)?agent$/iu, "$1").trim() ||
+        rawDisplayName ||
+        "新次级";
       const created = await this.host.createSecondaryAgentDirect({
         sessionId: input.sessionId,
         ...(input.projectIdentifier === undefined
