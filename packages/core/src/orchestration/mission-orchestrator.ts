@@ -409,6 +409,8 @@ export interface MissionOrchestratorOptions {
         readonly targetAgentInstanceIdentifier?: string;
         /** agent_spawn 新建持久下级时的显示名称（可选）。 */
         readonly displayName?: string;
+        /** agent_spawn 新建持久下级时显式指定的模型标识（可选；缺省继承上级模型，受层级可用列表约束）。 */
+        readonly modelIdentifier?: string;
         readonly allowedToolNames?: ReadonlyArray<string>;
         /** 2026-12-15（P4）：上级按子任务难度自分配的思考强度（缺省 standard）。 */
         readonly thinkingIntensity?: DelegatedThinkingIntensity;
@@ -2203,7 +2205,7 @@ export class MissionOrchestrator {
               ...delegationDescriptor,
               name: "agent_spawn",
               summary:
-                "创建持久下级并派发任务（或复用已存在的直属下一级）：不传 targetAgentInstanceIdentifier 时新建持久下级（parent=自己，可给 displayName）并派发；传已存在的直属下一级 target 时复用该下级并派发。",
+                "创建持久下级并派发任务（或复用已存在的直属下一级）：不传 targetAgentInstanceIdentifier 时新建持久下级（parent=自己，可给 displayName）并派发；传已存在的直属下一级 target 时复用该下级并派发。新建下级模型缺省继承上级模型，可给 modelIdentifier 显式指定（受该层级可用模型列表约束）。",
               inputSchema: {
                 ...delegationDescriptor.inputSchema,
                 properties: {
@@ -2217,6 +2219,11 @@ export class MissionOrchestrator {
                         displayName: {
                           type: "string",
                           description: "新建持久下级时的显示名称（可选；省略时从 description 生成；仅新建时生效）。",
+                        },
+                        modelIdentifier: {
+                          type: "string",
+                          minLength: 1,
+                          description: "新建持久下级时显式指定的模型标识（可选，非空字符串；缺省继承上级模型，受该层级可用模型列表约束；仅新建时生效）。",
                         },
                       },
                     },
@@ -2304,9 +2311,31 @@ export class MissionOrchestrator {
                     readableFileList?: unknown;
                     executionPath?: unknown;
                     displayName?: unknown;
+                    modelIdentifier?: unknown;
                   }>;
                 };
-                const tasks = (Array.isArray(parsed.tasks) ? parsed.tasks : [])
+                const rawTasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
+                if (
+                  toolName === "agent_spawn" &&
+                  rawTasks.some(
+                    (task) =>
+                      task !== null &&
+                      typeof task === "object" &&
+                      task.modelIdentifier !== undefined &&
+                      (typeof task.modelIdentifier !== "string" ||
+                        task.modelIdentifier.trim() === ""),
+                  )
+                ) {
+                  return {
+                    kind: "error" as const,
+                    callId,
+                    errorCode: "delegate-model-identifier-invalid",
+                    errorMessage:
+                      "agent_spawn 的 modelIdentifier 必须是非空字符串（trim 后非空）；缺省继承上级模型时请省略该字段。",
+                    isIdempotencyConfirmed: true,
+                  };
+                }
+                const tasks = rawTasks
                   .filter(
                     (task): task is {
                       description: string;
@@ -2318,6 +2347,7 @@ export class MissionOrchestrator {
                       readableFileList?: unknown;
                       executionPath?: unknown;
                       displayName?: unknown;
+                      modelIdentifier?: unknown;
                     } =>
                       typeof task.description === "string" && task.description.trim() !== "",
                   )
@@ -2369,6 +2399,11 @@ export class MissionOrchestrator {
                         : {}),
                       ...(typeof task.displayName === "string" && task.displayName.trim() !== ""
                         ? { displayName: task.displayName.trim() }
+                        : {}),
+                      ...(toolName === "agent_spawn" &&
+                      typeof task.modelIdentifier === "string" &&
+                      task.modelIdentifier.trim() !== ""
+                        ? { modelIdentifier: task.modelIdentifier.trim() }
                         : {}),
                     };
                   });

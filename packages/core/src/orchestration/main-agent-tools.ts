@@ -106,12 +106,15 @@ export function buildMainAgentToolDescriptors(): ReadonlyArray<ToolDescriptor> {
     }),
     delegateToolDescriptor(
       "createSecondaryAgent",
-      "创建一个次级 Agent（2 级），归属于当前主 Agent。创建前先调用 listProjectAgents 查已有下级，避免同一父级重复建同级；创建后须立即输出 delegate JSON 把任务下派给它，只建不派将被完成门禁判不一致并阻塞为 blocked。",
+      "创建一个次级 Agent（2 级），归属于当前主 Agent。创建前先调用 listProjectAgents 查已有下级，避免同一父级重复建同级；创建后须立即输出 delegate JSON 把任务下派给它，只建不派将被完成门禁判不一致并阻塞为 blocked。模型缺省继承上级模型，可用 modelIdentifier 显式指定（受 L2 可用模型列表约束）。",
       {
         type: "object",
         properties: {
           displayName: { type: "string" },
-          modelIdentifier: { type: "string" },
+          modelIdentifier: {
+            type: "string",
+            description: "可选：显式指定新建 L2 的模型标识（非空字符串）；省略时继承上级模型，受 L2 可用模型列表约束。",
+          },
         },
         required: ["displayName"],
       },

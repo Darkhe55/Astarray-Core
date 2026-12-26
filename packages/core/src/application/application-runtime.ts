@@ -951,6 +951,17 @@ export interface ApplicationRuntimeOptions {
     sessionIdentifier: string | null;
     agentInstanceId: string | null;
   }) => Promise<MissionRuntimeLease | null>;
+  /**
+   * V19-P1-1：显式指定下级模型时的层级可用模型列表解析（可选；支持同步或异步返回）。
+   * 返回 null/undefined/空数组 ⇒ 未配置列表不加约束；仅显式给 modelIdentifier 时校验，继承路径不校验。
+   */
+  readonly resolveLevelAllowedModels?: (
+    hierarchyLevel: number,
+  ) =>
+    | Promise<readonly string[] | null | undefined>
+    | readonly string[]
+    | null
+    | undefined;
   mode: "ponder" | "assist" | "devolve";
   /**
    * EXEC-01-04：受控执行后端（缺省 `null` ⇒ 一律 `execution-backend-unsupported`）。
@@ -1376,6 +1387,23 @@ function deriveMainAgentInstanceIdFromStateDirectory(stateDirectory: string): st
     .update(path.resolve(stateDirectory))
     .digest("hex");
   return `main-${pathDigest.slice(0, 8)}`;
+}
+
+/** V19-P1-1：仅显式指定模型时按层级可用列表校验；列表未配置（null/空）不加约束。 */
+async function assertSubordinateModelAllowed(
+  resolveAllowed: ApplicationRuntimeOptions["resolveLevelAllowedModels"],
+  hierarchyLevel: number,
+  explicitModelIdentifier: string,
+): Promise<void> {
+  if (resolveAllowed === undefined) return;
+  const allowed = await resolveAllowed(hierarchyLevel);
+  if (allowed == null || allowed.length === 0) return;
+  if (!allowed.includes(explicitModelIdentifier)) {
+    throw new DomainError(
+      "model-selection-blocked",
+      `层级 L${String(hierarchyLevel)} 不允许显式指定模型 ${explicitModelIdentifier}（不在该层级可用模型列表内）。可用模型：${allowed.join("、")}。`,
+    );
+  }
 }
 
 export async function createApplicationRuntime(
@@ -6742,6 +6770,17 @@ const controller = new MainController({
           "委派链最深四级，拒绝创建五级或更深下级。",
         );
       }
+      const explicitModel =
+        typeof input.modelIdentifier === "string" && input.modelIdentifier.trim() !== ""
+          ? input.modelIdentifier.trim()
+          : null;
+      if (explicitModel !== null) {
+        await assertSubordinateModelAllowed(
+          options.resolveLevelAllowedModels,
+          childLevel,
+          explicitModel,
+        );
+      }
       const agentInstanceIdentifier = "agent-" + randomUUID().slice(0, 8);
       const record = await agentProfileRegistry.register({
         agentInstanceIdentifier,
@@ -6749,7 +6788,7 @@ const controller = new MainController({
         displayName: input.displayName.trim() || `L${String(childLevel)} 下级`,
         hierarchyLevel: childLevel,
         parentAgentInstanceIdentifier: input.parentAgentInstanceIdentifier,
-        modelIdentifier: parentProfile.modelIdentifier ?? null,
+        modelIdentifier: explicitModel ?? parentProfile.modelIdentifier ?? null,
       });
       await agentCreationRegistry.registerCreatedAgent({
         agentInstanceId: record.agentInstanceIdentifier,
@@ -6914,13 +6953,27 @@ const controller = new MainController({
         }));
       },
       createSecondaryAgent: async (input) => {
+        const parentProfile = await agentProfileRegistry.get(
+          input.parentAgentInstanceIdentifier,
+        );
+        const explicitModel =
+          typeof input.modelIdentifier === "string" && input.modelIdentifier.trim() !== ""
+            ? input.modelIdentifier.trim()
+            : null;
+        if (explicitModel !== null) {
+          await assertSubordinateModelAllowed(
+            options.resolveLevelAllowedModels,
+            2,
+            explicitModel,
+          );
+        }
         const record = await agentProfileRegistry.register({
           agentInstanceIdentifier: input.agentInstanceIdentifier,
           projectIdentifier: input.projectIdentifier ?? null,
           displayName: input.displayName,
           hierarchyLevel: 2,
           parentAgentInstanceIdentifier: input.parentAgentInstanceIdentifier,
-          modelIdentifier: input.modelIdentifier ?? null,
+          modelIdentifier: explicitModel ?? parentProfile?.modelIdentifier ?? null,
         });
         await agentCreationRegistry.registerCreatedAgent({
           agentInstanceId: record.agentInstanceIdentifier,

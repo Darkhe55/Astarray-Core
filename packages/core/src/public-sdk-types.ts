@@ -534,6 +534,17 @@ export interface PublicApplicationOptions {
     maxOutputTokens?: number;
     allowedModelIdentifiers?: string[];
   }>;
+  /**
+   * V19-P1-1：各层级显式指定下级模型时的可用模型列表解析（可选）。
+   * 返回 null/undefined/空数组 ⇒ 未配置列表不加约束；仅显式给 modelIdentifier 时校验，继承路径不校验。
+   */
+  readonly resolveLevelAllowedModels?: (
+    hierarchyLevel: number,
+  ) =>
+    | Promise<readonly string[] | null | undefined>
+    | readonly string[]
+    | null
+    | undefined;
   /** Provider 运行时注册表（嵌入方注入；runtime=provider 且未提供则稳定失败）。 */
   providerRuntimeRegistry?: ProviderRuntimeRegistry;
   /**

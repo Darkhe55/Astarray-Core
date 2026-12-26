@@ -665,6 +665,7 @@ export interface MainControllerOptions {
   spawnSubordinateAgent?: (input: {
     readonly parentAgentInstanceIdentifier: string;
     readonly displayName: string;
+    readonly modelIdentifier?: string;
     readonly projectIdentifier?: string;
   }) => Promise<{
     readonly agentInstanceIdentifier: string;
@@ -7723,7 +7724,7 @@ export class MainController {
           "委派前必须先调用 listProjectAgents 查看项目现有次级 Agent：" +
           "有能承接的次级就把它的标识填入 targetSecondary；" +
           "没有合适的就先调用 createSecondaryAgent 创建一个（displayName 取贴合任务的名称），创建前先查已有下级避免重复建同级；" +
-          "一旦调用 createSecondaryAgent 创建了下级，本回合后续就必须输出 delegate JSON 把任务下派给它（只建不派将被完成门禁判不一致并阻塞为 blocked），" +
+          "一旦调用 createSecondaryAgent 创建了下级，本回合后续就必须输出 delegate JSON 把任务下派给它（只建不派将被完成门禁判不一致并阻塞为 blocked），新建下级模型缺省继承你的模型（也可给 modelIdentifier 显式指定，受 L2 可用模型列表约束），" +
           "等工具确认创建成功后，用返回的标识作为 targetSecondary；" +
           "然后只输出一行 JSON：{\"decision\":\"delegate\",\"groups\":[{\"title\":\"任务组标题\",\"description\":\"可执行说明（含可读范围）\",\"targetSecondary\":\"次级标识\",\"assignedFileList\":[\"本组涉及的项目相对文件或目录\"],\"executionPath\":\"允许写入的项目相对目录\",\"dependsOn\":[\"依赖的产出组标题或标识（仅验收/依赖组填写）\"]}]}。" +
           "targetSecondary 禁止留空、禁止编造标识——必须来自 listProjectAgents 或 createSecondaryAgent 的真实返回；" +
@@ -8092,6 +8093,9 @@ export class MainController {
                 const spawned = await this.options.spawnSubordinateAgent({
                   parentAgentInstanceIdentifier: delegatorId,
                   displayName,
+                  ...(task.modelIdentifier !== undefined
+                    ? { modelIdentifier: task.modelIdentifier }
+                    : {}),
                   ...(this.missionProjectIdentifiers.get(missionId) === undefined
                     ? {}
                     : { projectIdentifier: this.missionProjectIdentifiers.get(missionId) as string }),

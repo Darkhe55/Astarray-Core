@@ -2507,6 +2507,10 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(options.webSearchApiKeyResolver === undefined
         ? {}
         : { webSearchApiKeyResolver: options.webSearchApiKeyResolver }),
+      /** V19-P1-1：层级可用模型列表解析端口透传（缺省不约束）。 */
+      ...(options.resolveLevelAllowedModels === undefined
+        ? {}
+        : { resolveLevelAllowedModels: options.resolveLevelAllowedModels }),
       /** 2026-12-21（13.5 多路径做实）：项目全部文件夹根由宿主端口给出，核心不读 GUI 存储。 */
       ...(options.projectWorkspaceRootsProvider === undefined
         ? {}

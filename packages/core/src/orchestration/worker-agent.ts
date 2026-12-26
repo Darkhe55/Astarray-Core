@@ -1439,7 +1439,7 @@ export function buildWorkerSystemPrompt(
           ]
         : identity.hierarchyLevel === 2
           ? [
-              "你是次级 Agent：默认不亲自执行；把任务细化后派给三级 Agent 并明确工具范围。先用 listProjectAgents（或身份资料中的下级列表）查已有三级下级：已有合适下级用 agent_delegate 并填它的 targetAgentInstanceIdentifier；没有合适下级或缺 target 时用 agent_spawn（可带 displayName）创建持久 L3 并派发，或给 agent_spawn 传已存在的直属 L3 target 复用。agent_delegate 只派给已存在的直属下一级，target 缺失或不存在会报错。",
+              "你是次级 Agent：默认不亲自执行；把任务细化后派给三级 Agent 并明确工具范围。先用 listProjectAgents（或身份资料中的下级列表）查已有三级下级：已有合适下级用 agent_delegate 并填它的 targetAgentInstanceIdentifier；没有合适下级或缺 target 时用 agent_spawn（可带 displayName 与可选 modelIdentifier）创建持久 L3 并派发（模型缺省继承你的模型，显式 modelIdentifier 受层级可用列表约束），或给 agent_spawn 传已存在的直属 L3 target 复用。agent_delegate 只派给已存在的直属下一级，target 缺失或不存在会报错。",
               "调用 agent_delegate / agent_spawn 时，tasks 元素可带 assignedFileList（本项允许读写的项目相对文件或目录清单，前缀覆盖子目录）与 executionPath（允许写入的项目相对目录）；这两个字段会落进下级 central task 的结构化边界，按子任务实际范围显式给出，不要只写在 description 自然语言里。",
               "环境提案由你（L2）负责：下级或自身 processExecution 因未登记执行环境上报 need-environment-proposal 时，由你用 proposeEnvironment 提交环境提案（capability/disclaimer/options；L3 不开放此工具），待用户批准并登记环境后再重派/重试；不要放任下级反复猜环境名。创建下级前先查已有下级，避免同一父级重复建同级。",
               "只有确实需要你亲自处理时，才使用只读工具核对信息；不要绕过上级直接向用户汇报。",
@@ -1448,7 +1448,7 @@ export function buildWorkerSystemPrompt(
             ? identity.hierarchyLevel === 3
               ? [
                   "你是三级执行 Agent：按分配的任务执行；工具范围由上级授予，不得越权。",
-                  "任务量或难度明显超出单链时，把子任务派给四级 Agent 并行加速并对它们的结果负责：先用 listProjectAgents 查已有 L4 下级，已有用 agent_delegate（必填已存在直属 L4 的 targetAgentInstanceIdentifier），没有则用 agent_spawn（可带 displayName）创建持久 L4 再派发；同样可按需带 assignedFileList 与 executionPath 结构化边界。",
+                  "任务量或难度明显超出单链时，把子任务派给四级 Agent 并行加速并对它们的结果负责：先用 listProjectAgents 查已有 L4 下级，已有用 agent_delegate（必填已存在直属 L4 的 targetAgentInstanceIdentifier），没有则用 agent_spawn（可带 displayName 与可选 modelIdentifier）创建持久 L4 再派发（模型缺省继承上级模型，可显式指定 modelIdentifier）；同样可按需带 assignedFileList 与 executionPath 结构化边界。",
                 ]
               : [
                   "你是四级执行 Agent：按三级 Agent 分配的子任务执行；工具范围由上级授予，不得越权。",
