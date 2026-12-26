@@ -20,6 +20,7 @@ import { readDiagnosticPageFromFile } from "./diagnostic-event-page-reader.js";
 import path from "node:path";
 
 import { selectCredentialMaskingRules } from "../tools/credential-detector-registry.js";
+import { parseSensitivePlaceholders } from "../tools/sensitive-placeholder-masking.js";
 
 export type DiagnosticEventClassification =
   | "deterministic-fact"
@@ -63,7 +64,7 @@ const DIAGNOSTIC_FILE_NAME = "events.jsonl";
  * 脱敏（反例②）：把常见凭据样式替换为 [REDACTED]。
  * 只做**文本级**替换，不改动错误码与结构；宁可多脱敏，不可漏泄。
  */
-export function redactSensitiveText(text: string): string {
+function redactPlainTextSegment(text: string): string {
   /**
    * HISTORY-01（2026-11-09）：**先走单一凭据目录**（`credential-detector-registry`）。
    *
@@ -81,6 +82,23 @@ export function redactSensitiveText(text: string): string {
     .replace(/\bsk-[A-Za-z0-9._-]{8,}/g, "[REDACTED]")
     // 长随机串（≥32 位字母数字组合）按凭据处理
     .replace(/\b[A-Za-z0-9]{32,}\b/g, "[REDACTED]");
+}
+
+export function redactSensitiveText(text: string): string {
+  /**
+   * V19-P1-3：先用单一权威语法拆出合法 `[[SECRET:<rule>:<n>]]` 占位符片段原样保留，
+   * 只对纯文本片段应用既有脱敏规则——否则 `SECRET:<规则名>` 会被 assignment-credential 掩成
+   * `[[SECRET:[REDACTED]:1]]`，破坏聚焦揭示/对账稳定键。
+   * 占位符本身已是秘密的替代位，不存在跨占位符边界拼出秘密的语义，因此无需跨片段匹配；
+   * 残缺/非法占位符不匹配解析语法而落入文本片段，照常脱敏（fail-closed）。
+   */
+  return parseSensitivePlaceholders(text)
+    .map((segment) =>
+      segment.kind === "placeholder"
+        ? segment.placeholder
+        : redactPlainTextSegment(segment.text),
+    )
+    .join("");
 }
 
 /** 指纹：错误码 + 组件 + 阶段（**相同文本不保证同因**，故文本不参与指纹）。 */
