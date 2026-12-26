@@ -12,6 +12,8 @@ import type { PublicTaskResult } from "../public-sdk-types.js";
 
 export interface SubmissionFacetHost {
   readonly stateDirectory: string | null;
+  /** V19-P1-4 方案A：用户直接任务提交入口打码（幂等，对合法占位符不重复包裹）。 */
+  readonly maskUserIngressText?: (text: string) => string;
   getMissionSubmissionService(): MissionSubmissionService;
 }
 
@@ -78,6 +80,15 @@ async submitTask(input: {
     /** 排队兜底时的待绑定验收 rollup 链接意图（补位创建 mission 时挂到该待命任务）。 */
     rollupLinkIntent?: { readonly waitingMissionIdentifier: string; readonly reviewRound: number };
   }): Promise<PublicTaskResult> {
+    /**
+     * V19-P1-4：门面 submitTask 也是 GUI 直接键入任务的用户入口，同样接入打码；
+     * 内部 agent-delegation 派生任务跳过（其上游提示已打码且为上级组装文本）。
+     * 打码对合法占位符幂等，conversation-facet 非主分支已打码文本走到此处不会二次包裹。
+     */
+    if (input.origin?.kind !== "agent-delegation") {
+      const maskedPrompt = this.host.maskUserIngressText?.(input.prompt) ?? input.prompt;
+      if (maskedPrompt !== input.prompt) input = { ...input, prompt: maskedPrompt };
+    }
     /** MISSION-WRITE-01 切片 3/4：编排已迁到 MissionSubmissionService（状态经端口注入）。 */
     let resolvedInput = input;
     if (input.targetAgentInstanceIdentifier !== undefined && this.host.stateDirectory !== null) {

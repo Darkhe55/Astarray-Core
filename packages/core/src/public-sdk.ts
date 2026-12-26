@@ -30,6 +30,10 @@ import type { CapabilityProbeRecord } from "./orchestration/agent-environment-co
 import { ProcessExecutionInstallRunner } from "./orchestration/process-execution-install-runner.js";
 import { execFile } from "node:child_process";
 import { TaskStore } from "./infra/task-store.js";
+import {
+  maskSensitiveTextWithPlaceholders as maskSensitiveTextForIngress,
+  parseSensitivePlaceholders as parseSensitivePlaceholdersForIngress,
+} from "./tools/sensitive-placeholder-masking.js";
 import { DecisionSubmissionStore } from "./orchestration/decision-submission.js";
 import { DecisionWritebackStore } from "./orchestration/decision-writeback.js";
 import { applyUserDecision as applyUserDecisionUseCase, type ApplyUserDecisionOutcome } from "./orchestration/decision-application.js";
@@ -3170,6 +3174,49 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     });
   }
 
+  private userIngressPlaceholderSeq = 1_000_000;
+
+  /**
+   * V19-P1-4 方案A：用户入口文本打码并把原文写入共享内存保险库（不落盘、不进日志）。
+   * 已有合法占位符片段原样跳过 ⇒ 重复调用幂等不二次包裹；新占位符序号单调递增不复用，避免覆盖保险库既有条目。
+   * 保险库未装配时原样返回，不 fail。
+   */
+  private maskUserIngressText(text: string): string {
+    const vault = this.runtime.sensitivePlaceholderVault ?? null;
+    if (vault === null || text === "") return text;
+    const segments = parseSensitivePlaceholdersForIngress(text);
+    const usedPlaceholders = new Set<string>();
+    for (const seg of segments) {
+      if (seg.kind === "placeholder") usedPlaceholders.add(seg.placeholder);
+    }
+    let changed = false;
+    const parts: string[] = [];
+    for (const seg of segments) {
+      if (seg.kind === "placeholder") {
+        parts.push(seg.placeholder);
+        continue;
+      }
+      const masked = maskSensitiveTextForIngress({ text: seg.text });
+      if (!masked.isMasked) {
+        parts.push(seg.text);
+        continue;
+      }
+      let segmentText = masked.maskedText;
+      for (const entry of masked.entries) {
+        let nextPlaceholder = `[[SECRET:${entry.ruleName}:${String(this.userIngressPlaceholderSeq++)}]]`;
+        while (usedPlaceholders.has(nextPlaceholder)) {
+          nextPlaceholder = `[[SECRET:${entry.ruleName}:${String(this.userIngressPlaceholderSeq++)}]]`;
+        }
+        usedPlaceholders.add(nextPlaceholder);
+        vault.store([{ placeholder: nextPlaceholder, secretText: entry.secretText }]);
+        segmentText = segmentText.replace(entry.placeholder, nextPlaceholder);
+      }
+      parts.push(segmentText);
+      changed = true;
+    }
+    return changed ? parts.join("") : text;
+  }
+
   /**
    * SENSITIVE-VIEW-01（2026-12-09）：用户**聚焦**占位符时申请一次性揭示凭证。
    *
@@ -4949,6 +4996,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           this.requireSession(sessionId);
         },
         stateDirectory: this.stateDirectory,
+        maskUserIngressText: (text: string) => this.maskUserIngressText(text),
         mainAgentTurnsByConversation: this.mainAgentTurnsByConversation,
         recordUserInstructionGuidanceBestEffort: async (messageText, sessionProjectIdentifier) =>
           await this.recordUserInstructionGuidanceBestEffort(messageText, sessionProjectIdentifier),
@@ -5071,6 +5119,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     if (this.submissionFacetInstance === null) {
       this.submissionFacetInstance = new SubmissionFacet({
         stateDirectory: this.stateDirectory,
+        maskUserIngressText: (text: string) => this.maskUserIngressText(text),
         getMissionSubmissionService: () => this.getMissionSubmissionService(),
       });
     }

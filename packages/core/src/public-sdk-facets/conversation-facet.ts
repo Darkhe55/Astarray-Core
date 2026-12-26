@@ -47,6 +47,8 @@ export interface ConversationFacetHost {
   assertOpen(): void;
   requireSession(sessionId: string): void;
   readonly stateDirectory: string | null;
+  /** V19-P1-4 方案A：用户消息入口打码（命中片段入内存保险库后返回含合法占位符的文本；缺省/未装配原样返回）。 */
+  readonly maskUserIngressText?: (text: string) => string;
   readonly mainAgentTurnsByConversation: Map<
     string,
     {
@@ -259,6 +261,11 @@ async submitConversationTurn(input: {
   > {
     this.host.assertOpen();
     this.host.requireSession(input.sessionId);
+    /**
+     * V19-P1-4 方案A：用户消息入口自动占位符化。在任何持久化（授意记录、回合信封、run-history、
+     * 显式命令回复）与模型上下文、插话入队、下游 submitTask 之前替换 input.prompt，原文只进内存保险库。
+     */
+    input = { ...input, prompt: this.host.maskUserIngressText?.(input.prompt) ?? input.prompt };
     // §13.10 用户授意惯例：即发即弃，不阻塞也不改变会话回合结果。
     void this.host.recordUserInstructionGuidanceBestEffort(
       input.prompt,
