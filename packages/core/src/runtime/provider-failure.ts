@@ -121,6 +121,7 @@ async function readProviderErrorPayload(
 /** 非 2xx 的分类；错误码稳定，文案直接可展示给用户。 */
 export async function describeProviderHttpFailure(
   response: Response,
+  context?: { readonly modelIdentifier?: string | null },
 ): Promise<DomainError> {
   const status = response.status;
   const statusText = response.statusText === "" ? "" : ` ${response.statusText}`;
@@ -147,9 +148,13 @@ export async function describeProviderHttpFailure(
     );
   }
   if (status === 429) {
+    const modelSuffix =
+      typeof context?.modelIdentifier === "string" && context.modelIdentifier.trim() !== ""
+        ? `（模型：${context.modelIdentifier.trim()}）`
+        : "";
     return new DomainError(
       "provider-rate-limited",
-      `[provider-rate-limited] HTTP 429：请求过于频繁或额度不足，请稍后重试或检查配额。${suffix}`,
+      `[provider-rate-limited] HTTP 429：请求过于频繁或额度不足。${suffix}${modelSuffix}`,
     );
   }
   if (status === 413 || (status === 400 && isContextOverflowDetail(detail))) {
@@ -170,4 +175,52 @@ export async function describeProviderHttpFailure(
     "provider-http-error",
     `[provider-http-error] HTTP ${status}${statusText}：Provider 拒绝了请求，请检查模型/端点配置。${suffix}`,
   );
+}
+
+export const PROVIDER_RATE_LIMITED_TAG = "[provider-rate-limited]";
+const RATE_LIMITED_GUIDANCE_ANCHOR = "「设置 → 模型账户」";
+
+/**
+ * V19-P1-5：把 provider-rate-limited 的用户可见原因统一整理为
+ * 「`[provider-rate-limited]` 开头 + 完整可执行引导（含模型标识）+ 截断原信息」的单行文本。
+ *
+ * 长度刻意压在 195 字符内、且引导放在原信息之前：父级汇总 `extractChildFailureReason`
+ * 的 `clipReason` 会截取前 2 行并截到 200 字符，这样汇总链路不会把标记或引导截断。
+ * 非限流输入原样返回；已是本格式幂等返回，不做自动重试或退避。
+ */
+export function formatProviderRateLimitedUserReason(input: {
+  readonly failureReason: string;
+  readonly failureCode?: string | null;
+  readonly modelIdentifier?: string | null;
+}): string {
+  const isRateLimited =
+    input.failureCode === "provider-rate-limited" ||
+    input.failureReason.includes(PROVIDER_RATE_LIMITED_TAG);
+  if (!isRateLimited) return input.failureReason;
+  if (
+    input.failureReason.startsWith(PROVIDER_RATE_LIMITED_TAG) &&
+    input.failureReason.includes(RATE_LIMITED_GUIDANCE_ANCHOR)
+  ) {
+    return input.failureReason;
+  }
+  const inlineModelMatch = input.failureReason.match(/（模型：([^）]+)）/);
+  const modelLabel =
+    typeof input.modelIdentifier === "string" && input.modelIdentifier.trim() !== ""
+      ? input.modelIdentifier.trim()
+      : inlineModelMatch?.[1]?.trim() ?? "";
+  const modelPart = modelLabel !== "" ? `（模型：${modelLabel}）` : "";
+  const head =
+    `${PROVIDER_RATE_LIMITED_TAG} 该模型账户${modelPart}请求过于频繁或额度不足（限流非任务失败，可重发任务）；` +
+    "请前往「设置 → 模型账户」切换默认模型账户，或在「设置 → 层级默认模型」为对应层级改选已验证可用的模型后重发任务。";
+  const rawSingleLine = input.failureReason
+    .replace(PROVIDER_RATE_LIMITED_TAG, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const remainingBudget = 195 - head.length - 6;
+  if (remainingBudget < 16 || rawSingleLine === "") return head.slice(0, 195);
+  const rawSlice =
+    rawSingleLine.length > remainingBudget
+      ? rawSingleLine.slice(0, remainingBudget - 1) + "…"
+      : rawSingleLine;
+  return `${head}（原信息：${rawSlice}）`;
 }

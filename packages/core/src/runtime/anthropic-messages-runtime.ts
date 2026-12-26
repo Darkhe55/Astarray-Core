@@ -305,7 +305,7 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
         requestIdentifier,
       });
       if (!response.ok || !response.body) {
-        throw await describeProviderHttpFailure(response);
+        throw await describeProviderHttpFailure(response, { modelIdentifier: this.options.model });
       }
 
       // 按 content block 累积：文本块直接转发；tool_use 块累积 id/name/部分 JSON。

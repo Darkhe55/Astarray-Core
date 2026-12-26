@@ -333,7 +333,7 @@ export class OpenAiCompatibleRuntime implements AgentRuntime {
         requestIdentifier,
       });
       if (!response.ok || !response.body) {
-        throw await describeProviderHttpFailure(response);
+        throw await describeProviderHttpFailure(response, { modelIdentifier: this.options.model });
       }
       const chunks = readOpenAiStreamChunks(response.body);
       hasStartedStream = true;

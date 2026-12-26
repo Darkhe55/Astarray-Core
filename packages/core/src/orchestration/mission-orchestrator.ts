@@ -46,6 +46,10 @@ import type { ContextPromptProvider } from "./context-prompt-assembler.js";
 // COMM-01-02（2026-10-26）：发布任务时登记自己的信箱 ⇒ 反馈走发布者反向通道。
 import { resolvePublisherRecipientIdForTask } from "./task-publisher-feedback-route.js";
 import { evaluateAuthoritativeCompletion } from "./authoritative-completion.js";
+import {
+  formatProviderRateLimitedUserReason,
+  PROVIDER_RATE_LIMITED_TAG,
+} from "../runtime/provider-failure.js";
 import type { CompletionReceiptStore } from "./completion-receipt-store.js";
 import type { GoalGroupKind } from "./goal-dispatch-gate.js";
 import { resolveGoalTaskGroupKind } from "./goal-task-group-kind.js";
@@ -2794,6 +2798,16 @@ export class MissionOrchestrator {
         }
       }
     }
+    /** V19-P1-5：限流失败在唯一收口点统一追加引导文案并前置稳定标记（保持原 blocked/失败状态语义、不重试）。 */
+    if (outcome.outcome === "failure") {
+      const rateLimitedReason = formatProviderRateLimitedUserReason({
+        failureReason: outcome.failureReason,
+        failureCode: outcome.failureCode ?? null,
+      });
+      if (rateLimitedReason !== outcome.failureReason) {
+        outcome = { ...outcome, failureReason: rateLimitedReason };
+      }
+    }
     switch (outcome.outcome) {
       case "success": {
         /**
@@ -2966,7 +2980,9 @@ export class MissionOrchestrator {
         this.lastTerminalFailureReason = outcome.failureReason;
         await this.dagScheduler.finishTask(taskId, "failed", null);
         this.options.onUserEscalation(
-          `任务 ${taskId} 失败：${outcome.failureReason}（状态：${outcome.stateSummary}）`,
+          outcome.failureReason.startsWith(PROVIDER_RATE_LIMITED_TAG)
+            ? outcome.failureReason
+            : `任务 ${taskId} 失败：${outcome.failureReason}（状态：${outcome.stateSummary}）`,
         );
         // Provider/运行时级失败（鉴权、端点、超时等）无法原地重试：
         // 结束 mission 并置 blocked，释放租约，避免侧栏永远显示“运行中”。

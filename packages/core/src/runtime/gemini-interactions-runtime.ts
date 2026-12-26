@@ -287,7 +287,7 @@ export class GeminiInteractionsRuntime implements AgentRuntime {
         requestIdentifier,
       });
       if (!response.ok || !response.body) {
-        throw await describeProviderHttpFailure(response);
+        throw await describeProviderHttpFailure(response, { modelIdentifier: this.options.model });
       }
 
       let hasReceivedStreamPayload = false;
