@@ -6,6 +6,7 @@
  * 本文件不 import application / facade。
  */
 import { promises as fs } from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 import { AgentProfileRegistry } from "../orchestration/agent-profile-registry.js";
@@ -402,8 +403,10 @@ async submitConversationTurn(input: {
       input.conversationIdentifier,
       input.projectIdentifier,
     );
+    const syncTurnMissionIdentifier = "mission-main-" + randomUUID().slice(0, 8);
     const decision = await this.host.runMainAgentDecision({
       sessionId: input.sessionId,
+      missionId: syncTurnMissionIdentifier,
       prompt: input.prompt,
       ...(conversationContext === undefined ? {} : { conversationContext }),
       ...(input.projectIdentifier === undefined
@@ -440,6 +443,7 @@ async submitConversationTurn(input: {
       retryDecision: (correctedPrompt) =>
         this.host.runMainAgentDecision({
           sessionId: input.sessionId,
+          missionId: syncTurnMissionIdentifier,
           prompt: correctedPrompt,
           ...(conversationContext === undefined ? {} : { conversationContext }),
           ...(input.projectIdentifier === undefined
@@ -466,6 +470,7 @@ async submitConversationTurn(input: {
       retryDecision: (correctedPrompt) =>
         this.host.runMainAgentDecision({
           sessionId: input.sessionId,
+          missionId: syncTurnMissionIdentifier,
           prompt: correctedPrompt,
           ...(conversationContext === undefined ? {} : { conversationContext }),
           ...(input.projectIdentifier === undefined
@@ -502,6 +507,7 @@ async submitConversationTurn(input: {
           : `${plainReplyBase}\n\n${forceBlockedReason}（完成门禁已将本任务标记为 blocked，未判完成。）`;
       const reply = await this.host.submitMainAgentReply({
         sessionId: input.sessionId,
+        missionIdentifier: syncTurnMissionIdentifier,
         prompt: input.prompt,
         replyText: plainReplyText,
         ...(forceBlockedReason === null ? {} : { forceBlockedReason }),
@@ -533,6 +539,7 @@ async submitConversationTurn(input: {
     const dispatched = await this.host.dispatchMainAgentGroups(input, delegationOutcome.groups);
     const summary = await this.host.submitMainAgentReply({
       sessionId: input.sessionId,
+      missionIdentifier: syncTurnMissionIdentifier,
       prompt: input.prompt,
       replyText: dispatched.summaryText,
       ...(interimReplies.length === 0 ? {} : { interimReplies }),
@@ -714,6 +721,7 @@ async runOneMainAgentTurn(
       );
       const decision = await this.host.runMainAgentDecision({
         sessionId: input.sessionId,
+        missionId: missionIdentifier,
         prompt,
         ...(conversationContext === undefined ? {} : { conversationContext }),
         ...(input.projectIdentifier === undefined
@@ -776,6 +784,7 @@ async runOneMainAgentTurn(
         retryDecision: (correctedPrompt) =>
           this.host.runMainAgentDecision({
             sessionId: input.sessionId,
+            missionId: missionIdentifier,
             prompt: correctedPrompt,
             ...(conversationContext === undefined ? {} : { conversationContext }),
             ...(input.projectIdentifier === undefined
@@ -802,6 +811,7 @@ async runOneMainAgentTurn(
         retryDecision: (correctedPrompt) =>
           this.host.runMainAgentDecision({
             sessionId: input.sessionId,
+            missionId: missionIdentifier,
             prompt: correctedPrompt,
             ...(conversationContext === undefined ? {} : { conversationContext }),
             ...(input.projectIdentifier === undefined

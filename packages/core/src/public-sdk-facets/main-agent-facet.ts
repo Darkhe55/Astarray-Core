@@ -22,6 +22,7 @@ export interface MainAgentFacetRuntime {
         projectIdentifier?: string;
         requestedConversationIdentifier?: string;
         agentInstanceId?: string;
+        missionId?: string;
         conversationContext?: string;
         onInterimReply?: (reply: {
           readonly text: string;
@@ -89,6 +90,7 @@ async runMainAgentDecision(input: {
     readonly workspaceRootPath?: string;
     /** 长度截断续跑诊断回调。 */
     readonly onLengthContinuationNote?: (note: string) => Promise<void> | void;
+    readonly missionId?: string;
   }): Promise<{
     readonly answerText: string;
     readonly toolEvents: ReadonlyArray<{
@@ -112,6 +114,7 @@ async runMainAgentDecision(input: {
       ...(input.agentInstanceId === undefined
         ? {}
         : { agentInstanceId: input.agentInstanceId }),
+      ...(input.missionId === undefined ? {} : { missionId: input.missionId }),
       ...(input.conversationContext === undefined
         ? {}
         : { conversationContext: input.conversationContext }),
@@ -150,6 +153,7 @@ async submitMainAgentReply(input: {
       readonly outputSummary: string;
     }>;
     readonly forceBlockedReason?: string;
+    readonly missionIdentifier?: string;
   }): Promise<{ readonly missionIdentifier: string; readonly taskIdentifier: string }> {
     this.host.assertOpen();
     this.host.requireSession(input.sessionId);
@@ -158,7 +162,7 @@ async submitMainAgentReply(input: {
     }
     const { randomUUID } = await import("node:crypto");
     const { writeAtomicJson } = await import("../infra/atomic-json.js");
-    const missionIdentifier = "mission-main-" + randomUUID().slice(0, 8);
+    const missionIdentifier = input.missionIdentifier ?? "mission-main-" + randomUUID().slice(0, 8);
     const nowIso = new Date().toISOString();
     const missionDirectory = path.join(this.host.stateDirectory, "missions", missionIdentifier);
     await fs.mkdir(missionDirectory, { recursive: true });

@@ -7356,6 +7356,8 @@ export class MainController {
    */
   async runAgentPlanningTurn(input: {
     readonly agentInstanceId: string;
+    /** V19-P2：主回合所属 mission-main-*（usage 归因）；缺省保持 null（ponder/旧直调不变）。 */
+    readonly missionId?: string;
     readonly systemPrompt: string;
     readonly userPrompt: string;
     /** COMM-ENVELOPE P2（2026-12-17）：userPrompt 事实来源（缺省 ⇒ 用户直发原文）。 */
@@ -7391,7 +7393,7 @@ export class MainController {
       text.includes(PROVIDER_OUTPUT_TRUNCATED_DETAIL_MARKER);
     const runtime = this.options.mainRuntimeFactory(input.agentInstanceId);
     const runInput = {
-      missionId: null,
+      missionId: input.missionId ?? null,
       agentId: input.agentInstanceId,
       systemPrompt: input.systemPrompt,
       userPrompt: input.userPrompt,
@@ -7558,6 +7560,8 @@ export class MainController {
       readonly projectIdentifier?: string | undefined;
       readonly requestedConversationIdentifier?: string;
       readonly agentInstanceId?: string;
+      /** V19-P2：本主回合归属的 mission-main-* 标识（透传到 runInput.missionId 供 usage 归因）。 */
+      readonly missionId?: string;
       readonly conversationContext?: string;
       /**
        * R1-a（2026-12-15）：回合中段的"对用户说话"出口。
@@ -7794,6 +7798,7 @@ export class MainController {
       "回合末你自然输出的文本会作为本次的总结回复，不要与中途回复重复。纯问候/直接问答类消息不必调用 replyToUser。";
     const planning = await this.runAgentPlanningTurn({
       agentInstanceId: identityInput.agentInstanceId ?? this.options.mainAgentInstanceId ?? "main-agent",
+      ...(identityInput.missionId === undefined ? {} : { missionId: identityInput.missionId }),
       systemPrompt,
       ...(identityInput.cancellationSignal === undefined
         ? {}

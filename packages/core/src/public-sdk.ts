@@ -6558,6 +6558,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly projectIdentifier?: string;
     readonly conversationIdentifier?: string;
     readonly agentInstanceId?: string;
+    readonly missionId?: string;
     readonly conversationContext?: string;
     /** R1-a（2026-12-15）：回合中段回复出口（replyToUser 工具的实际投递端）。 */
     readonly onInterimReply?: (reply: {

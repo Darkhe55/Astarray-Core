@@ -14,6 +14,7 @@
  *
  * API key 绝不进入日志/错误/事件：错误消息只含稳定领域信息。
  */
+import { randomUUID } from "node:crypto";
 import { DomainError } from "../core/errors.js";
 import { extractToolCallAnnotations } from "./tool-call-annotations.js";
 import { projectPromptWithOrigin } from "./prompt-origin-projection.js";
@@ -122,6 +123,8 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
   private readonly egressScanOptions: ProviderEgressScanOptions;
   /** 每个实例对应一个具体 Agent；实例内递增即可区分该 Agent 的每次真实请求。 */
   private requestSequence = 0;
+  /** V19-P2：实例唯一段——每次 new runtime 序号重置为 1，跨回合/跨主 Agent 续跑不得撞 requestIdentifier 触发同键异参拒收。 */
+  private readonly requestInstanceToken = randomUUID().slice(0, 12);
 
   constructor(private readonly options: AnthropicMessagesRuntimeOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -161,6 +164,8 @@ export class AnthropicMessagesRuntime implements AgentRuntime {
     const requestIdentifier =
       "provider-request:" +
       agentRunInput.agentId +
+      ":" +
+      this.requestInstanceToken +
       ":" +
       String(this.requestSequence);
     /**
