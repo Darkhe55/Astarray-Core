@@ -320,6 +320,9 @@ export class WorkerAgent {
   private lastToolCall: { toolName: string; argumentsJson: string } | null = null;
   /** R85：最近一次工具失败的 errorCode（用于结构化失败码，成功后清空）。 */
   private lastToolFailureCode: string | null = null;
+  /** V19 排空可观测性：正在执行中的工具（callId → toolName；toolCallFinished 即移除）。 */
+  private readonly activeToolNamesByCallId = new Map<string, string>();
+  private pendingPermissionToolName: string | null = null;
   /** V18 P1：最近一次「未登记执行环境」证据；成功执行 processExecution 后清除。 */
   private environmentProposalBlockReason: string | null = null;
   private readonly outputTextChunks: string[] = [];
@@ -798,6 +801,20 @@ export class WorkerAgent {
     coordinationPayloadFingerprint = createHash("sha256")
       .update(systemPrompt + "\n\n" + this.options.task.description)
       .digest("hex");
+    const baseToolPort = this.options.toolPort;
+    const trackingToolPort: ToolPort = {
+      execute: async (toolName, argumentsJson, callId, cancellationSignal) => {
+        this.activeToolNamesByCallId.set(callId, toolName);
+        try {
+          const result = await baseToolPort.execute(toolName, argumentsJson, callId, cancellationSignal);
+          this.pendingPermissionToolName =
+            result.kind === "error" && result.errorCode === "permission-ask-pending" ? toolName : null;
+          return result;
+        } finally {
+          this.activeToolNamesByCallId.delete(callId);
+        }
+      },
+    };
     const events = await runToolLoop(
       {
         missionId: this.options.missionId,
@@ -813,7 +830,7 @@ export class WorkerAgent {
       },
       {
         runtime: this.options.runtime,
-        toolPort: this.options.toolPort,
+        toolPort: trackingToolPort,
         maxLoopIterations: this.options.maxLoopIterations,
         /** TOOL-INDEX-01 二期：索引式工具面（可选；候选 = 权限允许的完整描述符面）。 */
         ...(this.options.indexedToolSurface === undefined
@@ -1337,6 +1354,27 @@ export class WorkerAgent {
       await recordCoordinationReceipt(error instanceof Error ? error.message : String(error));
       throw error;
     }
+  }
+
+  /**
+   * V19 排空可观测性（只读）：当前工具中段清单与审批等待工具名。
+   * isNonIdempotent 依据工具描述符 mutationKind（非 "none" 视为有副作用/非纯幂等）；未知描述符保守按 true 计。
+   */
+  getInFlightToolSnapshot(): {
+    activeTools: Array<{ readonly toolName: string; readonly isNonIdempotent: boolean }>;
+    pendingPermissionToolName: string | null;
+  } {
+    const activeTools: Array<{ readonly toolName: string; readonly isNonIdempotent: boolean }> = [];
+    for (const toolName of this.activeToolNamesByCallId.values()) {
+      const descriptor = this.options.availableToolDescriptors?.find((d) => d.name === toolName);
+      const isNonIdempotent =
+        descriptor !== undefined ? descriptor.mutationKind !== "none" : true;
+      activeTools.push({ toolName, isNonIdempotent });
+    }
+    return {
+      activeTools,
+      pendingPermissionToolName: this.pendingPermissionToolName,
+    };
   }
 
   private async appendArchiveEntry(

@@ -107,6 +107,8 @@ export type MissionInstructionAdmission =
 export interface MissionSubmissionServicePorts {
   assertOpen(): void;
   requireSession(sessionId: string): void;
+  /** 无感更新 quiesce / 未激活门禁（可选）：在幂等 claim 与指令窗口落盘前拦截新提交。 */
+  readonly assertSubmissionAllowed?: () => void;
   findIdempotencyEntry(ledgerKey: string): MissionTaskIdempotencyEntry | undefined;
   findTaskRecord(taskIdentifier: string): MissionTaskRecordData | undefined;
   currentMode(): "ponder" | "assist" | "devolve";
@@ -184,6 +186,7 @@ export class MissionSubmissionService {
   async submitTask(input: MissionSubmissionInputData): Promise<MissionSubmissionResultData> {
     const ports = this.ports;
     ports.assertOpen();
+    ports.assertSubmissionAllowed?.();
     ports.requireSession(input.sessionId);
 
     /** 幂等 claim（在任何 await 之前判定；与门面原实现同一顺序）。 */

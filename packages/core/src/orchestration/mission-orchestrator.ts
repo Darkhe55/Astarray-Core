@@ -649,6 +649,8 @@ export interface MissionOrchestratorOptions {
    * 其他进程对同一 mission 的调度请求快速失败 mission-locked。
    */
   missionLeaseStore?: MissionLeaseStore | null;
+  /** 无感更新排空/暂停口（可选）：true 时暂停领取新调度任务，但继续租约续约、不中断在途工具。 */
+  readonly isDispatchPaused?: () => boolean;
   /** T12-02：本进程不可复用实例标识（装配租约时必填）。 */
   processInstanceId?: string;
   /**
@@ -737,6 +739,10 @@ export class MissionOrchestrator {
   private readonly missionLeaseStore: MissionLeaseStore | null;
   private readonly leaseProcessInstanceId: string;
   private acquiredLeaseRevision: number | null = null;
+  /** 租约审计：会话收尾中标志（不再启动新续约，也不把迟到的续约结果当成丢租事故报警）。 */
+  private leaseSessionEnding = false;
+  private inFlightLeaseRenewPromise: Promise<void> | null = null;
+  private leaseLostReason: string | null = null;
   /**
    * #2A 阶段 A：持久 Worker 运行器（惰性创建；未装配 persistentWorkerRuntime ⇒ 恒 null）。
    * 只负责「从个体序列拉取并激活」；权威终态仍在 DAG（handleWorkerOutcome 收口）。
@@ -780,6 +786,7 @@ export class MissionOrchestrator {
    * 未装配租约时行为与旧版完全一致。
    */
   private async runWithLeaseSession(): Promise<void> {
+    if (this.stopping) return;
     // 未装配租约时保持旧版同步启动时序（不做多余微任务让步）。
     if (this.missionLeaseStore !== null) {
       await this.acquireLeaseOrThrow();
@@ -791,7 +798,13 @@ export class MissionOrchestrator {
         Math.floor(this.missionLeaseStore.leaseTtlMilliseconds / 2),
       );
       renewTimer = setInterval(() => {
-        void this.renewLeaseTick();
+        const pending = this.renewLeaseTick();
+        this.inFlightLeaseRenewPromise = pending;
+        void pending.finally(() => {
+          if (this.inFlightLeaseRenewPromise === pending) {
+            this.inFlightLeaseRenewPromise = null;
+          }
+        }).catch(() => undefined);
       }, renewIntervalMilliseconds);
     }
     try {
@@ -799,6 +812,10 @@ export class MissionOrchestrator {
     } finally {
       if (renewTimer !== null) {
         clearInterval(renewTimer);
+      }
+      this.leaseSessionEnding = true;
+      if (this.inFlightLeaseRenewPromise !== null) {
+        await this.inFlightLeaseRenewPromise.catch(() => undefined);
       }
       await this.releaseLeaseIfAcquired().catch(() => {});
     }
@@ -827,6 +844,9 @@ export class MissionOrchestrator {
 
   /** 半周期续约；续约失败/租约消失即停止调度并上报（不静默继续执行）。 */
   private async renewLeaseTick(): Promise<void> {
+    if (this.leaseSessionEnding) {
+      return;
+    }
     const leaseStore = this.missionLeaseStore;
     const currentRevision = this.acquiredLeaseRevision;
     if (leaseStore === null || currentRevision === null) {
@@ -838,14 +858,21 @@ export class MissionOrchestrator {
         currentRevision,
         this.leaseProcessInstanceId,
       );
+      if (renewed === null && this.leaseSessionEnding) {
+        return;
+      }
       if (renewed === null) {
         this.stopDueToLostLease(
           `mission 租约已消失（被释放或接管），停止调度以保护一致性: ${this.options.missionId}`,
         );
         return;
       }
+      // 即便会话已进入收尾也必须采纳最新 revision，否则 finally 用旧 revision 释放会 stale-revision 泄漏租约。
       this.acquiredLeaseRevision = renewed.leaseRevision;
     } catch (error) {
+      if (this.leaseSessionEnding) {
+        return;
+      }
       this.stopDueToLostLease(
         `mission 租约续约失败（${(error as Error).message}），停止调度以保护一致性: ${this.options.missionId}`,
       );
@@ -868,6 +895,7 @@ export class MissionOrchestrator {
     if (this.stopping) {
       return;
     }
+    this.leaseLostReason = message;
     this.stopping = true;
     this.wake();
     this.options.onUserEscalation(message);
@@ -965,6 +993,14 @@ export class MissionOrchestrator {
       new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
     ]);
   }
+  /** V19 排空可观测性：逐在途 worker 的工具中段与审批等待快照（只读）。 */
+  getInFlightWorkerToolSnapshots(): ReadonlyArray<{
+    activeTools: Array<{ readonly toolName: string; readonly isNonIdempotent: boolean }>;
+    pendingPermissionToolName: string | null;
+  }> {
+    return [...this.inFlightWorkers].map((worker) => worker.getInFlightToolSnapshot());
+  }
+
   getRunningTaskIds(): string[] {
     return [...this.inFlightTaskIds];
   }
@@ -1169,6 +1205,7 @@ export class MissionOrchestrator {
       if (this.missionLeaseStore !== null) {
         await this.renewLeaseTick();
         if (this.stopping) {
+          if (this.leaseLostReason !== null) return;
           await this.finishMission(this.hasFailedTask ? "blocked" : "cancelled");
           return;
         }
@@ -1214,7 +1251,20 @@ export class MissionOrchestrator {
           return;
         }
       }
-      const actions = await this.dagScheduler.scheduleRound();
+      /**
+       * 排空暂停：scheduleRound 不领取新任务（不 markRunning/不写 running 状态），
+       * 但 `complete-mission` 照常放行让已全部收尾的在途 mission 正常 done；
+       * 其余非终态动作本轮跳过，200ms 有界睡眠避免丢唤醒竞态；租约定时器与在途 worker 独立运行。
+       */
+      const dispatchPausedNow = this.options.isDispatchPaused?.() === true;
+      const actions = await this.dagScheduler.scheduleRound({ allowStartNewTasks: !dispatchPausedNow });
+      if (dispatchPausedNow && !this.stopping && !actions.some((action) => action.action === "complete-mission")) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 200);
+          timer.unref?.();
+        });
+        continue;
+      }
       /**
        * R34：**组开始**（有 start-task 动作、无在途任务、尚未开始）⇒ 记录在途组。
        * 端口失败只升级，不阻断调度。
@@ -3180,6 +3230,12 @@ export class MissionOrchestrator {
   private lastTerminalFailureReason: string | null = null;
 
   private async finishMission(status: "done" | "cancelled" | "blocked"): Promise<void> {
+    if (this.leaseLostReason !== null) {
+      // 已失去租约归属：绝不能再由本实例写 mission 终态覆盖新持有者或遗留状态。
+      this.stopping = true;
+      this.wake();
+      return;
+    }
     if (process.env.ASTARRAY_TRACE_MISSION_STATUS === "1") {
       process.stderr.write(
         `[FTERM] mission=${this.options.missionId} requested=${status} hasFailed=${String(this.hasFailedTask)} finished=${String(this.isMissionFinished)}\n`,
@@ -3279,7 +3335,7 @@ export class MissionOrchestrator {
     });
   }
 
-  private wake(): void {
+  wake(): void {
     const resolver = this.wakeResolve;
     this.wakeResolve = null;
     resolver?.();

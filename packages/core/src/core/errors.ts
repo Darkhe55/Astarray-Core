@@ -140,6 +140,10 @@ export type DomainErrorCode =
   | "provider-context-overflow"
   /** V18 P2：供应商侧内容过滤（content_filter / refusal / SAFETY 等）中断，非任务本身失败，不自动重试同提示词。 */
   | "provider-content-filtered"
+  /** 无感更新排空中（quiesce）：拒绝新任务提交与新下级派发（在途任务与租约续约不受影响）。 */
+  | "update-quiescing"
+  /** deferStart/standby 运行时尚未 activate：拒绝执行任务类接口的结构化错误。 */
+  | "runtime-not-activated"
   | "mission-not-found"
   | "mission-locked"
   | "stale-revision"

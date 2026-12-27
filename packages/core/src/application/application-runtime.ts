@@ -920,6 +920,8 @@ export interface ApplicationRuntime {
   sessionElevationStore: SessionPermissionElevationStore;
   sessionElevationController: SessionPermissionElevationController;
   shutdown: () => Promise<void>;
+  /** V19 卡 B：deferStart 模式的一次性激活入口（未 deferStart 时立即 resolve 的幂等空操作）。 */
+  activate?: () => Promise<void>;
 }
 
 export interface ApplicationRuntimeOptions {
@@ -1237,6 +1239,8 @@ export interface ApplicationRuntimeOptions {
   startupRecoveryPolicy?: StartupRecoveryPolicy;
   /** Phase 4：启动后自动执行恢复（默认 false；策略关闭时仍不会恢复）。 */
   isStartupRecoveryOnBootEnabled?: boolean;
+  /** V19 卡 B：standby 延迟激活模式——构造期不启动调度/定时器/feedback 子进程、不写业务状态，activate() 激活。 */
+  deferStart?: boolean;
   /**
    * ALIGN-02-02（2026-11-05）：必要项目摘要提供者（宿主注入；缺省 null）。
    *
@@ -1409,6 +1413,15 @@ async function assertSubordinateModelAllowed(
 export async function createApplicationRuntime(
   options: ApplicationRuntimeOptions,
 ): Promise<ApplicationRuntime> {
+  const deferStart = options.deferStart === true;
+  const deferredStartTasks: Array<() => Promise<void>> = [];
+  const runOrDeferStartupStep = async (step: () => Promise<void> | void): Promise<void> => {
+    if (deferStart) {
+      deferredStartTasks.push(async () => { await step(); });
+    } else {
+      await step();
+    }
+  };
   /** AXIOMATIC-DESIGN P5：分组入口先归一化为平铺字段（冲突显式报错）。 */
   options = resolveRuntimeOptionGroups(options);
   const stateDirectory = options.stateDirectory;
@@ -1757,7 +1770,7 @@ export async function createApplicationRuntime(
       });
     }
   }
-  await saveToolLatticeEdges(stateDirectory, toolLattice.listEdges());
+  await runOrDeferStartupStep(async () => { await saveToolLatticeEdges(stateDirectory, toolLattice.listEdges()); });
   /**
    * META-TOOL-01（分期五期）探针二：微调频率趋势扫描。
    * 每个有微调记录的临时工具算一次 trend，"rising" ⇒ 落诊断事件
@@ -1862,7 +1875,10 @@ export async function createApplicationRuntime(
       baseDirectory: stateDirectory,
       modulePath: options.feedbackProcessModulePath ?? undefined,
     });
-    feedbackClient = await supervisor.start();
+    await runOrDeferStartupStep(async () => {
+      const currentSupervisor = supervisor;
+      if (currentSupervisor !== null) feedbackClient = await currentSupervisor.start();
+    });
   }
 
   // T06A：自动备份库与删除授权控制器
@@ -2014,7 +2030,7 @@ export async function createApplicationRuntime(
   });
 
   const backupVault = new BackupVault({ baseDirectory: stateDirectory });
-  await backupVault.initialize();
+  await runOrDeferStartupStep(async () => { await backupVault.initialize(); });
   const backupDeletionAuditLog = new BackupDeletionAuditLog(stateDirectory);
   // LINUX-PORT-01：按实际文件系统能力决定大小写比较语义，不按平台猜测（一次探测，多处复用）
   const fileSystemCaseSensitivity = await detectFileSystemCaseSensitivity(stateDirectory);
@@ -3860,7 +3876,7 @@ export async function createApplicationRuntime(
       })());
     },
   });
-  workWindowTransitionMonitor.start();
+  await runOrDeferStartupStep(() => { workWindowTransitionMonitor.start(); });
   const experimentSettingsStore = new ExperimentSettingsStore({ baseDirectory: stateDirectory });
   const toolPackageLifecycleService = new ToolPackageLifecycleService({ baseDirectory: stateDirectory });
   const toolPackageZipInstaller = new ToolPackageZipInstaller({ baseDirectory: stateDirectory });
@@ -5587,8 +5603,8 @@ export async function createApplicationRuntime(
   for (const sourceDefinition of options.senseHttpPollSources ?? []) {
     senseManager.registerHttpPollSource(sourceDefinition);
   }
-  await senseManager.restorePersistedSubscriptions();
-  senseManager.startBackgroundTimer();
+  await runOrDeferStartupStep(async () => { await senseManager.restorePersistedSubscriptions(); });
+  await runOrDeferStartupStep(() => { senseManager.startBackgroundTimer(); });
   senseHolder.current = senseManager;
 
   /**
@@ -5735,7 +5751,7 @@ export async function createApplicationRuntime(
      * 定义含 on-event 但未装配事件源端口 ⇒ start 抛错 ⇒ 启动 fail-closed
      * （不静默丢弃事件订阅）。on-schedule 触发器自此真实走宿主时钟。
      */
-    temporaryToolTriggerScheduler.start();
+    await runOrDeferStartupStep(() => { temporaryToolTriggerScheduler?.start(); });
   }
 
   /**
@@ -6140,6 +6156,29 @@ const contextPromptProvider = async (input: Parameters<ContextPromptProvider>[0]
     }
   }
   return assembled;
+};
+const feedbackHandlers = new Set<Parameters<FeedbackTransportPort["onMessage"]>[0]>();
+const feedbackTransportForwarder: FeedbackTransportPort = {
+  enqueue: async (message) => {
+    if (feedbackClient === null) {
+      throw new DomainError("runtime-not-activated", "反馈子进程尚未随 activate 启动，拒绝投递反馈。");
+    }
+    await feedbackClient.enqueue(message);
+  },
+  queryHealth: async () =>
+    feedbackClient !== null
+      ? await feedbackClient.queryHealth()
+      : { isHealthy: false, processPid: null, protocolVersion: 1, queuedMessageCount: 0 },
+  shutdown: async () => {
+    if (feedbackClient !== null) await feedbackClient.shutdown();
+  },
+  setAgentStatus: (recipientId, status) => {
+    feedbackClient?.setAgentStatus(recipientId, status);
+  },
+  onMessage: (handler) => {
+    feedbackHandlers.add(handler);
+    if (feedbackClient !== null) feedbackClient.onMessage(handler);
+  },
 };
 const controller = new MainController({
     centralTaskContextProvider: async ({
@@ -6640,9 +6679,13 @@ const controller = new MainController({
     taskStore,
     missionManager,
     registry,
+    deferStart: deferStart,
     missionLeaseStore,
     processInstanceId,
-    feedbackTransport: feedbackClient ?? createNoopFeedbackTransport(),
+    feedbackTransport:
+      deferStart && options.useFeedbackProcess
+        ? feedbackTransportForwarder
+        : (feedbackClient ?? createNoopFeedbackTransport()),
     workspaceBoundary,
     // GUI-02-03：把登记的项目根交给主控制器，使新建 mission 记录"所属项目"。
     registeredProjectRoots,
@@ -7654,7 +7697,8 @@ const controller = new MainController({
   controllerHolder.current = controller;
 
   let startupRecoveryBootTimer: ReturnType<typeof setTimeout> | null = null;
-  if (options.isStartupRecoveryOnBootEnabled === true) {
+  const scheduleStartupRecoveryBootTimer = (): void => {
+    if (startupRecoveryBootTimer !== null || options.isStartupRecoveryOnBootEnabled !== true) return;
     const bootPolicy = options.startupRecoveryPolicy;
     const delayMilliseconds = bootPolicy?.startupDelayMilliseconds ?? 3000;
     startupRecoveryBootTimer = setTimeout(() => {
@@ -7666,7 +7710,10 @@ const controller = new MainController({
         );
       });
     }, delayMilliseconds);
-  }
+  };
+  await runOrDeferStartupStep(() => {
+    scheduleStartupRecoveryBootTimer();
+  });
 
   /**
    * SHUTDOWN-01（2026-11-17）：**后台派生写收敛**。
@@ -8233,6 +8280,25 @@ const runStartupRecovery = async (): Promise<{
   const readStartupRecoveryReport = async (): Promise<StartupRecoveryBootReport | null> =>
     startupRecoveryReportStore.readReport();
 
+  let runtimeActivatePromise: Promise<void> | null = null;
+  const activate = async (): Promise<void> => {
+    if (!deferStart) return;
+    if (runtimeActivatePromise !== null) return runtimeActivatePromise;
+    runtimeActivatePromise = (async () => {
+      for (const step of deferredStartTasks) {
+        await step();
+      }
+      for (const handler of feedbackHandlers) {
+        feedbackClient?.onMessage(handler);
+      }
+      controller.markRuntimeActivated();
+    })().catch((error: unknown) => {
+      runtimeActivatePromise = null;
+      throw error;
+    });
+    return runtimeActivatePromise;
+  };
+
   return {
     listRegisteredToolNames: () => registry.getFullDescriptors().map((descriptor) => descriptor.name),
     setWebSearchToolModelVisibility: (isVisible: boolean) => {
@@ -8306,10 +8372,11 @@ const runStartupRecovery = async (): Promise<{
     controller,
     missionManager,
     taskStore,
-    supervisor,
-    feedbackClient,
+    get supervisor() { return supervisor; },
+    get feedbackClient() { return feedbackClient; },
     runtimeKind: options.runtimeKind ?? "mock",
-    isFeedbackProcessIndependent: feedbackClient !== null,
+    get isFeedbackProcessIndependent() { return feedbackClient !== null; },
+    activate,
     requiresCompletionControlEvent: options.requireCompletionControlEvent ?? false,
     missionLeaseStore,
     processInstanceId,

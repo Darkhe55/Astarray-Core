@@ -50,6 +50,8 @@ export interface ConversationFacetHost {
   readonly stateDirectory: string | null;
   /** V19-P1-4 方案A：用户消息入口打码（命中片段入内存保险库后返回含合法占位符的文本；缺省/未装配原样返回）。 */
   readonly maskUserIngressText?: (text: string) => string;
+  /** 无感更新 quiesce / 未激活门禁（可选）：主回合入口在模型/落盘/保险库写入前调用。 */
+  readonly assertExecutionNotSuspended?: () => void;
   readonly mainAgentTurnsByConversation: Map<
     string,
     {
@@ -261,6 +263,7 @@ async submitConversationTurn(input: {
       }
   > {
     this.host.assertOpen();
+    this.host.assertExecutionNotSuspended?.();
     this.host.requireSession(input.sessionId);
     /**
      * V19-P1-4 方案A：用户消息入口自动占位符化。在任何持久化（授意记录、回合信封、run-history、

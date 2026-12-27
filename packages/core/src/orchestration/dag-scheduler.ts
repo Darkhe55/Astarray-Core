@@ -123,11 +123,16 @@ export class DagScheduler {
    * 并通过 markTaskFinished 回写），再启动可运行任务。
    * 返回本轮产生的调度动作。每个动作应被调用方执行（如通知 Worker）。
    */
-  async scheduleRound(): Promise<ScheduleAction[]> {
+  async scheduleRound(options?: { readonly allowStartNewTasks?: boolean }): Promise<ScheduleAction[]> {
     const actions: ScheduleAction[] = [];
     this.collectDownstreamBlocks(actions);
     if (this.graph.isMissionComplete()) {
       actions.push({ action: "complete-mission" });
+      return actions;
+    }
+    /** 排空暂停：不领取/不标记 running 新任务；complete-mission 仍正常返回以便在途 mission 收尾。 */
+    if (options?.allowStartNewTasks === false) {
+      if (actions.length > 0) await this.persistChain();
       return actions;
     }
     const availableSlots = this.concurrency - this.claimedTaskIds.size;

@@ -516,6 +516,11 @@ export interface PublicApplicationOptions {
   /** 启动后自动执行恢复（默认 false；策略关闭时仍不会恢复）。 */
   isStartupRecoveryOnBootEnabled?: boolean;
   /**
+   * 无感更新第 0 期卡 B（standby 模式）：只纯内存构造 facade/runtime，不启动调度/触发器/定时器/
+   * feedback 子进程、不跑启动恢复扫描与补扫、不写业务状态文件；需调 activate() 激活后方可执行任务。
+   */
+  deferStart?: boolean;
+  /**
    * 2026-12-15（P3）：长任务周期汇报阈值（毫秒）。
    *
    * mission 连续运行超过该时长即由主 Agent 生成一次进展汇报

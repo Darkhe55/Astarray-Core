@@ -1092,6 +1092,8 @@ export interface MainControllerOptions {
   t08cRoutingFacade?: T08cRoutingFacade | null;
   /** T12-02：跨进程 mission 活动租约（可选；透传给编排运行会话）。 */
   missionLeaseStore?: MissionLeaseStore | null;
+  /** V19 卡 B：deferStart/standby 模式——构造后任务执行入口未激活前 fail-closed，activate() 后放开。 */
+  deferStart?: boolean;
   /** T12-02：本进程不可复用实例标识（装配租约时必填）。 */
   processInstanceId?: string;
 }
@@ -1127,6 +1129,34 @@ function combineAbortSignals(signals: ReadonlyArray<AbortSignal>): AbortSignal {
   return controller.signal;
 }
 
+export interface InFlightToolObservation {
+  readonly toolName: string;
+  readonly isNonIdempotent: boolean;
+}
+
+export interface InFlightMissionExecutionSnapshot {
+  readonly missionIdentifier: string;
+  readonly mode: string;
+  readonly missionStatus: string | null;
+  readonly runningTaskIds: readonly string[];
+  readonly runningTaskCount: number;
+  readonly activeTools: readonly InFlightToolObservation[];
+  readonly activeToolNames: readonly string[];
+  readonly nonIdempotentToolNames: readonly string[];
+  readonly pendingPermissionToolNames: readonly string[];
+  readonly hasNonIdempotentToolInFlight: boolean;
+  readonly stage: "tool-execution" | "permission-wait" | "model-or-loop";
+}
+
+export interface InFlightExecutionSnapshot {
+  readonly isDispatchPaused: boolean;
+  readonly isRuntimeActivated: boolean;
+  readonly inFlightMissionCount: number;
+  readonly inFlightTaskCount: number;
+  readonly nonIdempotentToolInFlightCount: number;
+  readonly missions: readonly InFlightMissionExecutionSnapshot[];
+}
+
 export class MainController {
   /**
    * R84：**进程内**工具调用计数（预算守卫用；不持久化）。
@@ -1139,6 +1169,8 @@ export class MainController {
     string,
     { scheduler: AssistScheduler | DevolveScheduler; mode: AgentMode }
   >();
+  private isDispatchPausedFlag = false;
+  private isRuntimeActivatedFlag: boolean;
 
   /**
    * 任务级执行根（GUI 多项目）：missionId → workspaceRootPath。
@@ -1643,6 +1675,7 @@ export class MainController {
   private readonly communicationDelegationController: AgentCommunicationDelegationController;
 
   constructor(private readonly options: MainControllerOptions) {
+    this.isRuntimeActivatedFlag = options.deferStart !== true;
     this.communicationDelegationGrantStore = new DelegatedAgentCommunicationGrantStore();
     this.communicationDelegationController = new AgentCommunicationDelegationController(
       this.communicationDelegationGrantStore,
@@ -1700,6 +1733,104 @@ export class MainController {
       }
       throw error;
     }
+  }
+
+  /** 无感更新排空：半开半关——停新调度领取/新派发/新用户任务，保留在途租约续约与工具执行。 */
+  setDispatchPaused(paused: boolean): void {
+    this.isDispatchPausedFlag = paused;
+    this.options.secondaryDispatchLoop?.setDispatchPaused(paused);
+    if (!paused) {
+      for (const entry of this.activeOrchestrators.values()) {
+        entry.scheduler.wake();
+      }
+      this.options.secondaryDispatchLoop?.notifySchedulingEvent("external");
+    }
+  }
+
+  isDispatchPaused(): boolean {
+    return this.isDispatchPausedFlag;
+  }
+
+  isRuntimeActivated(): boolean {
+    return this.isRuntimeActivatedFlag;
+  }
+
+  markRuntimeActivated(): void {
+    this.isRuntimeActivatedFlag = true;
+  }
+
+  /** 执行门禁：未激活优先报 runtime-not-activated，其次 quiesce 报 update-quiescing。 */
+  assertExecutionNotSuspended(): void {
+    if (!this.isRuntimeActivatedFlag) {
+      throw new DomainError(
+        "runtime-not-activated",
+        "运行时尚未激活（deferStart standby 模式）：请等待 activate() 完成后再执行任务。",
+      );
+    }
+    if (this.isDispatchPausedFlag) {
+      throw new DomainError(
+        "update-quiescing",
+        "正在切换到新版本（update-quiescing）：已冻结新任务提交与下级派发，草稿/既有队列保留。",
+      );
+    }
+  }
+
+  /** 排空可观测性只读快照：在途 mission/任务数、各任务阶段、是否处于非幂等工具中段或审批等待。 */
+  async getInFlightExecutionSnapshot(): Promise<InFlightExecutionSnapshot> {
+    const missions: InFlightMissionExecutionSnapshot[] = [];
+    for (const [missionIdentifier, entry] of this.activeOrchestrators) {
+      const scheduler = entry.scheduler;
+      const runningTaskIds = [...scheduler.getRunningTaskIds()];
+      const workerSnapshots = scheduler.getInFlightWorkerToolSnapshots();
+      const activeTools: InFlightToolObservation[] = [];
+      const pendingPermissionToolNames: string[] = [];
+      for (const worker of workerSnapshots) {
+        for (const tool of worker.activeTools) activeTools.push(tool);
+        if (worker.pendingPermissionToolName !== null) {
+          pendingPermissionToolNames.push(worker.pendingPermissionToolName);
+        }
+      }
+      const nonIdempotentToolNames = [
+        ...new Set(
+          activeTools.filter((tool) => tool.isNonIdempotent).map((tool) => tool.toolName),
+        ),
+      ];
+      const missionStatus = await this.options.missionManager
+        .getMissionStatus(missionIdentifier)
+        .then((status) => status.summary?.status ?? null)
+        .catch(() => null);
+      const stage: InFlightMissionExecutionSnapshot["stage"] =
+        activeTools.length > 0
+          ? "tool-execution"
+          : pendingPermissionToolNames.length > 0
+            ? "permission-wait"
+            : "model-or-loop";
+      missions.push({
+        missionIdentifier,
+        mode: String(entry.mode),
+        missionStatus,
+        runningTaskIds,
+        runningTaskCount: runningTaskIds.length,
+        activeTools,
+        activeToolNames: activeTools.map((tool) => tool.toolName),
+        nonIdempotentToolNames,
+        pendingPermissionToolNames,
+        hasNonIdempotentToolInFlight: nonIdempotentToolNames.length > 0,
+        stage,
+      });
+    }
+    return {
+      isDispatchPaused: this.isDispatchPaused(),
+      isRuntimeActivated: this.isRuntimeActivated(),
+      inFlightMissionCount: missions.length,
+      inFlightTaskCount: missions.reduce((sum, item) => sum + item.runningTaskCount, 0),
+      nonIdempotentToolInFlightCount: missions.reduce(
+        (sum, item) =>
+          sum + item.activeTools.filter((tool) => tool.isNonIdempotent).length,
+        0,
+      ),
+      missions,
+    };
   }
 
   async handleUserMessage(
@@ -1769,6 +1900,7 @@ export class MainController {
      * ponder 也要绑定会话与个体（否则每次追问都换一个"主个体"，记忆无处归属），
      * 所以这里不能像之前那样只服务于 mission 分支。
      */
+    this.assertExecutionNotSuspended();
     const requestedProjectIdentifier = options?.projectIdentifier?.trim();
     const projectIdentifier =
       requestedProjectIdentifier !== undefined && requestedProjectIdentifier !== ""
@@ -7904,6 +8036,7 @@ export class MainController {
     }
     const initialChain = this.buildInitialChain(missionId, taskNodes);
     const scheduler = new AssistScheduler({
+      isDispatchPaused: () => this.isDispatchPaused(),
       /** COMM-ENVELOPE P2：mission 来源透传到每个 Worker 的提供方消息。 */
       ...(MainController.toPromptOrigin(origin) === undefined
         ? {}
@@ -8007,6 +8140,7 @@ export class MainController {
           return targets;
         },
         delegate: async (delegateInput) => {
+          this.assertExecutionNotSuspended();
           const mapDelegatorProfile = this.missionAgentIdentityProfiles.get(missionId) ?? null;
           // 拉一次完整档案以拿到最新 delegates 直属下级列表（mission 内存档案可能是 submitTask 精简版）。
           const delegatorProfile =
@@ -8674,6 +8808,7 @@ export class MainController {
     }
     const initialChain = this.buildInitialChain(missionId, taskNodes);
     const scheduler = new DevolveScheduler({
+      isDispatchPaused: () => this.isDispatchPaused(),
       /** COMM-ENVELOPE P2：mission 来源透传到每个 Worker 的提供方消息。 */
       ...(MainController.toPromptOrigin(origin) === undefined
         ? {}

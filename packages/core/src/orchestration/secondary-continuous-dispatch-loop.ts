@@ -137,6 +137,8 @@ export class SecondaryContinuousDispatchLoop {
   private readonly missionPorts = new Map<string, MissionDispatchPorts>();
   private wakeResolve: ((report: SchedulingWakeReport) => void) | null = null;
   private stopped = false;
+  /** 无感更新排空暂停：只跳过派发轮次，不置 stopped（解除 paused 可完全恢复）。 */
+  private dispatchPaused = false;
   /** ALIGN-02-07：连续无进展轮数（派发成功即清零）。 */
   private consecutiveNoProgressRoundCount = 0;
   /** ALIGN-02-07：上一轮是否有可执行任务（决定空闲等待 vs 退避）。 */
@@ -180,6 +182,15 @@ export class SecondaryContinuousDispatchLoop {
     });
   }
 
+  setDispatchPaused(paused: boolean): void {
+    this.dispatchPaused = paused;
+    if (!paused) this.wake("external");
+  }
+
+  isDispatchPaused(): boolean {
+    return this.dispatchPaused;
+  }
+
   /** 停止调度（会话关闭时）。 */
   stop(): void {
     this.stopped = true;
@@ -206,6 +217,10 @@ export class SecondaryContinuousDispatchLoop {
     };
     if (this.stopped) {
       result.blockedReason = "loop-stopped";
+      return result;
+    }
+    if (this.dispatchPaused) {
+      result.blockedReason = "dispatch-paused";
       return result;
     }
     const ports =

@@ -2580,6 +2580,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(options.isStartupRecoveryOnBootEnabled === undefined
         ? {}
         : { isStartupRecoveryOnBootEnabled: options.isStartupRecoveryOnBootEnabled }),
+      ...(options.deferStart === undefined ? {} : { deferStart: options.deferStart }),
       ...(options.isSandboxBackendAutoDetected === undefined
         ? {}
         : { isSandboxBackendAutoDetected: options.isSandboxBackendAutoDetected }),
@@ -2673,6 +2674,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           toolDocumentationRegistry: options.toolDocumentationRegistry,
       statusPollIntervalMilliseconds: options.statusPollIntervalMilliseconds ?? 25,
       stateDirectory: options.stateDirectory,
+      deferStart: options.deferStart === true,
       ...(options.projectWorkspaceRootsProvider === undefined
         ? {}
         : { projectWorkspaceRootsProvider: options.projectWorkspaceRootsProvider }),
@@ -2752,7 +2754,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ? {}
         : { longRunReportThresholdMs: options.longRunReportThresholdMs }),
     });
-    facade.startLongRunReportMonitor();
+    if (!options.deferStart) { facade.startLongRunReportMonitor(); }
     monitoringDeliveryFacade = facade;
     completionSummaryDeliveryFacade = facade;
     agentMessageDeliveryFacade = facade;
@@ -2760,7 +2762,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
      * 13.8 方案2（2026-12-22）：门面桥已绑定 ⇒ 启动补扫一次。
      * 重启窗口期已到齐终态但未汇总的父回合，补一次汇总唤醒；失败不阻断启动。
      */
-    void runtime.controller.resumeCompletionSummaryGaps().catch(() => {});
+    if (!options.deferStart) { void runtime.controller.resumeCompletionSummaryGaps().catch(() => {}); }
     return facade;
   }
 
@@ -2859,6 +2861,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       rawExchangeStore?: RawExchangeStore | null;
       /** 2026-12-15（P3）：长任务周期汇报阈值（毫秒；缺省 5 小时；<=0 关闭）。 */
       longRunReportThresholdMs?: number;
+      deferStart?: boolean;
   /**
    * G4（2026-11-08 第 281 轮）：**工具公开用法登记**（缺省空 ⇒ 不注入任何说明）。
    *
@@ -2870,6 +2873,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       configuredWorkspaceRootPath?: string;
     } = {},
   ) {
+    this.isDeferStartFacade = options.deferStart === true;
     this.statusPollIntervalMilliseconds =
       options.statusPollIntervalMilliseconds ?? 25;
     this.longRunReportThresholdMs =
@@ -4548,6 +4552,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         requireSession: (sessionId: string) => {
           this.requireSession(sessionId);
         },
+        assertSubmissionAllowed: () => this.runtime.controller.assertExecutionNotSuspended(),
         findIdempotencyEntry: (ledgerKey: string) =>
           this.missionTaskRegistry.findIdempotencyEntryByLedgerKey(ledgerKey),
         findTaskRecord: (taskIdentifier: string) =>
@@ -5005,6 +5010,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         },
         stateDirectory: this.stateDirectory,
         maskUserIngressText: (text: string) => this.maskUserIngressText(text),
+        assertExecutionNotSuspended: () => this.runtime.controller.assertExecutionNotSuspended(),
         mainAgentTurnsByConversation: this.mainAgentTurnsByConversation,
         recordUserInstructionGuidanceBestEffort: async (messageText, sessionProjectIdentifier) =>
           await this.recordUserInstructionGuidanceBestEffort(messageText, sessionProjectIdentifier),
@@ -7747,6 +7753,47 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly elapsedMs: number;
   }): Promise<void> {
     return await this.createLongRunReportFacet().produceLongRunReport(input);
+  }
+
+  private readonly isDeferStartFacade: boolean;
+  private facadeActivatePromise: Promise<void> | null = null;
+
+  /** V19 卡 C：门面侧排空开关（委派给控制器单一状态源）。 */
+  setDispatchPaused(paused: boolean): void {
+    this.runtime.controller.setDispatchPaused(paused);
+  }
+
+  isDispatchPaused(): boolean {
+    return this.runtime.controller.isDispatchPaused();
+  }
+
+  getInFlightExecutionSnapshot(): ReturnType<ApplicationRuntime["controller"]["getInFlightExecutionSnapshot"]> {
+    return this.runtime.controller.getInFlightExecutionSnapshot();
+  }
+
+  /** V19 卡 B：当前内核是否已激活（deferStart 创建后 activate 前为 false）。 */
+  isRuntimeActivated(): boolean {
+    return this.runtime.controller.isRuntimeActivated();
+  }
+
+  /**
+   * V19 卡 B：一次性激活 standby/deferStart facade 为完整运行态（幂等；并发重复调用共用同一 Promise）。
+   * 激活完成后执行延迟启动步骤、启动长任务汇报监控与启动补扫；激活失败保持未激活态允许重试。
+   */
+  async activate(): Promise<void> {
+    this.assertOpen();
+    if (this.facadeActivatePromise !== null) return this.facadeActivatePromise;
+    this.facadeActivatePromise = (async () => {
+      await this.runtime.activate?.();
+      if (this.isDeferStartFacade) {
+        this.startLongRunReportMonitor();
+        await this.runtime.controller.resumeCompletionSummaryGaps().catch(() => {});
+      }
+    })().catch((error: unknown) => {
+      this.facadeActivatePromise = null;
+      throw error;
+    });
+    return this.facadeActivatePromise;
   }
 
   async shutdown(): Promise<void> {
