@@ -4224,6 +4224,16 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
         },
         userInstructionCounter: this.userInstructionCounter,
         webSearchSettingsStore: () => this.webSearchSettingsStore(),
+        statusPollIntervalMilliseconds: this.statusPollIntervalMilliseconds,
+        isClosed: () => this.isClosedFlag,
+        findMonitorTaskRecord: (taskIdentifier: string) =>
+          this.missionTaskRegistry.findTaskRecord(taskIdentifier),
+        isTerminalStatusForMonitor: (status: PublicTaskStatus) => this.isTerminalStatus(status),
+        captureAuthoritativeForMonitor: async (record) =>
+          await this.captureAuthoritativeResult(record as TaskRecord),
+        releaseInstructionSlotForMonitor: async (record, status) =>
+          await this.releaseInstructionSlotAndDispatchNext(record as TaskRecord, status),
+        trackPollForMonitor: (promise: Promise<void>) => this.trackPoll(promise),
       });
     }
     return this.facetsInstance;
@@ -4305,74 +4315,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
   private taskStatusMonitorServiceInstance: TaskStatusMonitorService | null = null;
 
   private getTaskStatusMonitorService(): TaskStatusMonitorService {
-    if (this.taskStatusMonitorServiceInstance === null) {
-      this.taskStatusMonitorServiceInstance = new TaskStatusMonitorService({
-        pollIntervalMilliseconds: this.statusPollIntervalMilliseconds,
-        isClosed: () => this.isClosedFlag,
-        findTaskRecord: (taskIdentifier: string) =>
-          this.missionTaskRegistry.findTaskRecord(taskIdentifier) as
-            | TaskMonitorRecord
-            | undefined,
-        queryMissionStatus: async (missionIdentifier: string) =>
-          await this.runtime.controller.queryMissionStatus(missionIdentifier),
-        mapMissionStatus: (missionStatus) =>
-          this.mapMissionStatus(
-            missionStatus as {
-              summary?: { status?: string } | null;
-              taskChain?: { tasks: Array<{ status: string }> } | null;
-            },
-          ),
-        isTerminalStatus: (status) =>
-          this.isTerminalStatus(status as PublicTaskStatus),
-        captureAuthoritativeResult: async (record) =>
-          await this.captureAuthoritativeResult(record as unknown as TaskRecord),
-        emitTaskFinished: (event) => {
-          this.emit({
-            eventType: "task-finished",
-            taskIdentifier: event.taskIdentifier,
-            status: event.status as PublicTaskStatus,
-            revision: event.revision,
-            idempotencyId: this.nextEventIdempotencyId(),
-          });
-        },
-        emitTaskStatus: (event) => {
-          this.emit({
-            eventType: "task-status",
-            taskIdentifier: event.taskIdentifier,
-            status: event.status as PublicTaskStatus,
-            revision: event.revision,
-            idempotencyId: this.nextEventIdempotencyId(),
-          });
-        },
-        touchInstructionHeartbeat: (record) => {
-          const link = (record as unknown as {
-            instructionLink?: { instructionIdentifier: string } | null;
-          }).instructionLink;
-          if (link === undefined || link === null) return;
-          void this.getInstructionWindowStore()
-            .then((store) => store.markHeartbeat(link.instructionIdentifier))
-            .catch(() => undefined);
-        },
-        releaseInstructionSlot: async (record, status) => {
-          await this.releaseInstructionSlotAndDispatchNext(
-            record as unknown as TaskRecord,
-            status as PublicTaskStatus,
-          );
-        },
-        createInterval: (callback, milliseconds) => {
-          const timer = setInterval(callback, milliseconds);
-          timer.unref?.();
-          return timer;
-        },
-        clearInterval: (timer) => {
-          clearInterval(timer as NodeJS.Timeout);
-        },
-        trackPoll: (promise) => {
-          this.trackPoll(promise);
-        },
-      });
-    }
-    return this.taskStatusMonitorServiceInstance;
+    return this.facets.createTaskStatusMonitorFacet().getTaskStatusMonitorService();
   }
 
   // ─── MISSION-WRITE-01：指令窗口准入/释放/补位派发服务（端口注入） ───

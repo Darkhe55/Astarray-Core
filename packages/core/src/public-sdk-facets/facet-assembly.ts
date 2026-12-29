@@ -89,7 +89,10 @@ import type { SummaryFacetHost } from "./summary-facet.js";
 import type { ToolPackageFacetHost } from "./tool-package-facet.js";
 import type { WebSearchFacetHost } from "./web-search-facet.js";
 
-export type FacetAssemblyHost = AgentDirectFacetHost & AgentMemoryFacetHost & AuthoritativeResultFacetHost & ClarificationFacetHost & CollaborationFacetHost & CompletionSummaryFacetHost & ContextFacetHost & ConversationFacetHost & CrossProjectFacetHost & DecisionFacetHost & DispatchFacetHost & EnvironmentFacetHost & EscalationFacetHost & ExplicitCommandFacetHost & GoalFacetHost & GuidanceFacetHost & GuidanceRecordFacetHost & InboxFacetHost & IngressFacetHost & InstructionFacetHost & LongRunReportFacetHost & MainAgentFacetHost & MissionFacetHost & MissionTaskFacetHost & OpsFacetHost & PendingItemsFacetHost & PermissionAskFacetHost & PermissionFacetHost & ProcessExecutionFacetHost & ProjectLocationFacetHost & RecoveryFacetHost & RuntimeDiagnosticsFacetHost & ScopeAuthorizationFacetHost & ScopedPermissionFacetHost & ScopedSettingsFacetHost & SettingsFacetHost & ShutdownFacetHost & SubmissionFacetHost & SummaryFacetHost & ToolPackageFacetHost & WebSearchFacetHost;
+import { TaskStatusMonitorFacet } from "./task-status-monitor-facet.js";
+import type { TaskStatusMonitorFacetHost } from "./task-status-monitor-facet.js";
+
+export type FacetAssemblyHost = AgentDirectFacetHost & AgentMemoryFacetHost & AuthoritativeResultFacetHost & ClarificationFacetHost & CollaborationFacetHost & CompletionSummaryFacetHost & ContextFacetHost & ConversationFacetHost & CrossProjectFacetHost & DecisionFacetHost & DispatchFacetHost & EnvironmentFacetHost & EscalationFacetHost & ExplicitCommandFacetHost & GoalFacetHost & GuidanceFacetHost & GuidanceRecordFacetHost & InboxFacetHost & IngressFacetHost & InstructionFacetHost & LongRunReportFacetHost & MainAgentFacetHost & MissionFacetHost & MissionTaskFacetHost & OpsFacetHost & PendingItemsFacetHost & PermissionAskFacetHost & PermissionFacetHost & ProcessExecutionFacetHost & ProjectLocationFacetHost & RecoveryFacetHost & RuntimeDiagnosticsFacetHost & ScopeAuthorizationFacetHost & ScopedPermissionFacetHost & ScopedSettingsFacetHost & SettingsFacetHost & ShutdownFacetHost & SubmissionFacetHost & SummaryFacetHost & ToolPackageFacetHost & WebSearchFacetHost & TaskStatusMonitorFacetHost;
 
 export class FacetAssembly {
   constructor(private readonly host: FacetAssemblyHost) {}
@@ -420,5 +423,13 @@ export class FacetAssembly {
       this.missionFacetInstance = new MissionFacet(this.host);
     }
     return this.missionFacetInstance;
+  }
+
+  private taskStatusMonitorFacetInstance: TaskStatusMonitorFacet | null = null;
+  createTaskStatusMonitorFacet(): TaskStatusMonitorFacet {
+    if (this.taskStatusMonitorFacetInstance === null) {
+      this.taskStatusMonitorFacetInstance = new TaskStatusMonitorFacet(this.host);
+    }
+    return this.taskStatusMonitorFacetInstance;
   }
 }

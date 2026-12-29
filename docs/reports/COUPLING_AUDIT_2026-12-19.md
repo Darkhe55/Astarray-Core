@@ -315,7 +315,14 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   diff +438/−954）；`facet-assembly.ts` 425 行（含 41 个薄工厂与 import/类型交集，无业务逻辑）。
   验证：typecheck 0、verify:decoupling-imports 通过、10 个跨领域测试文件 56 tests 通过（含 public-sdk.test.ts、surface-guard、
   main-agent-async-turn、escalation-sdk-entry、ingress-mask、scoped-permission、exec01-04、auth-scope-gate、inbox-wake、obs-run-collector-wiring）。
+- 第 26 刀（2026-12-30）：`getTaskStatusMonitorService`（任务状态监视器装配，70 行）→ 新
+  `public-sdk-facets/task-status-monitor-facet.ts`：构造 TaskStatusMonitorService 并缓存于子门面；状态映射直接使用纯函数
+  mapMissionStatus；宿主对象在原有合并宿主上追加 statusPollIntervalMilliseconds / isClosed / findMonitorTaskRecord /
+  isTerminalStatusForMonitor / captureAuthoritativeForMonitor / releaseInstructionSlotForMonitor / trackPollForMonitor；
+  FacetAssembly 增 createTaskStatusMonitorFacet；`public-sdk.ts` 7,771 → 7,714 行（−57）；
+  验证：typecheck 0、verify:decoupling-imports 通过、6 个相关测试文件 37 tests 通过。
 - 下一刀候选：
+
 工厂装配集中化（见 §7.1 设计草案）。
 
 
