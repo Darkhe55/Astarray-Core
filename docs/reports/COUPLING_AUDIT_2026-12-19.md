@@ -328,7 +328,17 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   releaseDispatchLock（锁逻辑仍在 facade 字段 isDispatchingQueuedTask 上）；submitPrompt 仍经 runtime.controller.handleUserMessage；
   FacetAssembly 增 createInstructionWindowDispatchFacet；`public-sdk.ts` 7,714 → 7,617 行（−97）；
   验证：typecheck 0、verify:decoupling-imports 通过、6 个相关测试文件 37 tests 通过。
+- 第 28 刀（2026-12-30）：`getMissionSubmissionService`（任务提交服务装配，213 行）→ 新
+  `public-sdk-facets/mission-submission-facet.ts`：首次调用时以完整端口集合构造 MissionSubmissionService 并缓存于子门面；
+  宿主对象追加 15 个回调/字段（findSubmissionIdempotencyEntry / recordSubmissionIdempotencyEntry / persistSubmissionIdempotencyLedger /
+  findSubmissionTaskRecord / registerSubmissionTaskRecord / admitSubmissionInstruction / startSubmissionTaskMonitor /
+  stopSubmissionTaskMonitor / toSubmissionTaskResult / requireSubmissionTask / isTerminalStatusForSubmission /
+  releaseInstructionSlotForSubmission 等；复用既有 runtime.controller / queuedTaskIdentifiers getter / read+writePersistedRollupLinkIntents /
+  emit / nextEventIdempotencyId / getInstructionWindowStore / createPublicError）；FacetAssembly 增 createMissionSubmissionFacet；
+  `public-sdk.ts` 7,617 → 7,438 行（−179）；验证：typecheck 0、verify:decoupling-imports 通过、7 个相关测试文件 59 tests 通过
+  （mission-submission-service、mission-task-registry、b9-mission-lifecycle-e2e、reliability-sdk-idempotency、instruction-window-queue、public-sdk.test、public-sdk-surface-guard）。
 - 下一刀候选：
+
 
 
 工厂装配集中化（见 §7.1 设计草案）。

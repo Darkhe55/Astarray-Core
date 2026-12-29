@@ -4254,6 +4254,37 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
         releaseDispatchLock: () => {
           this.isDispatchingQueuedTask = false;
         },
+        findSubmissionIdempotencyEntry: (ledgerKey) =>
+          this.missionTaskRegistry.findIdempotencyEntryByLedgerKey(ledgerKey),
+        recordSubmissionIdempotencyEntry: (ledgerKey, entry) => {
+          this.missionTaskRegistry.recordIdempotencyEntryByLedgerKey(
+            ledgerKey,
+            entry as MissionTaskIdempotencyEntry,
+          );
+        },
+        persistSubmissionIdempotencyLedger: async () => await this.persistTaskIdempotencyLedger(),
+        findSubmissionTaskRecord: (taskIdentifier: string) =>
+          this.missionTaskRegistry.findTaskRecord(taskIdentifier),
+        registerSubmissionTaskRecord: (taskIdentifier, record) => {
+          this.missionTaskRegistry.upsertTaskRecord(taskIdentifier, record as TaskRecord);
+        },
+        admitSubmissionInstruction: async (input) => await this.admitInstructionForTask(input),
+        startSubmissionTaskMonitor: (taskIdentifier: string) => {
+          this.startTaskMonitor(taskIdentifier);
+        },
+        toSubmissionTaskResult: (taskIdentifier, record) =>
+          this.toTaskResult(taskIdentifier, record as TaskRecord),
+        requireSubmissionTask: (taskIdentifier, sessionId) =>
+          this.requireTask(taskIdentifier, sessionId) as unknown as MissionTaskRecordData,
+        isTerminalStatusForSubmission: (status: PublicTaskStatus) => this.isTerminalStatus(status),
+        stopSubmissionTaskMonitor: (taskIdentifier: string) => {
+          this.stopTaskMonitor(taskIdentifier);
+        },
+        releaseInstructionSlotForSubmission: async (record, terminalStatus) =>
+          await this.releaseInstructionSlotAndDispatchNext(
+            record as TaskRecord,
+            terminalStatus as PublicTaskStatus,
+          ),
       });
     }
     return this.facetsInstance;
@@ -4350,217 +4381,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
   private missionSubmissionServiceInstance: MissionSubmissionService | null = null;
 
   private getMissionSubmissionService(): MissionSubmissionService {
-    if (this.missionSubmissionServiceInstance === null) {
-      this.missionSubmissionServiceInstance = new MissionSubmissionService({
-        assertOpen: () => this.assertOpen(),
-        requireSession: (sessionId: string) => {
-          this.requireSession(sessionId);
-        },
-        assertSubmissionAllowed: () => this.runtime.controller.assertExecutionNotSuspended(),
-        findIdempotencyEntry: (ledgerKey: string) =>
-          this.missionTaskRegistry.findIdempotencyEntryByLedgerKey(ledgerKey),
-        findTaskRecord: (taskIdentifier: string) =>
-          this.missionTaskRegistry.findTaskRecord(taskIdentifier) as
-            | MissionTaskRecordData
-            | undefined,
-        currentMode: () => this.runtime.controller.getCurrentMode(),
-        validateTargetAgentInstance: async (agentInstanceIdentifier: string) => {
-          if (this.stateDirectory === null) {
-            throw new PublicApplicationError(
-              "missing-state-directory",
-              "未配置状态目录：无法校验目标 Agent",
-            );
-          }
-          const registry = new AgentCreationRegistry({
-            stateDirectory: this.stateDirectory,
-          });
-          const record = await registry.getRecord(agentInstanceIdentifier);
-          if (record === null || record.recycledAtIso !== null) {
-            throw new PublicApplicationError(
-              "target-agent-invalid",
-              "目标 Agent 不存在或已回收: " + agentInstanceIdentifier,
-            );
-          }
-        },
-        validateWorkspaceRootPath: async (workspaceRootPath: string) => {
-          if (!path.isAbsolute(workspaceRootPath)) {
-            throw new PublicApplicationError(
-              "workspace-root-invalid",
-              "执行根必须是绝对路径: " + workspaceRootPath,
-            );
-          }
-          const workspaceStatistics = await fs
-            .stat(workspaceRootPath)
-            .catch(() => null);
-          if (
-            workspaceStatistics === null ||
-            !workspaceStatistics.isDirectory()
-          ) {
-            throw new PublicApplicationError(
-              "workspace-root-invalid",
-              "执行根不存在或不是目录: " + workspaceRootPath,
-            );
-          }
-        },
-        admitInstruction: async (input: MissionSubmissionInputData) =>
-          await this.admitInstructionForTask(input),
-        linkInstructionMission: async (instructionIdentifier, missionIdentifier) => {
-          await (
-            await this.getInstructionWindowStore()
-          ).linkMission(instructionIdentifier, missionIdentifier);
-        },
-        persistRollupLinkIntent: async (taskIdentifier, intent) => {
-          const map = await this.readPersistedRollupLinkIntents();
-          map[taskIdentifier] = intent;
-          await this.writePersistedRollupLinkIntents(map);
-        },
-        submitPromptToController: async (input) => {
-          try {
-            const agentIdentityProfile =
-              input.targetAgentInstanceIdentifier === undefined
-                ? undefined
-                : {
-                    agentInstanceIdentifier: input.targetAgentInstanceIdentifier,
-                    displayName: input.targetAgentDisplayName ?? null,
-                    hierarchyLevel: input.targetAgentHierarchyLevel ?? 1,
-                    parentAgentInstanceIdentifier: input.targetAgentParentIdentifier ?? null,
-                    isUserCreated: (input.targetAgentParentIdentifier ?? null) === null,
-                  };
-            return await this.runtime.controller.handleUserMessage(input.prompt, {
-              sessionIdentifier: input.sessionId,
-              /**
-               * 2026-12-14（P1）：授权原样交给控制器解析（有档案挂档案、
-               * 无档案走 mission 级兜底），不在门面各自为政。
-               */
-              ...(input.allowedToolNames === undefined
-                ? {}
-                : { requestedDelegatedToolNames: input.allowedToolNames }),
-              ...(input.thinkingIntensity === undefined
-                ? {}
-                : { thinkingIntensity: input.thinkingIntensity }),
-              ...(input.projectIdentifier === undefined
-                ? {}
-                : { projectIdentifier: input.projectIdentifier }),
-              ...(input.conversationIdentifier === undefined
-                ? {}
-                : { conversationIdentifier: input.conversationIdentifier }),
-              ...(input.workspaceRootPath === undefined
-                ? {}
-                : { workspaceRootPath: input.workspaceRootPath }),
-              ...(input.targetAgentInstanceIdentifier === undefined
-                ? {}
-                : {
-                    targetAgentInstanceIdentifier:
-                      input.targetAgentInstanceIdentifier,
-                  }),
-              ...(input.goalIdentifier === undefined
-                ? {}
-                : { goalIdentifier: input.goalIdentifier }),
-              /** COMM-ENVELOPE P0：来源透传给控制器（委派路径显式 agent-delegation）。 */
-              ...(input.origin === undefined ? {} : { origin: input.origin }),
-              ...(input.responsibleSecondaryAgentInstanceId === undefined
-                ? {}
-                : {
-                    responsibleSecondaryAgentInstanceId:
-                      input.responsibleSecondaryAgentInstanceId,
-                  }),
-              ...(input.assignedFileList === undefined
-                ? {}
-                : { assignedFileList: input.assignedFileList }),
-              ...(input.executionPath === undefined
-                ? {}
-                : { executionPath: input.executionPath }),
-              ...(input.excludeToolNames === undefined
-                ? {}
-                : { excludeToolNames: input.excludeToolNames }),
-              ...(input.rollupLinkIntent === undefined
-                ? {}
-                : { rollupLinkIntent: input.rollupLinkIntent }),
-              ...(agentIdentityProfile === undefined ? {} : { agentIdentityProfile }),
-            });
-          } catch (error) {
-            throw new PublicApplicationError(
-              "submit-failed",
-              "任务提交失败: " + (error as Error).message,
-            );
-          }
-        },
-        registerTaskRecord: (taskIdentifier: string, record: MissionTaskRecordData) => {
-          this.missionTaskRegistry.upsertTaskRecord(taskIdentifier, record as TaskRecord);
-        },
-        markTaskQueued: (taskIdentifier: string) => {
-          this.queuedTaskIdentifiers.push(taskIdentifier);
-        },
-        claimIdempotency: async (ledgerKey, entry) => {
-          this.missionTaskRegistry.recordIdempotencyEntryByLedgerKey(
-            ledgerKey,
-            entry as MissionTaskIdempotencyEntry,
-          );
-          await this.persistTaskIdempotencyLedger();
-        },
-        settleIdempotencyClaim: async (ledgerKey, missionIdentifier) => {
-          const claimedEntry =
-            this.missionTaskRegistry.findIdempotencyEntryByLedgerKey(ledgerKey);
-          if (claimedEntry !== undefined) {
-            this.missionTaskRegistry.recordIdempotencyEntryByLedgerKey(ledgerKey, {
-              ...claimedEntry,
-              missionIdentifier,
-              settledAtIso: new Date().toISOString(),
-            });
-            await this.persistTaskIdempotencyLedger();
-          }
-        },
-        emitTaskStatus: (event) => {
-          this.emit({
-            eventType: "task-status",
-            taskIdentifier: event.taskIdentifier,
-            status: event.status,
-            revision: event.revision,
-            idempotencyId: this.nextEventIdempotencyId(),
-          });
-        },
-        startTaskMonitor: (taskIdentifier: string) => {
-          this.startTaskMonitor(taskIdentifier);
-        },
-        toTaskResult: (taskIdentifier: string, record: MissionTaskRecordData) =>
-          this.toTaskResult(taskIdentifier, record as TaskRecord),
-        createPublicError: (errorCode: string, message: string) =>
-          new PublicApplicationError(errorCode, message),
-        nowIso: () => new Date().toISOString(),
-        requireTask: (taskIdentifier: string, sessionId: string) =>
-          this.requireTask(taskIdentifier, sessionId) as unknown as MissionTaskRecordData,
-        isTerminalStatus: (status) =>
-          this.isTerminalStatus(status as PublicTaskStatus),
-        stopTaskMonitor: (taskIdentifier: string) => {
-          this.stopTaskMonitor(taskIdentifier);
-        },
-        removeQueuedTask: (taskIdentifier: string) => {
-          const queueIndex = this.queuedTaskIdentifiers.indexOf(taskIdentifier);
-          if (queueIndex < 0) return false;
-          this.queuedTaskIdentifiers.splice(queueIndex, 1);
-          return true;
-        },
-        cancelMission: async (missionIdentifier: string) => {
-          await this.runtime.controller.cancelMission(missionIdentifier);
-        },
-        emitTaskFinished: (event) => {
-          this.emit({
-            eventType: "task-finished",
-            taskIdentifier: event.taskIdentifier,
-            status: event.status,
-            revision: event.revision,
-            idempotencyId: this.nextEventIdempotencyId(),
-          });
-        },
-        releaseInstructionSlot: async (record, terminalStatus) => {
-          await this.releaseInstructionSlotAndDispatchNext(
-            record as unknown as TaskRecord,
-            terminalStatus as PublicTaskStatus,
-          );
-        },
-      });
-    }
-    return this.missionSubmissionServiceInstance;
+    return this.facets.createMissionSubmissionFacet().getMissionSubmissionService();
   }
 
   /** P2 续：设置变更子门面的窄接口装配（首次构造后缓存）。 */
