@@ -4116,6 +4116,89 @@ export const MUTATIONS = [
       "解析器退回只认两段规则名 ⇒ 整文件打码产出的 `[[SECRET:file:<类别>:1]]` 在任何界面都无法识别、无法聚焦揭示" +
       "（原文虽未泄漏，但用户只看到一串裸文本）⇒ 解析与产出往返反例必须变红",
   },
+{
+    mutationIdentifier: "sensitive-view01-cli-badges-not-rendered",
+    targetFile: "packages/core/src/tools/sensitive-placeholder-masking.ts",
+    find: `"⟨" + segment.ruleName + ":" + String(segment.ordinal) + "⟩"`,
+    replace: `segment.placeholder`,
+    testFiles: [
+      "tests/core/unit/sensitive-view01-cli-placeholder-display.test.ts",
+      "tests/tui/unit/sensitive-view01-cli-reveal.test.ts",
+    ],
+    expectedFailingTestNames: [
+      "① 占位符渲染成徽标，其余文本逐字不变",
+      "① 留档保持原样占位符，显示渲染成徽标",
+    ],
+    rationale:
+      "占位符不再渲染成徽标 ⇒ CLI 输出退回裸 `[[SECRET:…]]`，用户看不出为什么打码、也不知道可显式揭示 ⇒ 两条反例必须变红",
+  },
+  {
+    mutationIdentifier: "sensitive-view01-cli-reveal-skips-focus-token",
+    targetFile: "packages/tui/src/cli/sensitive-secret-reveal.ts",
+    find: "    focusToken = input.application.issueSensitiveFocusToken({\n      placeholder: input.placeholder,\n    }).focusToken;",
+    replace: `    focusToken = "fixed-token";`,
+    testFiles: ["tests/tui/unit/sensitive-view01-cli-reveal.test.ts"],
+    expectedFailingTestNames: ["③ 成功：先申请一次性凭证再取原文，且只揭示点名的那一个"],
+    rationale:
+      "不申请一次性凭证就取原文 ⇒ 揭示绕过凭证门（一次性/短时/单占位符约束失效）⇒ 该反例必须变红",
+  },
+  {
+    mutationIdentifier: "sensitive-view01-cli-reveal-fabricates-on-rejection",
+    targetFile: "packages/tui/src/cli/sensitive-secret-reveal.ts",
+    find: `  if (!outcome.isRevealed) {
+    input.writeNotice("无法显示原文：" + outcome.reason);
+    return;
+  }`,
+    replace: `  if (!outcome.isRevealed) {
+    input.writeNotice("已显示原文。");
+    input.writeSecretText("（已显示）");
+    return;
+  }`,
+    testFiles: ["tests/tui/unit/sensitive-view01-cli-reveal.test.ts"],
+    expectedFailingTestNames: ["④ 凭证被拒（isRevealed:false）⇒ 只写原因，绝不写出任何原文"],
+    rationale:
+      "凭证被拒也报「已显示原文」并写出占位文本 ⇒ 把失败伪装成成功（正是本仓库反复禁止的假绿）⇒ 该反例必须变红",
+  },
+  {
+    mutationIdentifier: "sensitive-view01-cli-reveal-target-guesses",
+    targetFile: "packages/core/src/tools/sensitive-placeholder-masking.ts",
+    find: `  return {\r\n    kind: "invalid",\r\n    reason:\r\n      "揭示目标必须是**一个**原样占位符 [[SECRET:规则:序号]] 或徽标 ⟨规则:序号⟩（不猜、不接受片段或多个）。",\r\n  };`,
+    replace: `  return { kind: "ok", placeholder: trimmed };`,
+    testFiles: ["tests/core/unit/sensitive-view01-cli-placeholder-display.test.ts"],
+    expectedFailingTestNames: ["⑥ 揭示目标：片段 / 多个 / 空 / 畸形一律拒绝（不猜、不提供全部展开）"],
+    rationale:
+      "揭示目标不再校验 ⇒ 片段、多个占位符都能通过（等于提供「全部展开」，且把用户输入当成占位符去查保险库）⇒ 该反例必须变红",
+  },
+  {
+    mutationIdentifier: "sensitive-view01-cli-stream-sink-raw-display",
+    targetFile: "packages/tui/src/cli/run-command.ts",
+    find: "      input.writeDisplayText(renderSensitivePlaceholderBadges(text));",
+    replace: "      input.writeDisplayText(text);",
+    testFiles: ["tests/tui/unit/sensitive-view01-cli-reveal.test.ts"],
+    expectedFailingTestNames: ["① 留档保持原样占位符，显示渲染成徽标"],
+    rationale:
+      "显示退回原样文本 ⇒ 用户在 CLI 里只看到裸 `[[SECRET:…]]`（显示侧未接线）⇒ 该反例必须变红",
+  },
+  {
+    mutationIdentifier: "sensitive-view01-cli-reveal-output-redacted",
+    targetFile: "packages/tui/src/cli/json-output.ts",
+    find: "  process.stderr.write(`${stripAnsiControlSequences(text)}\\n`);",
+    replace: "  writeDiagnosticText(text);",
+    testFiles: ["tests/tui/unit/sensitive-view01-cli-reveal.test.ts"],
+    expectedFailingTestNames: ["⑧ 揭示原文写出点不得脱敏（否则揭示等于没揭示），但必须去 ANSI"],
+    rationale:
+      "揭示原文改走脱敏漏斗 ⇒ 原文本来就是凭据形状，脱敏后用户拿到的又是一个打码串（揭示等于没揭示）⇒ 该反例必须变红",
+  },
+  {
+    mutationIdentifier: "sensitive-view01-cli-reveal-output-keeps-ansi",
+    targetFile: "packages/tui/src/cli/json-output.ts",
+    find: "stripAnsiControlSequences(text)",
+    replace: "text",
+    testFiles: ["tests/tui/unit/sensitive-view01-cli-reveal.test.ts"],
+    expectedFailingTestNames: ["⑧ 揭示原文写出点不得脱敏（否则揭示等于没揭示），但必须去 ANSI"],
+    rationale:
+      "揭示原文不再去 ANSI 控制序列 ⇒ 原文里的控制序列可以伪造终端输出（SEC-02 通道 14 的原始风险）⇒ 该反例必须变红",
+  },
 ];
 
 function sha256OfFile(filePath) {

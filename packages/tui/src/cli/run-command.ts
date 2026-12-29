@@ -14,6 +14,7 @@ import { runConfigSchema } from "../../../core/src/core/schemas.js";
 import {
   writeDiagnosticText,
   writeStructuredDiagnosticLine,
+  writeRevealedSecretText,
   EXIT_CODES,
   failWith,
   logToStderr,
@@ -27,6 +28,11 @@ import {
   type PreviousApprovalRecord,
 } from "./permission-ask-adjudication.js";
 import { waitForPermissionAsk } from "./permission-ask-wait.js";
+import {
+  renderSensitivePlaceholderBadges,
+  resolveSensitiveRevealTarget,
+} from "../../../core/src/tools/sensitive-placeholder-masking.js";
+import { revealRequestedSecretPlaceholder } from "./sensitive-secret-reveal.js";
 import {
   resolveExecutionEventOutputTarget,
   subscribeExecutionStatusJsonLines,
@@ -122,6 +128,14 @@ export interface RunCommandOptions {
    * 语义：写受限、**读不设防**；仅在强档不可用时使用，且必须由用户显式传参。
    */
   isSandboxWeakIsolationEnabled?: boolean;
+  /**
+   * SENSITIVE-VIEW-01（2026-12-30）：用户**显式**要求揭示的占位符
+   * （原样 `[[SECRET:规则:序号]]` 或徽标 `⟨规则:序号⟩`；一次只允许一个）。
+   *
+   * 揭示必须在**本进程内**执行（保险库在进程内、随 shutdown 消失），
+   * 因此只能在 run 收口前做；未给 ⇒ 不揭示任何原文。
+   */
+  revealSecretPlaceholder?: string;
 }
 
 export async function executeRunCommand(options: RunCommandOptions): Promise<number> {
@@ -142,6 +156,25 @@ export async function executeRunCommand(options: RunCommandOptions): Promise<num
       EXIT_CODES.USAGE_ERROR,
     );
   }
+
+  /**
+   * SENSITIVE-VIEW-01：`--reveal-secret` 的目标必须是**一个**占位符（原样或徽标），
+   * 否则 fail-closed（不猜、不接受片段、不提供"全部展开"）。
+   */
+  const revealTargetResolution =
+    options.revealSecretPlaceholder === undefined
+      ? null
+      : resolveSensitiveRevealTarget(options.revealSecretPlaceholder);
+  if (revealTargetResolution !== null && revealTargetResolution.kind === "invalid") {
+    failWith(
+      new Error("--reveal-secret " + revealTargetResolution.reason),
+      EXIT_CODES.USAGE_ERROR,
+    );
+  }
+  const revealTargetPlaceholder =
+    revealTargetResolution !== null && revealTargetResolution.kind === "ok"
+      ? revealTargetResolution.placeholder
+      : null;
 
   if (options.isSandboxWeakIsolationEnabled === true) {
     logToStderr(
@@ -168,11 +201,12 @@ export async function executeRunCommand(options: RunCommandOptions): Promise<num
     }
     throw error;
   }
-  // Ponder 模式下 handleUserMessage 返回的是内部哨兵值（不含正文），正文经 streamOutput 送达；
-  // 这里同时留档，供 JSON 输出返回真实回答。
-  const streamedAnswerChunks: string[] = [];
-  // permission-ask 的结构化询问随升级文本到达（ADR-0011），单独留档供裁决解析。
-  const escalationMessages: string[] = [];
+  /**
+   * SENSITIVE-VIEW-01（2026-12-30）：流式正文的**留档 / 显示**分离（见 `createRunStreamSink`）。
+   * Ponder 模式下 handleUserMessage 返回的是内部哨兵值（不含正文），正文经 streamOutput 送达；
+   * 这里同时留档，供 JSON 输出返回真实回答。
+   */
+  const streamSink = createRunStreamSink({ writeDisplayText: (text) => logToStderr(text) });
   /**
  * GUI-02-01 片③：最近一次**已登记**权限询问的锚点（由 `onPermissionAskWithIdentity` 写入）。
  * 裁决时用它经**同一服务**（`PermissionAskDecisionEntryService`）完成状态迁移 ——
@@ -244,12 +278,7 @@ const application = await AstarrayApplicationFacade.create({
     useFeedbackProcess: runConfig.runtime !== "mock",
     ...(options.isConversationMode === true ? { isConversationMode: true } : {}),
     streamOutput: (_missionIdentifier, text) => {
-      streamedAnswerChunks.push(text);
-      // ADR-0011：权限询问随升级文本到达，需结构化留档供用户裁决。
-      if (buildPermissionAskFromEscalation(text) !== null) {
-        escalationMessages.push(text);
-      }
-      logToStderr(text);
+      streamSink.append(text);
     },
     /**
      * GUI-02-01 片①②（2026-10-11）：权限询问**携带绝对身份**到达时，经**门面**登记
@@ -334,7 +363,7 @@ try {
       printJson({
         mode: "ponder",
         status: "done",
-        answer: streamedAnswerChunks.join(""),
+        answer: streamSink.answerChunks.join(""),
         prompt: options.prompt,
       });
       return EXIT_CODES.SUCCESS;
@@ -353,6 +382,10 @@ try {
         requestedBy: "user",
       });
       if (!activation.isActive) {
+        if (revealTargetPlaceholder !== null) {
+          /** `failWith` 直接退出进程（不跑 finally）⇒ 必须在这里如实说明揭示没有执行。 */
+          logToStderr("--reveal-secret 未执行：本次运行在揭示前已中止。");
+        }
         failWith(new Error(`目标模式未激活: ${activation.reason}`), EXIT_CODES.USAGE_ERROR);
       }
     }
@@ -394,7 +427,7 @@ try {
     let finalStatus = await waitForTaskTerminal(application, "cli-run", "cli-task", {
       timeoutMilliseconds,
       hasPendingPermissionAsk: () =>
-        escalationMessages.some(
+        streamSink.escalationMessages.some(
           (message) => buildPermissionAskFromEscalation(message) !== null,
         ),
     });
@@ -440,7 +473,7 @@ try {
       adjudicationRound += 1
     ) {
       const permissionAsk = await waitForPermissionAsk(
-        escalationMessages,
+        streamSink.escalationMessages,
         PERMISSION_ASK_WAIT_MILLISECONDS,
         () => application.mission.queryTask({ sessionId: "cli-run", taskIdentifier: "cli-task" }),
         0,
@@ -478,7 +511,7 @@ try {
          * "未能确认被请求的工具与参数…"的误导性告警（实测：用户刚拒绝后即出现）。
          * 这里 `escalationMessages` 中**已无**可解析询问 ⇒ 未解析项为 0 ⇒ 不告警。
          */
-        hasUnparsedEscalation: escalationMessages.some(
+        hasUnparsedEscalation: streamSink.escalationMessages.some(
           (message) => buildPermissionAskFromEscalation(message) === null,
         ),
       });
@@ -542,11 +575,11 @@ try {
           hasSucceededWithSameTarget: false,
         };
       }
-      escalationMessages.length = 0;
+      streamSink.clearEscalationMessages();
       finalStatus = await waitForTaskTerminal(application, "cli-run", "cli-task", {
         timeoutMilliseconds,
         hasPendingPermissionAsk: () =>
-          escalationMessages.some(
+          streamSink.escalationMessages.some(
             (message) => buildPermissionAskFromEscalation(message) !== null,
           ),
       });
@@ -561,6 +594,18 @@ try {
     });
     return finalStatus === "done" ? EXIT_CODES.SUCCESS : EXIT_CODES.FAILURE;
   } finally {
+    /**
+     * SENSITIVE-VIEW-01：显式揭示必须在**关应用之前**执行（保险库在进程内、随 shutdown 消失）。
+     * 失败如实写原因；原文只写 stderr 且**不经脱敏漏斗**（否则揭示等于没揭示）。
+     */
+    if (revealTargetPlaceholder !== null) {
+      revealRequestedSecretPlaceholder({
+        application,
+        placeholder: revealTargetPlaceholder,
+        writeNotice: (line) => logToStderr(line),
+        writeSecretText: (text) => writeRevealedSecretText(text),
+      });
+    }
     /**
      * OBS 收口（R73）：**先停采集**（stop 内部按保留策略整理一次），再关应用。
      * 采集收口失败只降级（写 stderr），**不影响任务结果**。
@@ -635,6 +680,43 @@ export async function waitForTaskTerminal(
 
 export function defaultStateDirectory(): string {
   return astarrayStateDirectory();
+}
+
+/**
+ * SENSITIVE-VIEW-01（2026-12-30）：流式正文的**留档 / 显示**分离。
+ *
+ * - 留档（`answerChunks` / `escalationMessages`）必须是**原样文本**：权限询问解析与 JSON 输出
+ *   都依赖原样占位符（`--reveal-secret` 也要靠原样占位符定位）；
+ * - 显示（写 stderr）渲染成徽标 `⟨规则:序号⟩`，否则用户只看到一串裸 `[[SECRET:…]]`，
+ *   既看不出"为什么打码"，也不知道这是可以显式揭示的占位符。
+ */
+export interface RunStreamSink {
+  readonly answerChunks: string[];
+  readonly escalationMessages: string[];
+  append(text: string): void;
+  clearEscalationMessages(): void;
+}
+
+export function createRunStreamSink(input: {
+  readonly writeDisplayText: (text: string) => void;
+}): RunStreamSink {
+  const answerChunks: string[] = [];
+  const escalationMessages: string[] = [];
+  return {
+    answerChunks,
+    escalationMessages,
+    append(text: string): void {
+      answerChunks.push(text);
+      // ADR-0011：权限询问随升级文本到达，需结构化留档供用户裁决（按**原样**文本解析）。
+      if (buildPermissionAskFromEscalation(text) !== null) {
+        escalationMessages.push(text);
+      }
+      input.writeDisplayText(renderSensitivePlaceholderBadges(text));
+    },
+    clearEscalationMessages(): void {
+      escalationMessages.length = 0;
+    },
+  };
 }
 
 

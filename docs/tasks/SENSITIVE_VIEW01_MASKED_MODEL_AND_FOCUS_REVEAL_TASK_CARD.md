@@ -104,3 +104,39 @@
 - 结果新增 `maskedSensitiveCount` / `redactionNote`（只含规则名与数量）。
 - 反例 3 条：打码 + 聚焦揭示、无保险库仍拒绝、无胶囊时不产生占位符；全部通过。
 - 端到端：`sensitive-content-production-wiring` 追加不变量——**发往模型的每个请求体**都不含原文。
+
+## 11. headless CLI 侧：占位符显示与显式揭示入口（2026-12-30 核对）
+
+现状（本节为新增，历史原文保留）：本卡此前覆盖 Core 打码器 / 保险库 / 聚焦凭证与呈现层解析出口；
+命令行侧此前**没有**"给人看"的占位符显示，也**没有**用户显式揭示入口。本轮补齐：
+
+- 显示侧：`packages/core/src/tools/sensitive-placeholder-masking.ts` 新增 `renderSensitivePlaceholderBadges(text)`——
+  把占位符渲染成徽标 `⟨规则:序号⟩`（规则名解释"为什么打码"，值永不可见），非占位符文本**逐字不变**；
+  解析口径与 `parseSensitivePlaceholders` 完全一致（形似文本按普通文本保留）。
+- 目标解析：同文件新增 `resolveSensitiveRevealTarget(input)`——**只接受一个**原样占位符或徽标，
+  片段 / 多个 / 空 / 畸形一律 `invalid`（不猜、不提供"全部展开"）。
+- 写出点：`packages/tui/src/cli/json-output.ts` 新增 `writeRevealedSecretText(text)`——写 stderr、
+  **不经脱敏**（原文本身就是凭据形状，走脱敏漏斗等于没揭示），仅去 ANSI 控制序列；刻意不截断、不转义换行。
+- 揭示流程：`packages/tui/src/cli/sensitive-secret-reveal.ts`（新）——先经门面 `issueSensitiveFocusToken`
+  申请一次性聚焦凭证，再 `revealSensitiveText` 取原文；凭证被拒 / 未知占位符 / 保险库未装配（端口抛错）
+  一律**如实写原因且绝不写出任何原文**，端口抛错不逃出调用方。
+- 入口：`run --reveal-secret <占位符或徽标>`（`packages/tui/src/cli.tsx` + `run-command.ts`）；
+  非法目标 fail-closed（退出码 2）；揭示在 `finally` 中、`application.shutdown()` **之前**执行
+  （保险库只在进程内、随 shutdown 消失）；目标模式激活失败（直接退出、不跑 finally）时补写
+  "本次运行在揭示前已中止"。
+- 流式正文：**留档保持原样占位符**（权限询问解析、JSON 输出、`--reveal-secret` 定位都依赖它），
+  只有显示侧渲染徽标（`createRunStreamSink`）。
+
+验证（2026-12-30 实测）：
+
+- 新增 `tests/core/unit/sensitive-view01-cli-placeholder-display.test.ts`（6 条）+
+  `tests/tui/unit/sensitive-view01-cli-reveal.test.ts`（8 条）⇒ 14 条全绿。
+- 变异体反向验证 7 条**全部被拦下**（`node scripts/verify-mutation-kills.mjs --only <id>`）：
+  `sensitive-view01-cli-badges-not-rendered`、`sensitive-view01-cli-reveal-skips-focus-token`、
+  `sensitive-view01-cli-reveal-fabricates-on-rejection`、`sensitive-view01-cli-reveal-target-guesses`、
+  `sensitive-view01-cli-stream-sink-raw-display`、`sensitive-view01-cli-reveal-output-redacted`、
+  `sensitive-view01-cli-reveal-output-keeps-ansi`；锚点自检 `321/321`。
+- `npx tsc --noEmit` 0 错；`npm run verify:privacy` 通过。
+- 全量 `vitest run`（1262 文件 / 7691 用例）：14 个失败文件**均与本轮改动无关**——不含本轮改动的基线副本
+  复跑同样失败，且在叠加本轮改动的隔离副本上相关失败文件转绿、本轮 14 条用例全绿。
+- **仍未做**：交互界面侧聚焦交互的人工验收（L4）；其余读通道（摘要 / 记忆等）未接。

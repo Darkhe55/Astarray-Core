@@ -140,6 +140,58 @@ export function parseSensitivePlaceholders(text: string): ReadonlyArray<Sensitiv
   return segments;
 }
 
+/**
+ * SENSITIVE-VIEW-01（2026-12-30）：把文本里的占位符渲染成**给人看的徽标** `⟨规则:序号⟩`。
+ *
+ * 规则名可解释"为什么打码"，值永不可见；非占位符文本**逐字不变**（不猜、不改写）。
+ * 解析口径与 `parseSensitivePlaceholders` 完全一致（形似文本按普通文本保留）。
+ */
+export function renderSensitivePlaceholderBadges(text: string): string {
+  return parseSensitivePlaceholders(text)
+    .map((segment) =>
+      segment.kind === "text"
+        ? segment.text
+        : "⟨" + segment.ruleName + ":" + String(segment.ordinal) + "⟩",
+    )
+    .join("");
+}
+
+export type SensitiveRevealTargetResolution =
+  | { readonly kind: "ok"; readonly placeholder: string }
+  | { readonly kind: "invalid"; readonly reason: string };
+
+/**
+ * SENSITIVE-VIEW-01（2026-12-30）：把**用户显式给出的揭示目标**解析成原样占位符。
+ *
+ * 只接受两种写法（原样占位符 / 徽标），其余一律 `invalid`：
+ * - **一次只允许一个占位符**（不提供"全部展开"）；
+ * - 徽标写法必须与渲染口径同构（规则名可多段、最后一段为纯数字序号）；
+ * - 片段、多个、空、畸形一律拒绝（**不猜**）。
+ */
+export function resolveSensitiveRevealTarget(input: string): SensitiveRevealTargetResolution {
+  const trimmed = typeof input === "string" ? input.trim() : "";
+  if (trimmed === "") {
+    return { kind: "invalid", reason: "揭示目标不能为空。" };
+  }
+  const segments = parseSensitivePlaceholders(trimmed);
+  const only = segments.length === 1 ? segments[0] : undefined;
+  if (only !== undefined && only.kind === "placeholder" && only.placeholder === trimmed) {
+    return { kind: "ok", placeholder: trimmed };
+  }
+  const badge = /^⟨([A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*):(\d+)⟩$/u.exec(trimmed);
+  if (badge !== null) {
+    return {
+      kind: "ok",
+      placeholder: "[[SECRET:" + (badge[1] ?? "") + ":" + (badge[2] ?? "") + "]]",
+    };
+  }
+  return {
+    kind: "invalid",
+    reason:
+      "揭示目标必须是**一个**原样占位符 [[SECRET:规则:序号]] 或徽标 ⟨规则:序号⟩（不猜、不接受片段或多个）。",
+  };
+}
+
 export type FocusTokenRejectionReason =
   | "unknown-placeholder"
   | "token-unknown"

@@ -259,6 +259,10 @@ program
     "--conversation",
     "对话模式：无工具调用、无产物时纯文本回复不要求完成控制事件",
   )
+  .option(
+    "--reveal-secret <placeholder>",
+    "显式显示一个敏感占位符的原文（原样 [[SECRET:规则:序号]] 或徽标 ⟨规则:序号⟩；写入 stderr）",
+  )
   .action(
     async (
       prompt: string,
@@ -282,6 +286,7 @@ program
         goalRequireCompletion?: boolean;
         goalBudget?: string;
         modelPlanning?: boolean;
+        revealSecret?: string;
       },
     ) => {
       /**
@@ -323,6 +328,9 @@ program
         isPerfCollectionEnabled: options.perfCollect === true,
         isExecutionEventEmissionEnabled: options.emitExecutionEvents === true,
   isConversationMode: options.conversation === true,
+        ...(options.revealSecret === undefined
+          ? {}
+          : { revealSecretPlaceholder: options.revealSecret }),
         ...(options.goal === undefined ? {} : { goalIdentifier: options.goal }),
         ...(options.goalEnforce === true ? { isGoalEnforcementEnabled: true } : {}),
         ...(options.goalRequireCompletion === true

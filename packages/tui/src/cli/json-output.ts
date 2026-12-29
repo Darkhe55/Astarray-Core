@@ -6,6 +6,7 @@
 import { sanitizeLogLine } from "../../../core/src/infra/log-line-safety.js";
 import { redactSensitiveText } from "../../../core/src/orchestration/diagnostic-event-store.js";
 import { sanitizeRunHistoryDisplayText } from "../../../core/src/orchestration/run-history-view.js";
+import { stripAnsiControlSequences } from "../../../core/src/infra/ansi-sanitizer.js";
 
 export const EXIT_CODES = {
   SUCCESS: 0,
@@ -69,4 +70,20 @@ export function failWith(
  */
 export function writeStructuredDiagnosticLine(lineText: string): void {
   process.stderr.write(`${lineText}` + "\n");
+}
+
+/**
+ * SENSITIVE-VIEW-01（2026-12-30）：**用户显式请求**揭示占位符原文时的唯一写出点。
+ *
+ * 为什么不能走 `logToStderr` / `writeDiagnosticText`：那两个漏斗会 `redactSensitiveText`
+ * —— 原文本来就是凭据形状，脱敏后揭示等于没揭示（用户拿到的又是一个打码串）。
+ *
+ * 仍然保留的安全处理：**去 ANSI 控制序列**（避免原文里的控制序列伪造终端输出）。
+ * 刻意**不做**截断与换行转义：截断会给出半个凭据、换行转义会改写原文，
+ * 两者都会让"揭示出来的原文"不再是原文（如实性优先于日志美观）。
+ *
+ * 纪律：只在调用方**已确认用户显式请求**（`--reveal-secret`）时使用；其它诊断一律走漏斗。
+ */
+export function writeRevealedSecretText(text: string): void {
+  process.stderr.write(`${stripAnsiControlSequences(text)}\n`);
 }
