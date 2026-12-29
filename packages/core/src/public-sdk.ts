@@ -340,6 +340,7 @@ import { RuntimeDiagnosticsFacet } from "./public-sdk-facets/runtime-diagnostics
 import { MissionTaskFacet } from "./public-sdk-facets/mission-task-facet.js";
 import { ToolPackageFacet } from "./public-sdk-facets/tool-package-facet.js";
 import { AuthoritativeResultFacet } from "./public-sdk-facets/authoritative-result-facet.js";
+import { ShutdownFacet } from "./public-sdk-facets/shutdown-facet.js";
 import { PreservationFacet } from "./public-sdk-facets/preservation-facet.js";
 import { AccuracyFacet } from "./public-sdk-facets/accuracy-facet.js";
 import { VerificationFacet } from "./public-sdk-facets/verification-facet.js";
@@ -4043,6 +4044,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private toolPackageFacetInstance: ToolPackageFacet | null = null;
   /** 任务结果权威摘要捕获子门面（2026-12-30，拆分自本类）。 */
   private authoritativeResultFacetInstance: AuthoritativeResultFacet | null = null;
+  /** 应用门面关闭/收尾子门面（2026-12-30，拆分自本类）。 */
+  private shutdownFacetInstance: ShutdownFacet | null = null;
   private preservationFacetInstance: PreservationFacet | null = null;
   private accuracyFacetInstance: AccuracyFacet | null = null;
   private verificationFacetInstance: VerificationFacet | null = null;
@@ -4768,6 +4771,39 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
     }
     return this.runtimeDiagnosticsFacetInstance;
+  }
+
+    private createShutdownFacet(): ShutdownFacet {
+    if (this.shutdownFacetInstance === null) {
+      const facade = this;
+      this.shutdownFacetInstance = new ShutdownFacet({
+        get isClosedFlag(): boolean {
+          return facade.isClosedFlag;
+        },
+        set isClosedFlag(value: boolean) {
+          facade.isClosedFlag = value;
+        },
+        get longRunReportTimer(): ReturnType<typeof setInterval> | null {
+          return facade.longRunReportTimer;
+        },
+        set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
+          facade.longRunReportTimer = value;
+        },
+        get rawExchangeStore() {
+          return facade.rawExchangeStore;
+        },
+        sessionStates: this.sessionStates,
+        inFlightPolls: this.inFlightPolls,
+        emit: (event) => this.emit(event),
+        nextSessionEventRevision: (sessionId: string) => this.nextSessionEventRevision(sessionId),
+        nextEventIdempotencyId: () => this.nextEventIdempotencyId(),
+        getTaskStatusMonitorService: () => this.getTaskStatusMonitorService(),
+        clearAllMissionTasks: () => this.missionTaskRegistry.clearAll(),
+        clearListeners: () => this.listeners.clear(),
+        shutdownRuntime: async () => await this.runtime.shutdown(),
+      });
+    }
+    return this.shutdownFacetInstance;
   }
 
     private createMissionTaskFacet(): MissionTaskFacet {
@@ -7728,38 +7764,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   async shutdown(): Promise<void> {
-    if (this.isClosedFlag) {
-      return;
-    }
-    this.isClosedFlag = true;
-    if (this.longRunReportTimer !== null) {
-      clearInterval(this.longRunReportTimer);
-      this.longRunReportTimer = null;
-    }
-    /**
-     * astarray-dev：卸载本门面安装的原始请求/返回接收方并 flush 排队写入。
-     * 不卸载的话，门面关闭后同进程的运行时记录仍会写入本门面的状态目录。
-     */
-    if (this.rawExchangeStore !== null) {
-      setRawExchangeSink(null);
-      await this.rawExchangeStore.flush().catch(() => undefined);
-    }
-    for (const [sessionId, state] of this.sessionStates) {
-      state.status = "closed";
-      this.emit({
-        eventType: "session-status",
-        sessionId,
-        status: "closed",
-        revision: this.nextSessionEventRevision(sessionId),
-        idempotencyId: this.nextEventIdempotencyId(),
-      });
-    }
-    this.getTaskStatusMonitorService().stopAll();
-    await Promise.allSettled([...this.inFlightPolls]);
-    this.sessionStates.clear();
-    this.missionTaskRegistry.clearAll();
-    this.listeners.clear();
-    await this.runtime.shutdown();
+    return await this.createShutdownFacet().shutdown();
   }
 
   /** 权威状态监视器：只有终态发 task-finished，其余状态发 task-status。 */

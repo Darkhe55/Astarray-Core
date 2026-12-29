@@ -301,7 +301,13 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   （TaskRecord 用结构别名 missionIdentifier + summaryPreview）；`getProjectSettings` → 并入 `settings-facet.ts`；
   `previewScopedPermissionChange` → 并入 `scoped-permission-facet.ts`；
   `public-sdk.ts` 8,297 → 8,282 行；验证：typecheck 0、verify:decoupling-imports 通过、9 个相关测试文件 41 tests 通过。
-- 下一刀候选：
+- 第 24 刀（2026-12-30）：`shutdown` → 新 `shutdown-facet.ts`（host 以 getter/setter 读写 facade 的可变字段
+  isClosedFlag / longRunReportTimer / rawExchangeStore；sessionStates / inFlightPolls 传引用；setRawExchangeSink 由
+  子门面直接从 runtime/raw-exchange-journal.js 导入；runtime.shutdown 经回调）。`public-sdk.ts` 8,282 → 8,287 行
+  （getter/setter 工厂体量略大于原方法体，净 +5，属结构收益）；验证：typecheck 0、verify:decoupling-imports 通过、
+  6 个含 shutdown 的测试文件 29 tests 通过。
+- 下一刀候选：工厂装配集中化（见 §7.1 设计草案）。
+
 
 
 `submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
