@@ -289,6 +289,12 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   （host：runtime.sensitivePlaceholderVault 窄接口 + nextUserIngressPlaceholderSeq 后自增回调）；
   `public-sdk.ts` 8,371 → 8,301 行；验证：typecheck 0、verify:decoupling-imports 通过、
   7 个相关测试文件 35 tests + summary-facet 8 tests 通过。
+- 第 22 刀（2026-12-30，批量）：`evaluateOperationScope` + `grantScopeAuthorization` → 新 `scope-authorization-facet.ts`；
+  `updateScopedContextBudget` + `restoreScopedSettingsRecoveryEntry` → 新 `scoped-settings-facet.ts`；
+  `updateWebSearchSettings` → 新 `web-search-facet.ts`；`getRuntimeDiagnostics` → 新 `runtime-diagnostics-facet.ts`；
+  `public-sdk.ts` 8,301 → 8,297 行（工厂/字段新增抵消了部分方法体迁出）；验证：typecheck 0、
+  verify:decoupling-imports 通过、7 个相关测试文件 37 tests + web-search-tool 11 tests 通过。
 - 下一刀候选：
+
 `submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。

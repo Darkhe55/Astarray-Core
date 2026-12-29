@@ -333,6 +333,10 @@ import { AgentDirectFacet } from "./public-sdk-facets/agent-direct-facet.js";
 import { AgentMemoryFacet } from "./public-sdk-facets/agent-memory-facet.js";
 import { PendingItemsFacet } from "./public-sdk-facets/pending-items-facet.js";
 import { IngressFacet } from "./public-sdk-facets/ingress-facet.js";
+import { ScopeAuthorizationFacet } from "./public-sdk-facets/scope-authorization-facet.js";
+import { ScopedSettingsFacet } from "./public-sdk-facets/scoped-settings-facet.js";
+import { WebSearchFacet } from "./public-sdk-facets/web-search-facet.js";
+import { RuntimeDiagnosticsFacet } from "./public-sdk-facets/runtime-diagnostics-facet.js";
 import { PreservationFacet } from "./public-sdk-facets/preservation-facet.js";
 import { AccuracyFacet } from "./public-sdk-facets/accuracy-facet.js";
 import { VerificationFacet } from "./public-sdk-facets/verification-facet.js";
@@ -2958,16 +2962,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     authenticatedUserId: string | null;
     mainAgentInstanceId: string;
   } {
-    return {
-      runtimeKind: this.runtime.runtimeKind,
-      isFeedbackProcessIndependent: this.runtime.isFeedbackProcessIndependent,
-      requiresCompletionControlEvent: this.runtime.requiresCompletionControlEvent,
-      hasBackupDeletionControlPort: this.runtime.hasBackupDeletionControlPort,
-      hasInstallationUserPort: this.runtime.hasInstallationUserPort,
-      authenticatedUserSource: this.runtime.authenticatedUserSource,
-      authenticatedUserId: this.runtime.authenticatedUserId,
-      mainAgentInstanceId: this.runtime.mainAgentInstanceId,
-    };
+    return this.createRuntimeDiagnosticsFacet().getRuntimeDiagnostics();
   }
 
   // ─── TOOL-GROUP-01：skill 目录与按 agent 启用（GUI 技能菜单只走这里） ───
@@ -3043,10 +3038,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     };
     defaults?: { maximumResultCount?: number; timeoutSeconds?: number };
   }): Promise<WebSearchSettingsDocument> {
-    this.assertOpen();
-    const updated = await this.webSearchSettingsStore().update(input);
-    this.runtime.setWebSearchToolModelVisibility(updated.mode === "custom");
-    return updated;
+    return await this.createWebSearchFacet().updateWebSearchSettings(input);
   }
 
   /** 读取项目级设置（缺省 planningLayer=main；文件不存在即默认，不视为错误）。 */
@@ -3833,18 +3825,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     expectedRevision: number;
     configuredMaximumGlobalContextTokenCount: number;
   }): Promise<ScopedSettingsDocument> {
-    this.assertOpen();
-    try {
-      return await this.runtime.scopedSettingsStore.updateContext({
-        ...input,
-        updatedByUserId: "authenticated-user",
-      });
-    } catch (error) {
-      if (error instanceof DomainError) {
-        throw new PublicApplicationError(error.errorCode, error.message);
-      }
-      throw error;
-    }
+    return await this.createScopedSettingsFacet().updateScopedContextBudget(input);
   }
 
   /**
@@ -3887,22 +3868,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     recordedAtIso: string;
     expectedRevision: number;
   }): Promise<ScopedSettingsDocument> {
-    this.assertOpen();
-    const subject = this.runtime.getAuthenticatedUserId();
-    if (subject === null) {
-      throw new PublicApplicationError(
-        "task-sequence-permission-denied",
-        "恢复作用域配置需要已认证主体。",
-      );
-    }
-    try {
-      return await this.runtime.scopedSettingsStore.restoreRecoveryEntry(input);
-    } catch (error) {
-      if (error instanceof DomainError) {
-        throw new PublicApplicationError(error.errorCode, error.message);
-      }
-      throw error;
-    }
+    return await this.createScopedSettingsFacet().restoreScopedSettingsRecoveryEntry(input);
   }
 
   /** GUI-04-01：生成权限变更预览（放宽/收紧都可用于差异展示）。 */
@@ -4095,6 +4061,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private pendingItemsFacetInstance: PendingItemsFacet | null = null;
   /** 用户输入敏感占位符遮罩子门面（2026-12-30，拆分自本类）。 */
   private ingressFacetInstance: IngressFacet | null = null;
+  /** 作用域授权预览/授权子门面（2026-12-30，拆分自本类）。 */
+  private scopeAuthorizationFacetInstance: ScopeAuthorizationFacet | null = null;
+  /** 作用域设置（上下文预算/恢复条目）子门面（2026-12-30，拆分自本类）。 */
+  private scopedSettingsFacetInstance: ScopedSettingsFacet | null = null;
+  /** Web 搜索设置子门面（2026-12-30，拆分自本类）。 */
+  private webSearchFacetInstance: WebSearchFacet | null = null;
+  /** 运行时诊断只读视图子门面（2026-12-30，拆分自本类）。 */
+  private runtimeDiagnosticsFacetInstance: RuntimeDiagnosticsFacet | null = null;
   private preservationFacetInstance: PreservationFacet | null = null;
   private accuracyFacetInstance: AccuracyFacet | null = null;
   private verificationFacetInstance: VerificationFacet | null = null;
@@ -4777,7 +4751,52 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return this.projectLocationFacetInstance;
   }
 
-  private createAgentMemoryFacet(): AgentMemoryFacet {
+  private createScopeAuthorizationFacet(): ScopeAuthorizationFacet {
+    if (this.scopeAuthorizationFacetInstance === null) {
+      this.scopeAuthorizationFacetInstance = new ScopeAuthorizationFacet({
+        assertOpen: () => this.assertOpen(),
+        runtime: this.runtime,
+      });
+    }
+    return this.scopeAuthorizationFacetInstance;
+  }
+
+  private createScopedSettingsFacet(): ScopedSettingsFacet {
+    if (this.scopedSettingsFacetInstance === null) {
+      this.scopedSettingsFacetInstance = new ScopedSettingsFacet({
+        assertOpen: () => this.assertOpen(),
+        runtime: this.runtime,
+        createPublicError: (errorCode: string, message: string) =>
+          new PublicApplicationError(errorCode, message),
+      });
+    }
+    return this.scopedSettingsFacetInstance;
+  }
+
+  private createWebSearchFacet(): WebSearchFacet {
+    if (this.webSearchFacetInstance === null) {
+      this.webSearchFacetInstance = new WebSearchFacet({
+        assertOpen: () => this.assertOpen(),
+        webSearchSettingsStore: () => this.webSearchSettingsStore(),
+        runtime: {
+          setWebSearchToolModelVisibility: (isCustom: boolean) =>
+            this.runtime.setWebSearchToolModelVisibility(isCustom),
+        },
+      });
+    }
+    return this.webSearchFacetInstance;
+  }
+
+  private createRuntimeDiagnosticsFacet(): RuntimeDiagnosticsFacet {
+    if (this.runtimeDiagnosticsFacetInstance === null) {
+      this.runtimeDiagnosticsFacetInstance = new RuntimeDiagnosticsFacet({
+        runtime: this.runtime,
+      });
+    }
+    return this.runtimeDiagnosticsFacetInstance;
+  }
+
+    private createAgentMemoryFacet(): AgentMemoryFacet {
     if (this.agentMemoryFacetInstance === null) {
       this.agentMemoryFacetInstance = new AgentMemoryFacet({
         stateDirectory: this.stateDirectory,
@@ -5734,17 +5753,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     touchesAdditionalProjectRoots?: boolean;
     hasExternalSideEffects?: boolean;
   }): Promise<PublicOperationScopeEvaluation> {
-    this.assertOpen();
-    return this.runtime.scopeAuthorizationGate.previewDecision({
-      operationKind: input.operationKind,
-      targetPath: input.targetPath ?? null,
-      ...(input.touchesAdditionalProjectRoots !== undefined
-        ? { touchesAdditionalProjectRoots: input.touchesAdditionalProjectRoots }
-        : {}),
-      ...(input.hasExternalSideEffects !== undefined
-        ? { hasExternalSideEffects: input.hasExternalSideEffects }
-        : {}),
-    });
+    return await this.createScopeAuthorizationFacet().evaluateOperationScope(input);
   }
 
   /** 认证用户对精确操作授予**单次**范围授权（重放会被拒绝且无副作用）。 */
@@ -5763,20 +5772,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     approvedByUserId: string;
     expiresAtIso?: string | null;
   }): Promise<PublicScopeAuthorizationGrant> {
-    this.assertOpen();
-    const grant = await this.runtime.scopeAuthorizationGate.grantUserAuthorization({
-      operation: {
-        operationKind: input.operationKind,
-        targetPath: input.targetPath ?? null,
-      },
-      approvedByUserId: input.approvedByUserId,
-      expiresAtIso: input.expiresAtIso ?? null,
-    });
-    return {
-      receiptIdentifier: grant.receiptIdentifier,
-      operationFingerprint: grant.operationFingerprint,
-      approvedByUserId: input.approvedByUserId,
-    };
+    return await this.createScopeAuthorizationFacet().grantScopeAuthorization(input);
   }
 
   /** 查看已产生的范围授权/裁决记录（含消费时间，便于审计重放）。 */
