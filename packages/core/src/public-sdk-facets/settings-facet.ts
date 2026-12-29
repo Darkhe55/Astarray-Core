@@ -151,4 +151,21 @@ async setProjectPlanningLayer(input: {
       expectedRevision: input.expectedRevision,
     });
   }
+
+async getProjectSettings(input: {
+    readonly projectIdentifier: string;
+  }): Promise<{ readonly planningLayer: PlanningLayer; readonly revision: number }> {
+    this.host.assertOpen();
+    if (this.host.stateDirectory === null) {
+      throw this.host.createPublicError(
+        "state-directory-missing",
+        "缺少状态目录，无法读取项目设置。",
+      );
+    }
+    const snapshot = await new ProjectSettingsStore({
+      stateDirectory: this.host.stateDirectory,
+      projectIdentifier: input.projectIdentifier,
+    }).read();
+    return { planningLayer: snapshot.planningLayer, revision: snapshot.revision };
+  }
 }

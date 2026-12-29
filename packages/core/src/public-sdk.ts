@@ -337,6 +337,9 @@ import { ScopeAuthorizationFacet } from "./public-sdk-facets/scope-authorization
 import { ScopedSettingsFacet } from "./public-sdk-facets/scoped-settings-facet.js";
 import { WebSearchFacet } from "./public-sdk-facets/web-search-facet.js";
 import { RuntimeDiagnosticsFacet } from "./public-sdk-facets/runtime-diagnostics-facet.js";
+import { MissionTaskFacet } from "./public-sdk-facets/mission-task-facet.js";
+import { ToolPackageFacet } from "./public-sdk-facets/tool-package-facet.js";
+import { AuthoritativeResultFacet } from "./public-sdk-facets/authoritative-result-facet.js";
 import { PreservationFacet } from "./public-sdk-facets/preservation-facet.js";
 import { AccuracyFacet } from "./public-sdk-facets/accuracy-facet.js";
 import { VerificationFacet } from "./public-sdk-facets/verification-facet.js";
@@ -3045,18 +3048,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   async getProjectSettings(input: {
     readonly projectIdentifier: string;
   }): Promise<{ readonly planningLayer: PlanningLayer; readonly revision: number }> {
-    this.assertOpen();
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError(
-        "state-directory-missing",
-        "缺少状态目录，无法读取项目设置。",
-      );
-    }
-    const snapshot = await new ProjectSettingsStore({
-      stateDirectory: this.stateDirectory,
-      projectIdentifier: input.projectIdentifier,
-    }).read();
-    return { planningLayer: snapshot.planningLayer, revision: snapshot.revision };
+    return await this.createSettingsFacet().getProjectSettings(input);
   }
 
   /** 更新分工策略开关（乐观并发）：main=主 Agent 规划（默认）；secondary=规划下沉「规划者」次级。 */
@@ -3487,8 +3479,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly taskSequenceIdentifier: string | null;
     readonly taskIdentifier: string | null;
   }> {
-    this.assertOpen();
-    return this.runtime.controller.requestRuntimeTaskInsertion(payload);
+    return await this.createMissionTaskFacet().requestRuntimeTaskInsertion(payload);
   }
   /**
    * RESUME-02（用户裁决版）：**按会话查询断点**。
@@ -3545,8 +3536,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly targetSequenceId: string | null;
     readonly reason: string | null;
   }> {
-    this.assertOpen();
-    return this.runtime.controller.dispatchDirectTask(input);
+    return await this.createMissionTaskFacet().dispatchDirectTask(input);
   }
   async getCurrentPermissionProfileReference() {
     return this.runtime.controller.getCurrentPermissionProfileReference();
@@ -3609,20 +3599,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       }
     | { action: "rollback"; projectIdentifier: string; toolPackageId: string; targetVersion: number }
   ) {
-    this.assertOpen();
-    const service = this.runtime.toolPackageLifecycleService;
-    switch (input.action) {
-      case "lock":
-        return service.lock(input);
-      case "enable":
-        return service.enable(input);
-      case "disable":
-        return service.disable(input);
-      case "upgrade":
-        return service.upgrade(input);
-      case "rollback":
-        return service.rollback(input);
-    }
+    return await this.createToolPackageFacet().updateToolPackageLifecycle(input);
   }
   /**
    * AUDIT-REPAIR-01 检查点 04：**受权通信转交**（受认证控制面入口）。
@@ -3648,8 +3625,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly expiresAtIso: string | null;
     readonly maxInFlightMessages: number;
   }): Promise<DelegatedAgentCommunicationGrant> {
-    this.assertOpen();
-    return this.runtime.controller.createCommunicationDelegationGrant(input);
+    return await this.createMissionTaskFacet().delegateAgentCommunication(input);
   }
 
   /** 投递前复检（撤销/回收/父子变化/mission 结束/revision/到期/类型/在途量）。 */
@@ -3878,15 +3854,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     permissionProfileId: string;
     expectedRevision: number;
   }): Promise<ScopedPermissionChangePreview> {
-    this.assertOpen();
-    try {
-      return await this.runtime.previewScopedPermissionChange(input);
-    } catch (error) {
-      if (error instanceof DomainError) {
-        throw new PublicApplicationError(error.errorCode, error.message);
-      }
-      throw error;
-    }
+    return await this.createScopedPermissionFacet().previewScopedPermissionChange(input);
   }
 
   /** GUI-04-01：确认预览（只对这一份变更有效；重复确认幂等）。 */
@@ -4069,6 +4037,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private webSearchFacetInstance: WebSearchFacet | null = null;
   /** 运行时诊断只读视图子门面（2026-12-30，拆分自本类）。 */
   private runtimeDiagnosticsFacetInstance: RuntimeDiagnosticsFacet | null = null;
+  /** Mission/任务调度转发子门面（2026-12-30，拆分自本类）。 */
+  private missionTaskFacetInstance: MissionTaskFacet | null = null;
+  /** 工具包生命周期子门面（2026-12-30，拆分自本类）。 */
+  private toolPackageFacetInstance: ToolPackageFacet | null = null;
+  /** 任务结果权威摘要捕获子门面（2026-12-30，拆分自本类）。 */
+  private authoritativeResultFacetInstance: AuthoritativeResultFacet | null = null;
   private preservationFacetInstance: PreservationFacet | null = null;
   private accuracyFacetInstance: AccuracyFacet | null = null;
   private verificationFacetInstance: VerificationFacet | null = null;
@@ -4794,6 +4768,38 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       });
     }
     return this.runtimeDiagnosticsFacetInstance;
+  }
+
+    private createMissionTaskFacet(): MissionTaskFacet {
+    if (this.missionTaskFacetInstance === null) {
+      this.missionTaskFacetInstance = new MissionTaskFacet({
+        assertOpen: () => this.assertOpen(),
+        runtime: this.runtime,
+      });
+    }
+    return this.missionTaskFacetInstance;
+  }
+
+  private createToolPackageFacet(): ToolPackageFacet {
+    if (this.toolPackageFacetInstance === null) {
+      this.toolPackageFacetInstance = new ToolPackageFacet({
+        assertOpen: () => this.assertOpen(),
+        runtime: this.runtime,
+      });
+    }
+    return this.toolPackageFacetInstance;
+  }
+
+  private createAuthoritativeResultFacet(): AuthoritativeResultFacet {
+    if (this.authoritativeResultFacetInstance === null) {
+      this.authoritativeResultFacetInstance = new AuthoritativeResultFacet({
+        runtime: {
+          readMissionResultSummaries: async (missionIdentifier: string) =>
+            await this.runtime.readMissionResultSummaries(missionIdentifier),
+        },
+      });
+    }
+    return this.authoritativeResultFacetInstance;
   }
 
     private createAgentMemoryFacet(): AgentMemoryFacet {
@@ -6046,8 +6052,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly reasonCode: string;
     readonly reason: string;
   }> {
-    this.assertOpen();
-    return this.runtime.injectMissionTask(missionIdentifier, node);
+    return this.createMissionTaskFacet().injectMissionTask(missionIdentifier, node);
   }
 
   /**
@@ -7788,28 +7793,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** 权威结果存储：终态时从 Agent 工作存档读取 result 条目摘要。 */
-  private async captureAuthoritativeResult(record: TaskRecord): Promise<void> {
-    if (record.missionIdentifier === null) {
-      return;
-    }
-    try {
-      // mission 终态可能先于 Worker 存档写入到达：有界重试，避免结果预览偶发为空。
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        const summaries = await this.runtime.readMissionResultSummaries(
-          record.missionIdentifier,
-        );
-        const lastSummary = summaries.at(-1);
-        if (lastSummary !== undefined && lastSummary.summary.length > 0) {
-          record.summaryPreview = lastSummary.summary;
-          return;
-        }
-        if (attempt < 19) {
-          await new Promise((resolve) => setTimeout(resolve, 25));
-        }
-      }
-    } catch {
-      // 结果读取失败不改变已确认的权威状态
-    }
+  async captureAuthoritativeResult(record: TaskRecord): Promise<void> {
+    return await this.createAuthoritativeResultFacet().captureAuthoritativeResult(record);
   }
 
   private async pollTaskStatus(taskIdentifier: string): Promise<void> {

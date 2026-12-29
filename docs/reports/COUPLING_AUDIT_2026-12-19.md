@@ -294,7 +294,15 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   `updateWebSearchSettings` → 新 `web-search-facet.ts`；`getRuntimeDiagnostics` → 新 `runtime-diagnostics-facet.ts`；
   `public-sdk.ts` 8,301 → 8,297 行（工厂/字段新增抵消了部分方法体迁出）；验证：typecheck 0、
   verify:decoupling-imports 通过、7 个相关测试文件 37 tests + web-search-tool 11 tests 通过。
+- 第 23 刀（2026-12-30，批量）：`dispatchDirectTask` / `requestRuntimeTaskInsertion` / `injectMissionTask` /
+  `delegateAgentCommunication` → 新 `mission-task-facet.ts`（host 仅 assertOpen + 窄 runtime；`createCommunicationDelegationGrant`
+  实际返回同步值，host 按同步类型声明）；`updateToolPackageLifecycle` → 新 `tool-package-facet.ts`（host runtime 用
+  ToolPackageLifecycleService 类型）；`captureAuthoritativeResult` → 新 `authoritative-result-facet.ts`
+  （TaskRecord 用结构别名 missionIdentifier + summaryPreview）；`getProjectSettings` → 并入 `settings-facet.ts`；
+  `previewScopedPermissionChange` → 并入 `scoped-permission-facet.ts`；
+  `public-sdk.ts` 8,297 → 8,282 行；验证：typecheck 0、verify:decoupling-imports 通过、9 个相关测试文件 41 tests 通过。
 - 下一刀候选：
+
 
 `submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。

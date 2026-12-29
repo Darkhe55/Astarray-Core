@@ -5,6 +5,7 @@
  * scoped 存储更新；DomainError 映射为公共错误。
  */
 import { DomainError } from "../core/errors.js";
+import type { ScopedPermissionChangePreview } from "../orchestration/scoped-permission-change-service.js";
 import type { ScopedSettingsDocument } from "../orchestration/scoped-settings-store.js";
 
 export interface ScopedPermissionFacetHost {
@@ -25,6 +26,12 @@ export interface ScopedPermissionFacetHost {
         updatedByUserId: string;
       }): Promise<ScopedSettingsDocument>;
     };
+    previewScopedPermissionChange(input: {
+      scope: "project" | "session";
+      identifier: string;
+      permissionProfileId: string;
+      expectedRevision: number;
+    }): Promise<ScopedPermissionChangePreview>;
   };
   createPublicError(errorCode: string, message: string): Error;
 }
@@ -64,6 +71,23 @@ async updateScopedPermission(input: {
         ...input,
         updatedByUserId: subject,
       });
+    } catch (error) {
+      if (error instanceof DomainError) {
+        throw this.host.createPublicError(error.errorCode, error.message);
+      }
+      throw error;
+    }
+  }
+
+async previewScopedPermissionChange(input: {
+    scope: "project" | "session";
+    identifier: string;
+    permissionProfileId: string;
+    expectedRevision: number;
+  }): Promise<ScopedPermissionChangePreview> {
+    this.host.assertOpen();
+    try {
+      return await this.host.runtime.previewScopedPermissionChange(input);
     } catch (error) {
       if (error instanceof DomainError) {
         throw this.host.createPublicError(error.errorCode, error.message);
