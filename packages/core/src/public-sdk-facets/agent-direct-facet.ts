@@ -45,4 +45,26 @@ async createSecondaryAgentDirect(input: {
     });
     return { agentInstanceIdentifier };
   }
+
+async registerAgentProfile(input: {
+    readonly agentInstanceIdentifier: string;
+    readonly projectIdentifier?: string | null;
+    readonly displayName: string;
+    readonly hierarchyLevel: number;
+    readonly parentAgentInstanceIdentifier?: string | null;
+    readonly modelIdentifier?: string | null;
+  }): Promise<void> {
+    this.host.assertOpen();
+    if (this.host.stateDirectory === null) {
+      throw this.host.createPublicError("missing-state-directory", "未配置状态目录");
+    }
+    await new AgentProfileRegistry({ stateDirectory: this.host.stateDirectory }).register({
+      agentInstanceIdentifier: input.agentInstanceIdentifier,
+      projectIdentifier: input.projectIdentifier ?? null,
+      displayName: input.displayName,
+      hierarchyLevel: input.hierarchyLevel,
+      parentAgentInstanceIdentifier: input.parentAgentInstanceIdentifier ?? null,
+      modelIdentifier: input.modelIdentifier ?? null,
+    });
+  }
 }

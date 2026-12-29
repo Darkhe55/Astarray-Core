@@ -8,7 +8,7 @@ import type { AgentMode } from "../core/types.js";
 import { AgentCreationRegistry } from "../orchestration/agent-parent-binding-store.js";
 import { AgentProfileRegistry } from "../orchestration/agent-profile-registry.js";
 import { CollaborationInboxStore } from "../orchestration/collaboration-inbox-store.js";
-import type { PublicSessionState } from "../public-sdk-types.js";
+import type { PublicAstarrayEvent, PublicSessionState } from "../public-sdk-types.js";
 import type { SubmissionFacet } from "./submission-facet.js";
 
 type SubmitTaskInput = Parameters<SubmissionFacet["submitTask"]>[0];
@@ -20,12 +20,14 @@ export interface InboxFacetHost {
   readonly stateDirectory: string | null;
   readonly sessionStates: Map<string, PublicSessionState>;
   readonly agentInboxWakeInFlightMessageIds: Set<string>;
-  createSession(input: { sessionId: string; mode: AgentMode }): PublicSessionState;
   readonly runtime: {
     readonly controller: { getCurrentMode(): AgentMode };
   };
   resolveProjectWorkspaceRootPath(projectIdentifier: string | null | undefined): Promise<string | undefined>;
   submitTask(input: SubmitTaskInput): Promise<SubmitTaskResult>;
+  emit(event: PublicAstarrayEvent): void;
+  nextSessionEventRevision(sessionId: string): number;
+  nextEventIdempotencyId(): string;
   createPublicError(errorCode: string, message: string): Error;
 }
 
@@ -44,7 +46,7 @@ async deliverAgentInboxMessageAndWake(input: {
     }
     const stateDirectory = this.host.stateDirectory;
     if (!this.host.sessionStates.has(input.sessionId)) {
-      this.host.createSession({ sessionId: input.sessionId, mode: this.host.runtime.controller.getCurrentMode() });
+      this.createSession({ sessionId: input.sessionId, mode: this.host.runtime.controller.getCurrentMode() });
     }
     const store = new CollaborationInboxStore({ baseDirectory: stateDirectory });
     const current = await store.read(input.toAgentInstanceIdentifier);
@@ -97,7 +99,7 @@ async deliverAgentInboxMessageAndWake(input: {
     try {
       const wakeSessionId = "agent-inbox-wake";
       if (!this.host.sessionStates.has(wakeSessionId)) {
-        this.host.createSession({
+        this.createSession({
           sessionId: wakeSessionId,
           mode: this.host.runtime.controller.getCurrentMode(),
         });
@@ -190,5 +192,35 @@ async readAgentInbox(input: {
       summary: message.summary,
       receivedAtIso: message.receivedAtIso,
     }));
+  }
+
+createSession(input: { sessionId: string; mode: AgentMode }): PublicSessionState {
+    this.host.assertOpen();
+    if (this.host.sessionStates.has(input.sessionId)) {
+      throw this.host.createPublicError(
+        "session-already-exists",
+        "会话已存在: " + input.sessionId,
+      );
+    }
+    if (input.mode !== this.host.runtime.controller.getCurrentMode()) {
+      throw this.host.createPublicError(
+        "mode-mismatch",
+        "会话模式与应用模式不一致: " + input.mode,
+      );
+    }
+    const state: PublicSessionState = {
+      sessionId: input.sessionId,
+      mode: input.mode,
+      status: "idle",
+    };
+    this.host.sessionStates.set(input.sessionId, state);
+    this.host.emit({
+      eventType: "session-status",
+      sessionId: input.sessionId,
+      status: "idle",
+      revision: this.host.nextSessionEventRevision(input.sessionId),
+      idempotencyId: this.host.nextEventIdempotencyId(),
+    });
+    return { ...state };
   }
 }

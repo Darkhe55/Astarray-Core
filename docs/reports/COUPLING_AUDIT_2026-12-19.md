@@ -282,5 +282,13 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   7 个相关测试文件 38 tests 通过。
   - 并行会话新增债务登记白名单（待还）：`tools/sense-tools.ts` → orchestration 的 sense-source-manager /
     sense-source-store / sense-source-condition 3 条反向依赖（2026-12-26 新增）。
-- 下一刀候选：`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
+- 第 21 刀（2026-12-30，批量）：`listAgentMemoryOwners` → 新 `agent-memory-facet.ts`；`registerAgentProfile` → 并入
+  `agent-direct-facet.ts`；`resolveUserPendingItem` → 新 `pending-items-facet.ts`；`toPublicSummaryChunk`（纯函数）→
+  `public-sdk-summary-view.ts`；`createSession` → 并入 `inbox-facet.ts`（host 增 emit / nextSessionEventRevision /
+  nextEventIdempotencyId，createSession 改为本类方法）；`maskUserIngressText` → 新 `ingress-facet.ts`
+  （host：runtime.sensitivePlaceholderVault 窄接口 + nextUserIngressPlaceholderSeq 后自增回调）；
+  `public-sdk.ts` 8,371 → 8,301 行；验证：typecheck 0、verify:decoupling-imports 通过、
+  7 个相关测试文件 35 tests + summary-facet 8 tests 通过。
+- 下一刀候选：
+`submitConversationTurn`（198 行/15 个 this 依赖）、`sendCollaborationRequest`（82）、
   `runLongRunReportSweep`（63）；以及把 `TaskIdempotencyLedger` 类型块移到独立文件。

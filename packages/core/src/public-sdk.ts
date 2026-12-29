@@ -330,6 +330,9 @@ import { OpsFacet } from "./public-sdk-facets/ops-facet.js";
 import { SummaryFacet } from "./public-sdk-facets/summary-facet.js";
 import { GuidanceRecordFacet } from "./public-sdk-facets/guidance-record-facet.js";
 import { AgentDirectFacet } from "./public-sdk-facets/agent-direct-facet.js";
+import { AgentMemoryFacet } from "./public-sdk-facets/agent-memory-facet.js";
+import { PendingItemsFacet } from "./public-sdk-facets/pending-items-facet.js";
+import { IngressFacet } from "./public-sdk-facets/ingress-facet.js";
 import { PreservationFacet } from "./public-sdk-facets/preservation-facet.js";
 import { AccuracyFacet } from "./public-sdk-facets/accuracy-facet.js";
 import { VerificationFacet } from "./public-sdk-facets/verification-facet.js";
@@ -1788,6 +1791,7 @@ export const ASTARRAY_SDK_VERSION = "0.1.0";
 /** SDK 公开 DTO 类型已拆到独立模块；这里再导出，导入路径与名字保持不变。 */
 export * from "./public-sdk-types.js";
 import { mapMissionStatus } from "./public-sdk-mission-status.js";
+import { toPublicSummaryChunk } from "./public-sdk-summary-view.js";
 import type {
   PublicTaskStatus,
   PublicSessionState,
@@ -3164,18 +3168,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     resolutionNote: string;
     resolvedAtIso?: string;
   }): Promise<{ updated: boolean }> {
-    if (this.stateDirectory === null) {
-      throw new Error("状态目录未装配：无法处置待用户处理项。");
-    }
-    if (typeof input.resolutionNote !== "string" || input.resolutionNote.trim() === "") {
-      throw new Error("标记已处理必须填写备注。");
-    }
-    const store = new UserPendingItemsStore({ stateDirectory: this.stateDirectory });
-    return await store.markResolved({
-      itemIdentifier: input.itemIdentifier,
-      resolvedAtIso: input.resolvedAtIso ?? new Date().toISOString(),
-      resolutionNote: input.resolutionNote.trim(),
-    });
+    return await this.createPendingItemsFacet().resolveUserPendingItem(input);
   }
 
   /**
@@ -3193,40 +3186,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
    * 已有合法占位符片段原样跳过 ⇒ 重复调用幂等不二次包裹；新占位符序号单调递增不复用，避免覆盖保险库既有条目。
    * 保险库未装配时原样返回，不 fail。
    */
-  private maskUserIngressText(text: string): string {
-    const vault = this.runtime.sensitivePlaceholderVault ?? null;
-    if (vault === null || text === "") return text;
-    const segments = parseSensitivePlaceholdersForIngress(text);
-    const usedPlaceholders = new Set<string>();
-    for (const seg of segments) {
-      if (seg.kind === "placeholder") usedPlaceholders.add(seg.placeholder);
-    }
-    let changed = false;
-    const parts: string[] = [];
-    for (const seg of segments) {
-      if (seg.kind === "placeholder") {
-        parts.push(seg.placeholder);
-        continue;
-      }
-      const masked = maskSensitiveTextForIngress({ text: seg.text });
-      if (!masked.isMasked) {
-        parts.push(seg.text);
-        continue;
-      }
-      let segmentText = masked.maskedText;
-      for (const entry of masked.entries) {
-        let nextPlaceholder = `[[SECRET:${entry.ruleName}:${String(this.userIngressPlaceholderSeq++)}]]`;
-        while (usedPlaceholders.has(nextPlaceholder)) {
-          nextPlaceholder = `[[SECRET:${entry.ruleName}:${String(this.userIngressPlaceholderSeq++)}]]`;
-        }
-        usedPlaceholders.add(nextPlaceholder);
-        vault.store([{ placeholder: nextPlaceholder, secretText: entry.secretText }]);
-        segmentText = segmentText.replace(entry.placeholder, nextPlaceholder);
-      }
-      parts.push(segmentText);
-      changed = true;
-    }
-    return changed ? parts.join("") : text;
+  maskUserIngressText(text: string): string {
+    return this.createIngressFacet().maskUserIngressText(text);
   }
 
   /**
@@ -3263,33 +3224,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   createSession(input: { sessionId: string; mode: AgentMode }): PublicSessionState {
-    this.assertOpen();
-    if (this.sessionStates.has(input.sessionId)) {
-      throw new PublicApplicationError(
-        "session-already-exists",
-        "会话已存在: " + input.sessionId,
-      );
-    }
-    if (input.mode !== this.runtime.controller.getCurrentMode()) {
-      throw new PublicApplicationError(
-        "mode-mismatch",
-        "会话模式与应用模式不一致: " + input.mode,
-      );
-    }
-    const state: PublicSessionState = {
-      sessionId: input.sessionId,
-      mode: input.mode,
-      status: "idle",
-    };
-    this.sessionStates.set(input.sessionId, state);
-    this.emit({
-      eventType: "session-status",
-      sessionId: input.sessionId,
-      status: "idle",
-      revision: this.nextSessionEventRevision(input.sessionId),
-      idempotencyId: this.nextEventIdempotencyId(),
-    });
-    return { ...state };
+    return this.createInboxFacet().createSession(input);
   }
 
   /** 打开既有会话；不存在或应用已关闭时抛出公开错误。 */
@@ -4154,6 +4089,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   private guidanceRecordFacetInstance: GuidanceRecordFacet | null = null;
   /** 持久次级 Agent 直接创建子门面（2026-12-26，拆分自本类）。 */
   private agentDirectFacetInstance: AgentDirectFacet | null = null;
+  /** Agent 记忆归属列表子门面（2026-12-30，拆分自本类）。 */
+  private agentMemoryFacetInstance: AgentMemoryFacet | null = null;
+  /** 待用户处理项处置子门面（2026-12-30，拆分自本类）。 */
+  private pendingItemsFacetInstance: PendingItemsFacet | null = null;
+  /** 用户输入敏感占位符遮罩子门面（2026-12-30，拆分自本类）。 */
+  private ingressFacetInstance: IngressFacet | null = null;
   private preservationFacetInstance: PreservationFacet | null = null;
   private accuracyFacetInstance: AccuracyFacet | null = null;
   private verificationFacetInstance: VerificationFacet | null = null;
@@ -4836,7 +4777,35 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return this.projectLocationFacetInstance;
   }
 
-  private createAgentDirectFacet(): AgentDirectFacet {
+  private createAgentMemoryFacet(): AgentMemoryFacet {
+    if (this.agentMemoryFacetInstance === null) {
+      this.agentMemoryFacetInstance = new AgentMemoryFacet({
+        stateDirectory: this.stateDirectory,
+      });
+    }
+    return this.agentMemoryFacetInstance;
+  }
+
+  private createPendingItemsFacet(): PendingItemsFacet {
+    if (this.pendingItemsFacetInstance === null) {
+      this.pendingItemsFacetInstance = new PendingItemsFacet({
+        stateDirectory: this.stateDirectory,
+      });
+    }
+    return this.pendingItemsFacetInstance;
+  }
+
+  private createIngressFacet(): IngressFacet {
+    if (this.ingressFacetInstance === null) {
+      this.ingressFacetInstance = new IngressFacet({
+        runtime: { sensitivePlaceholderVault: this.runtime.sensitivePlaceholderVault ?? null },
+        nextUserIngressPlaceholderSeq: () => this.userIngressPlaceholderSeq++,
+      });
+    }
+    return this.ingressFacetInstance;
+  }
+
+    private createAgentDirectFacet(): AgentDirectFacet {
     if (this.agentDirectFacetInstance === null) {
       this.agentDirectFacetInstance = new AgentDirectFacet({
         assertOpen: () => this.assertOpen(),
@@ -4933,10 +4902,12 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         stateDirectory: this.stateDirectory,
         sessionStates: this.sessionStates,
         agentInboxWakeInFlightMessageIds: this.agentInboxWakeInFlightMessageIds,
-        createSession: (input) => this.createSession(input),
         runtime: {
           controller: { getCurrentMode: () => this.runtime.controller.getCurrentMode() },
         },
+        emit: (event) => this.emit(event),
+        nextSessionEventRevision: (sessionId: string) => this.nextSessionEventRevision(sessionId),
+        nextEventIdempotencyId: () => this.nextEventIdempotencyId(),
         resolveProjectWorkspaceRootPath: async (projectIdentifier) =>
           await this.resolveProjectWorkspaceRootPath(projectIdentifier),
         submitTask: async (input) => await this.submitTask(input),
@@ -4946,7 +4917,6 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     }
     return this.inboxFacetInstance;
   }
-
   private createRecoveryFacet(): RecoveryFacet {
     if (this.recoveryFacetInstance === null) {
       this.recoveryFacetInstance = new RecoveryFacet({
@@ -5626,25 +5596,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** 本地存档中的 Agent 目录名（每 Agent 独立存档域；失败即空，不猜测）。 */
-  private async listAgentMemoryOwners(): Promise<string[]> {
-    if (this.stateDirectory === null) {
-      return [];
-    }
-    try {
-      const entries = await fs.readdir(
-        path.join(this.stateDirectory, "agent-memory"),
-        { withFileTypes: true },
-      );
-      return entries
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name)
-        .sort();
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return [];
-      }
-      throw error;
-    }
+  async listAgentMemoryOwners(): Promise<string[]> {
+    return await this.createAgentMemoryFacet().listAgentMemoryOwners();
   }
 
   // ─── SUM-01-04a：摘要读取的产品入口（工作台/CLI 共用；只读已发布索引） ───
@@ -5659,23 +5612,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     return new SummaryIndexStore({ baseDirectory: this.stateDirectory });
   }
 
-  private toPublicSummaryChunk(
+  toPublicSummaryChunk(
     chunk: SummaryChunk,
     maximumExcerptCharacters: number,
   ): PublicSummaryChunkView {
-    return {
-      chunkIdentifier: chunk.chunkIdentifier,
-      sourceRevisionFrom: chunk.sourceRevisionFrom,
-      sourceRevisionTo: chunk.sourceRevisionTo,
-      themeIdentifier: chunk.themeIdentifier,
-      excerpt: chunk.summaryText.slice(0, maximumExcerptCharacters),
-      isExcerptBounded: chunk.summaryText.length > maximumExcerptCharacters,
-      evidencePointers: chunk.evidencePointers.map((pointer) => ({
-        sourceIdentifier: pointer.sourceIdentifier,
-        sourceRevision: pointer.sourceRevision,
-        contentHash: pointer.contentHash,
-      })),
-    };
+    return toPublicSummaryChunk(chunk, maximumExcerptCharacters);
   }
 
   /**
@@ -6332,18 +6273,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly parentAgentInstanceIdentifier?: string | null;
     readonly modelIdentifier?: string | null;
   }): Promise<void> {
-    this.assertOpen();
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
-    }
-    await new AgentProfileRegistry({ stateDirectory: this.stateDirectory }).register({
-      agentInstanceIdentifier: input.agentInstanceIdentifier,
-      projectIdentifier: input.projectIdentifier ?? null,
-      displayName: input.displayName,
-      hierarchyLevel: input.hierarchyLevel,
-      parentAgentInstanceIdentifier: input.parentAgentInstanceIdentifier ?? null,
-      modelIdentifier: input.modelIdentifier ?? null,
-    });
+    return await this.createAgentDirectFacet().registerAgentProfile(input);
   }
 
   /** 2026-12-03（S2）：核心确定性通信，不依赖模型是否发起 tool_call。 */
