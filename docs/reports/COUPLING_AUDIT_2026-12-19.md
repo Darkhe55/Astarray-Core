@@ -337,7 +337,18 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   emit / nextEventIdempotencyId / getInstructionWindowStore / createPublicError）；FacetAssembly 增 createMissionSubmissionFacet；
   `public-sdk.ts` 7,617 → 7,438 行（−179）；验证：typecheck 0、verify:decoupling-imports 通过、7 个相关测试文件 59 tests 通过
   （mission-submission-service、mission-task-registry、b9-mission-lifecycle-e2e、reliability-sdk-idempotency、instruction-window-queue、public-sdk.test、public-sdk-surface-guard）。
+- 第 29 刀（2026-12-30）：**解锁 queryMissionHistory + 抽出 resolveProjectWorkspaceRootPath**。
+  先把只读读取层实现从 `gui/mission-history-reader.ts` 迁到中立的 `orchestration/mission-history-reader.ts`（唯一相对 import 改为
+  `./mission-manager.js`），旧路径保留兼容 re-export 文件（既有测试与 UI 经 junction 的旧引用不受影响）；public-sdk.ts 3 处导入改为
+  orchestration 路径。随后：
+  `queryMissionHistory`（34 行；此前第 13 刀因新子门面需写 ../gui 触发依赖方向断言而回退）→ 新 `public-sdk-facets/mission-history-facet.ts`；
+  `resolveProjectWorkspaceRootPath`（31 行）→ 新 `public-sdk-facets/workspace-root-facet.ts`（host：只在构造期赋值的
+  configuredWorkspaceRootPath / projectWorkspaceRootsProvider，按值传入）；
+  FacetAssembly 增 createMissionHistoryFacet / createWorkspaceRootFacet；`public-sdk.ts` 7,438 → 7,387 行（−51）；
+  验证：typecheck 0、verify:decoupling-imports 通过、6 个相关测试文件 38 tests 通过（含 gui-mission-history-reader 经旧路径走兼容重导出、
+  public-sdk.test 依赖方向（修正新子门面注释中误写的字面量 ../gui 后通过）、v11-delegation-root-and-boundary、inbox-wake、surface-guard）。
 - 下一刀候选：
+
 
 
 

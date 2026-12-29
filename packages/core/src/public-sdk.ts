@@ -1073,8 +1073,8 @@ export {
  * 注意：门面自己的 `queryMissionHistory()` 方法要**调用**它，
  * 故这里另有具名 import（`export ... from` 只做再导出、不引入本模块作用域）。
  */
-import { queryMissionHistory } from "./gui/mission-history-reader.js";
-import type { MissionHistoryPage } from "./gui/mission-history-reader.js";
+import { queryMissionHistory } from "./orchestration/mission-history-reader.js";
+import type { MissionHistoryPage } from "./orchestration/mission-history-reader.js";
 export {
   DEFAULT_MISSION_HISTORY_PAGE_SIZE,
   MAXIMUM_MISSION_HISTORY_PAGE_SIZE,
@@ -1084,7 +1084,7 @@ export {
   type MissionRecordedStatus,
   type MissionRuntimeState,
   type QueryMissionHistoryInput,
-} from "./gui/mission-history-reader.js";
+} from "./orchestration/mission-history-reader.js";
 /**
  * HISTORY-01-03（2026-10-18）：**运行历史的只读视图层**（SDK 入口）。
  *
@@ -3905,34 +3905,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     pageIndex?: number;
     afterMissionIdentifier?: string;
   }): Promise<MissionHistoryPage> {
-    this.assertOpen();
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError(
-        "missing-state-directory",
-        "未配置状态目录：无法读取 mission 历史（拒绝隐式读取当前目录）",
-      );
-    }
-    const missionLeaseStore = this.runtime.missionLeaseStore;
-    const currentProcessInstanceIdentifier = this.runtime.processInstanceId;
-    return await queryMissionHistory({
-      stateDirectory: this.stateDirectory,
-      ...(input?.pageSize === undefined ? {} : { pageSize: input.pageSize }),
-      ...(input?.pageIndex === undefined ? {} : { pageIndex: input.pageIndex }),
-      ...(input?.afterMissionIdentifier === undefined
-        ? {}
-        : { afterMissionIdentifier: input.afterMissionIdentifier }),
-      /**
-       * 运行态来源：**租约**。只有「租约活跃**且**属于本进程实例」才算真的在跑 ——
-       * 这一条同时满足卡内「重启前 `running` 不得显示为运行中」。
-       */
-      isMissionActivelyRunning: async (missionIdentifier: string) => {
-        const leaseSummary = await missionLeaseStore.readLeaseSummary(
-          missionIdentifier,
-          currentProcessInstanceIdentifier,
-        );
-        return leaseSummary.isActive && leaseSummary.isOwnedByCurrentProcess;
-      },
-    });
+    return await this.facets.createMissionHistoryFacet().queryMissionHistory(input);
   }
 
   /**
@@ -4285,6 +4258,8 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
             record as TaskRecord,
             terminalStatus as PublicTaskStatus,
           ),
+        configuredWorkspaceRootPath: this.configuredWorkspaceRootPath,
+        projectWorkspaceRootsProvider: this.projectWorkspaceRootsProvider,
       });
     }
     return this.facetsInstance;
@@ -5530,36 +5505,10 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
    * 按项目标识解析工作区根：优先宿主 `projectWorkspaceRootsProvider`（GUI 项目文件夹来源），
    * 再回退宿主**显式**配置的默认工作区根；解析不到返回 undefined，绝不拿 process.cwd() 冒充项目根。
    */
-  private async resolveProjectWorkspaceRootPath(
+  async resolveProjectWorkspaceRootPath(
     projectIdentifier: string | null | undefined,
   ): Promise<string | undefined> {
-    if (
-      projectIdentifier === null ||
-      projectIdentifier === undefined ||
-      projectIdentifier.trim() === ""
-    ) {
-      return undefined;
-    }
-    const isExistingDirectory = async (candidate: string): Promise<boolean> => {
-      if (!path.isAbsolute(candidate) || candidate.trim() === "") return false;
-      const stat = await fs.stat(candidate).catch(() => null);
-      return stat !== null && stat.isDirectory();
-    };
-    if (this.projectWorkspaceRootsProvider !== null) {
-      const roots = await this.projectWorkspaceRootsProvider(projectIdentifier).catch(
-        () => [] as ReadonlyArray<string>,
-      );
-      for (const root of roots) {
-        if (typeof root === "string" && (await isExistingDirectory(root))) return root;
-      }
-    }
-    if (
-      this.configuredWorkspaceRootPath !== null &&
-      (await isExistingDirectory(this.configuredWorkspaceRootPath))
-    ) {
-      return this.configuredWorkspaceRootPath;
-    }
-    return undefined;
+    return await this.facets.createWorkspaceRootFacet().resolveProjectWorkspaceRootPath(projectIdentifier);
   }
 
   /** 2026-12-03（S3）：跨项目主—主通信，显式命令通道使用。 */
