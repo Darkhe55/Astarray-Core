@@ -110,11 +110,16 @@ export type SensitivePlaceholderSegment =
 /**
  * SENSITIVE-VIEW-01：把含占位符的文本拆成**呈现片段**（UI 单一解析口径）。
  *
- * 只识别本模块产出的格式 `[[SECRET:<rule>:<n>]]`；其它形似文本按普通文本保留（不猜）。
+ * 识别本模块**与调用方**产出的格式 `[[SECRET:<规则名>:<序号>]]`：
+ * - 规则名可以是**多段**（用 `:` 分隔），例如整文件打码产出的 `[[SECRET:file:private-key:1]]`
+ *   （`tools/builtins.ts` 的敏感路径分支）——只认两段时该占位符在任何界面都**无法识别、
+ *   也就无法聚焦揭示**（原文虽未泄漏，但用户只看到一串裸文本）；
+ * - **最后一段必须是纯数字序号**（`[[SECRET:a:1:2]]` ⇒ 规则名 `a:1`、序号 `2`）；
+ * - 其它形似文本（缺序号、序号非数字、规则名为空）一律按普通文本保留（不猜）。
  */
 export function parseSensitivePlaceholders(text: string): ReadonlyArray<SensitivePlaceholderSegment> {
   const segments: SensitivePlaceholderSegment[] = [];
-  const pattern = /\[\[SECRET:([A-Za-z0-9_.-]+):(\d+)\]\]/gu;
+  const pattern = /\[\[SECRET:([A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*):(\d+)\]\]/gu;
   let cursor = 0;
   for (const match of text.matchAll(pattern)) {
     const startIndex = match.index ?? 0;

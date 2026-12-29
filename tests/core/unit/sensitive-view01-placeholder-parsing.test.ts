@@ -53,4 +53,39 @@ describe("占位符解析（呈现层）", () => {
       masked.entries.map((entry) => entry.placeholder),
     );
   });
+
+  it("⑥ 整文件打码的三段占位符必须可解析（否则界面无法识别、无法聚焦揭示）", () => {
+    const segments = parseSensitivePlaceholders("内容 [[SECRET:file:private-key:1]] 结束");
+    expect(segments).toEqual([
+      { kind: "text", text: "内容 " },
+      {
+        kind: "placeholder",
+        placeholder: "[[SECRET:file:private-key:1]]",
+        ruleName: "file:private-key",
+        ordinal: 1,
+      },
+      { kind: "text", text: " 结束" },
+    ]);
+  });
+
+  it("⑦ 多段规则名以最后一段纯数字为序号（不吞掉序号）", () => {
+    const segments = parseSensitivePlaceholders("[[SECRET:a:1:2]]");
+    expect(segments).toEqual([
+      { kind: "placeholder", placeholder: "[[SECRET:a:1:2]]", ruleName: "a:1", ordinal: 2 },
+    ]);
+  });
+
+  it("⑧ 形似但格式不符仍按普通文本保留（不猜）", () => {
+    for (const text of [
+      "[[SECRET:file:dotenv]]",
+      "[[SECRET::1]]",
+      "[[SECRET:a:]]",
+      "[[SECRET:a:1x]]",
+      "[[SECRET:a:1]",
+      "[[SECRET:a b:1]]",
+      "[[SECRET:a/-b:1]]",
+    ]) {
+      expect(parseSensitivePlaceholders(text)).toEqual([{ kind: "text", text }]);
+    }
+  });
 });

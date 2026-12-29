@@ -11,7 +11,10 @@ import { BackupVault } from "../../../packages/core/src/tools/backup-vault.js";
 import { executeBuiltinTool } from "../../../packages/core/src/tools/builtins.js";
 import { ProtectedStoragePolicy } from "../../../packages/core/src/tools/protected-storage-policy.js";
 import { SensitiveContentAccessPolicy } from "../../../packages/core/src/tools/sensitive-content-access-policy.js";
-import { SensitivePlaceholderVault } from "../../../packages/core/src/tools/sensitive-placeholder-masking.js";
+import {
+  SensitivePlaceholderVault,
+  parseSensitivePlaceholders,
+} from "../../../packages/core/src/tools/sensitive-placeholder-masking.js";
 import { WorkspaceBoundary } from "../../../packages/core/src/tools/workspace-boundary.js";
 
 const GITHUB_TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
@@ -100,5 +103,32 @@ describe("SENSITIVE-VIEW-01：读取打码", () => {
         context(null) as never,
       ),
     ).rejects.toMatchObject({ errorCode: "sensitive-content-read-denied" });
+  });
+
+  it("④ 整文件占位符可被呈现层解析器识别，且用解析出的占位符能揭示原文", async () => {
+    const content = "SECRET_VALUE=1\n";
+    await fs.writeFile(path.join(workspace, ".env"), content, "utf8");
+    const maskingVault = new SensitivePlaceholderVault({ sessionIdentifier: "agent-1" });
+    const result = await executeBuiltinTool(
+      "readFile",
+      JSON.stringify({ filePath: ".env" }),
+      context(maskingVault) as never,
+    );
+    /**
+     * 界面只能拿到**解析器**给出的占位符（`parseSensitivePlaceholders`）：
+     * 若产出格式解析不了，用户就永远无法聚焦揭示（原文不泄漏，但功能形同没有）。
+     */
+    const parsed = parseSensitivePlaceholders(result.outputText).filter(
+      (segment) => segment.kind === "placeholder",
+    );
+    expect(parsed.length).toBe(1);
+    const placeholder = parsed[0]!.placeholder;
+    expect(parsed[0]!.ruleName.startsWith("file:")).toBe(true);
+    expect(parsed[0]!.ordinal).toBe(1);
+    const token = maskingVault.issueFocusToken({ placeholder }).focusToken;
+    expect(maskingVault.revealWithFocusToken({ focusToken: token, placeholder })).toEqual({
+      isRevealed: true,
+      secretText: content,
+    });
   });
 });

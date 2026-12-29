@@ -4098,6 +4098,24 @@ export const MUTATIONS = [
     expectedFailingTestNames: ["③ 重复事件 ⇒ **去重**"],
     rationale: "重复事件必须去重；放行 ⇒ 去重反例必须变红",
   },
+  {
+    mutationIdentifier: "sensitive-view01-multisegment-placeholder-unparsed",
+    targetFile: "packages/core/src/tools/sensitive-placeholder-masking.ts",
+    find: String.raw`  const pattern = /\[\[SECRET:([A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*):(\d+)\]\]/gu;`,
+    replace: String.raw`  const pattern = /\[\[SECRET:([A-Za-z0-9_.-]+):(\d+)\]\]/gu;`,
+    testFiles: [
+      "tests/core/unit/sensitive-view01-placeholder-parsing.test.ts",
+      "tests/core/integration/sensitive-view01-readfile-masking.test.ts",
+    ],
+    expectedFailingTestNames: [
+      "⑥ 整文件打码的三段占位符必须可解析",
+      "⑦ 多段规则名以最后一段纯数字为序号",
+      "④ 整文件占位符可被呈现层解析器识别",
+    ],
+    rationale:
+      "解析器退回只认两段规则名 ⇒ 整文件打码产出的 `[[SECRET:file:<类别>:1]]` 在任何界面都无法识别、无法聚焦揭示" +
+      "（原文虽未泄漏，但用户只看到一串裸文本）⇒ 解析与产出往返反例必须变红",
+  },
 ];
 
 function sha256OfFile(filePath) {
