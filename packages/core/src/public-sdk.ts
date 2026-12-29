@@ -4234,6 +4234,26 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
         releaseInstructionSlotForMonitor: async (record, status) =>
           await this.releaseInstructionSlotAndDispatchNext(record as TaskRecord, status),
         trackPollForMonitor: (promise: Promise<void>) => this.trackPoll(promise),
+        get queuedTaskIdentifiers(): string[] {
+          return facade.queuedTaskIdentifiers;
+        },
+        findDispatchTaskRecord: (taskIdentifier: string) =>
+          this.missionTaskRegistry.findTaskRecord(taskIdentifier),
+        listDispatchTaskEntries: () => this.missionTaskRegistry.listTaskRecords(),
+        startDispatchTaskMonitor: (taskIdentifier: string) => {
+          this.startTaskMonitor(taskIdentifier);
+        },
+        readPersistedRollupLinkIntents: async () => await this.readPersistedRollupLinkIntents(),
+        writePersistedRollupLinkIntents: async (intents) =>
+          await this.writePersistedRollupLinkIntents(intents),
+        acquireDispatchLock: () => {
+          if (this.isDispatchingQueuedTask) return false;
+          this.isDispatchingQueuedTask = true;
+          return true;
+        },
+        releaseDispatchLock: () => {
+          this.isDispatchingQueuedTask = false;
+        },
       });
     }
     return this.facetsInstance;
@@ -4323,124 +4343,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     null;
 
   private getInstructionWindowDispatchService(): InstructionWindowDispatchService {
-    if (this.instructionWindowDispatchServiceInstance === null) {
-      this.instructionWindowDispatchServiceInstance =
-        new InstructionWindowDispatchService({
-          isWindowEnabled: () => this.stateDirectory !== null,
-          getStore: async () =>
-            (await this.getInstructionWindowStore()) as unknown as InstructionWindowStorePort,
-          createPublicError: (errorCode: string, message: string) =>
-            new PublicApplicationError(errorCode, message),
-          shiftQueuedTask: () => this.queuedTaskIdentifiers.shift(),
-          removeQueuedTask: (taskIdentifier: string) => {
-            const queueIndex = this.queuedTaskIdentifiers.indexOf(taskIdentifier);
-            if (queueIndex < 0) return false;
-            this.queuedTaskIdentifiers.splice(queueIndex, 1);
-            return true;
-          },
-          findTaskRecord: (taskIdentifier: string) =>
-            this.missionTaskRegistry.findTaskRecord(taskIdentifier) as
-              | InstructionWindowTaskRecord
-              | undefined,
-          listTaskEntries: () =>
-            this.missionTaskRegistry.listTaskRecords() as unknown as Array<
-              readonly [string, InstructionWindowTaskRecord]
-            >,
-          emitTaskStatus: (event) => {
-            this.emit({
-              eventType: "task-status",
-              taskIdentifier: event.taskIdentifier,
-              status: event.status as PublicTaskStatus,
-              revision: event.revision,
-              idempotencyId: this.nextEventIdempotencyId(),
-            });
-          },
-          emitTaskFinished: (event) => {
-            this.emit({
-              eventType: "task-finished",
-              taskIdentifier: event.taskIdentifier,
-              status: event.status as PublicTaskStatus,
-              revision: event.revision,
-              idempotencyId: this.nextEventIdempotencyId(),
-            });
-          },
-          startTaskMonitor: (taskIdentifier: string) => {
-            this.startTaskMonitor(taskIdentifier);
-          },
-          findPersistedRollupLinkIntent: async (taskIdentifier) =>
-            await this.readPersistedRollupLinkIntents().then((map) => map[taskIdentifier] ?? null),
-          deletePersistedRollupLinkIntent: async (taskIdentifier) => {
-            const map = await this.readPersistedRollupLinkIntents();
-            if (!(taskIdentifier in map)) return;
-            delete map[taskIdentifier];
-            await this.writePersistedRollupLinkIntents(map);
-          },
-          submitPrompt: async (input) => {
-            const snapshot = input.queuedSubmission;
-            // 与 submitPromptToController 同一展开口径：把排队快照恢复进 handleUserMessage。
-            const agentIdentityProfile =
-              snapshot?.targetAgentInstanceIdentifier === undefined
-                ? undefined
-                : {
-                    agentInstanceIdentifier: snapshot.targetAgentInstanceIdentifier,
-                    displayName: snapshot.targetAgentDisplayName ?? null,
-                    hierarchyLevel: snapshot.targetAgentHierarchyLevel ?? 1,
-                    parentAgentInstanceIdentifier: snapshot.targetAgentParentIdentifier ?? null,
-                    isUserCreated: (snapshot.targetAgentParentIdentifier ?? null) === null,
-                  };
-            return await this.runtime.controller.handleUserMessage(input.prompt, {
-              sessionIdentifier: input.sessionId,
-              ...(snapshot?.allowedToolNames === undefined
-                ? {}
-                : { requestedDelegatedToolNames: snapshot.allowedToolNames }),
-              ...(snapshot?.thinkingIntensity === undefined
-                ? {}
-                : { thinkingIntensity: snapshot.thinkingIntensity }),
-              ...(snapshot?.projectIdentifier === undefined
-                ? {}
-                : { projectIdentifier: snapshot.projectIdentifier }),
-              ...(snapshot?.conversationIdentifier === undefined
-                ? {}
-                : { conversationIdentifier: snapshot.conversationIdentifier }),
-              ...(snapshot?.workspaceRootPath === undefined
-                ? {}
-                : { workspaceRootPath: snapshot.workspaceRootPath }),
-              ...(snapshot?.targetAgentInstanceIdentifier === undefined
-                ? {}
-                : { targetAgentInstanceIdentifier: snapshot.targetAgentInstanceIdentifier }),
-              ...(snapshot?.goalIdentifier === undefined
-                ? {}
-                : { goalIdentifier: snapshot.goalIdentifier }),
-              ...(snapshot?.origin === undefined ? {} : { origin: snapshot.origin }),
-              ...(snapshot?.responsibleSecondaryAgentInstanceId === undefined
-                ? {}
-                : { responsibleSecondaryAgentInstanceId: snapshot.responsibleSecondaryAgentInstanceId }),
-              ...(snapshot?.assignedFileList === undefined
-                ? {}
-                : { assignedFileList: snapshot.assignedFileList }),
-              ...(snapshot?.executionPath === undefined
-                ? {}
-                : { executionPath: snapshot.executionPath }),
-              ...(snapshot?.excludeToolNames === undefined
-                ? {}
-                : { excludeToolNames: snapshot.excludeToolNames }),
-              ...(input.rollupLinkIntent !== undefined || snapshot?.rollupLinkIntent !== undefined
-                ? { rollupLinkIntent: (input.rollupLinkIntent ?? snapshot?.rollupLinkIntent)! }
-                : {}),
-              ...(agentIdentityProfile === undefined ? {} : { agentIdentityProfile }),
-            });
-          },
-          acquireDispatchLock: () => {
-            if (this.isDispatchingQueuedTask) return false;
-            this.isDispatchingQueuedTask = true;
-            return true;
-          },
-          releaseDispatchLock: () => {
-            this.isDispatchingQueuedTask = false;
-          },
-        });
-    }
-    return this.instructionWindowDispatchServiceInstance;
+    return this.facets.createInstructionWindowDispatchFacet().getInstructionWindowDispatchService();
   }
 
   // ─── MISSION-WRITE-01：任务提交编排服务（状态仍由门面持有，端口注入） ───

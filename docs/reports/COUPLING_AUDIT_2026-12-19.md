@@ -321,7 +321,15 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   isTerminalStatusForMonitor / captureAuthoritativeForMonitor / releaseInstructionSlotForMonitor / trackPollForMonitor；
   FacetAssembly 增 createTaskStatusMonitorFacet；`public-sdk.ts` 7,771 → 7,714 行（−57）；
   验证：typecheck 0、verify:decoupling-imports 通过、6 个相关测试文件 37 tests 通过。
+- 第 27 刀（2026-12-30）：`getInstructionWindowDispatchService`（指令窗口派发服务装配，120 行）→ 新
+  `public-sdk-facets/instruction-window-dispatch-facet.ts`：构造 InstructionWindowDispatchService 并缓存在子门面；
+  宿主对象追加 get queuedTaskIdentifiers（getter 返回 facade 原数组引用）/ findDispatchTaskRecord / listDispatchTaskEntries /
+  startDispatchTaskMonitor / readPersistedRollupLinkIntents / writePersistedRollupLinkIntents / acquireDispatchLock /
+  releaseDispatchLock（锁逻辑仍在 facade 字段 isDispatchingQueuedTask 上）；submitPrompt 仍经 runtime.controller.handleUserMessage；
+  FacetAssembly 增 createInstructionWindowDispatchFacet；`public-sdk.ts` 7,714 → 7,617 行（−97）；
+  验证：typecheck 0、verify:decoupling-imports 通过、6 个相关测试文件 37 tests 通过。
 - 下一刀候选：
+
 
 工厂装配集中化（见 §7.1 设计草案）。
 

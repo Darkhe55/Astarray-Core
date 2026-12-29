@@ -92,7 +92,10 @@ import type { WebSearchFacetHost } from "./web-search-facet.js";
 import { TaskStatusMonitorFacet } from "./task-status-monitor-facet.js";
 import type { TaskStatusMonitorFacetHost } from "./task-status-monitor-facet.js";
 
-export type FacetAssemblyHost = AgentDirectFacetHost & AgentMemoryFacetHost & AuthoritativeResultFacetHost & ClarificationFacetHost & CollaborationFacetHost & CompletionSummaryFacetHost & ContextFacetHost & ConversationFacetHost & CrossProjectFacetHost & DecisionFacetHost & DispatchFacetHost & EnvironmentFacetHost & EscalationFacetHost & ExplicitCommandFacetHost & GoalFacetHost & GuidanceFacetHost & GuidanceRecordFacetHost & InboxFacetHost & IngressFacetHost & InstructionFacetHost & LongRunReportFacetHost & MainAgentFacetHost & MissionFacetHost & MissionTaskFacetHost & OpsFacetHost & PendingItemsFacetHost & PermissionAskFacetHost & PermissionFacetHost & ProcessExecutionFacetHost & ProjectLocationFacetHost & RecoveryFacetHost & RuntimeDiagnosticsFacetHost & ScopeAuthorizationFacetHost & ScopedPermissionFacetHost & ScopedSettingsFacetHost & SettingsFacetHost & ShutdownFacetHost & SubmissionFacetHost & SummaryFacetHost & ToolPackageFacetHost & WebSearchFacetHost & TaskStatusMonitorFacetHost;
+import { InstructionWindowDispatchFacet } from "./instruction-window-dispatch-facet.js";
+import type { InstructionWindowDispatchFacetHost } from "./instruction-window-dispatch-facet.js";
+
+export type FacetAssemblyHost = AgentDirectFacetHost & AgentMemoryFacetHost & AuthoritativeResultFacetHost & ClarificationFacetHost & CollaborationFacetHost & CompletionSummaryFacetHost & ContextFacetHost & ConversationFacetHost & CrossProjectFacetHost & DecisionFacetHost & DispatchFacetHost & EnvironmentFacetHost & EscalationFacetHost & ExplicitCommandFacetHost & GoalFacetHost & GuidanceFacetHost & GuidanceRecordFacetHost & InboxFacetHost & IngressFacetHost & InstructionFacetHost & LongRunReportFacetHost & MainAgentFacetHost & MissionFacetHost & MissionTaskFacetHost & OpsFacetHost & PendingItemsFacetHost & PermissionAskFacetHost & PermissionFacetHost & ProcessExecutionFacetHost & ProjectLocationFacetHost & RecoveryFacetHost & RuntimeDiagnosticsFacetHost & ScopeAuthorizationFacetHost & ScopedPermissionFacetHost & ScopedSettingsFacetHost & SettingsFacetHost & ShutdownFacetHost & SubmissionFacetHost & SummaryFacetHost & ToolPackageFacetHost & WebSearchFacetHost & TaskStatusMonitorFacetHost & InstructionWindowDispatchFacetHost;
 
 export class FacetAssembly {
   constructor(private readonly host: FacetAssemblyHost) {}
@@ -431,5 +434,13 @@ export class FacetAssembly {
       this.taskStatusMonitorFacetInstance = new TaskStatusMonitorFacet(this.host);
     }
     return this.taskStatusMonitorFacetInstance;
+  }
+
+  private instructionWindowDispatchFacetInstance: InstructionWindowDispatchFacet | null = null;
+  createInstructionWindowDispatchFacet(): InstructionWindowDispatchFacet {
+    if (this.instructionWindowDispatchFacetInstance === null) {
+      this.instructionWindowDispatchFacetInstance = new InstructionWindowDispatchFacet(this.host);
+    }
+    return this.instructionWindowDispatchFacetInstance;
   }
 }
