@@ -306,7 +306,17 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   子门面直接从 runtime/raw-exchange-journal.js 导入；runtime.shutdown 经回调）。`public-sdk.ts` 8,282 → 8,287 行
   （getter/setter 工厂体量略大于原方法体，净 +5，属结构收益）；验证：typecheck 0、verify:decoupling-imports 通过、
   6 个含 shutdown 的测试文件 29 tests 通过。
-- 下一刀候选：工厂装配集中化（见 §7.1 设计草案）。
+- 第 25 刀（2026-12-30）：**工厂装配集中化**——新建 `public-sdk-facets/facet-assembly.ts`（FacetAssembly）：
+  把 44 个 `create*Facet` 懒加载工厂中的 41 个及其实例字段迁出到装配类；`FacetAssemblyHost` 为这 41 个子门面 host 接口的
+  交集，门面侧改为一次性提供统一宿主对象（`private get facets(): FacetAssembly`，宿主对象合并自 41 个工厂原先各自传入的
+  属性，冲突项统一：`runtime: this.runtime`、`requireSession` 统一为 block 形式，可变配置仍用 getter/setter）。
+  verification / preservation / accuracy 三个工厂因 `toPublicError` 映射互不相同（DomainError vs AccuracyPolicyError）留在门面内。
+  134 处委托调用由 `this.createXFacet()` 改为 `this.facets.createXFacet()`；`public-sdk.ts` 8,287 → 7,771 行（−516，
+  diff +438/−954）；`facet-assembly.ts` 425 行（含 41 个薄工厂与 import/类型交集，无业务逻辑）。
+  验证：typecheck 0、verify:decoupling-imports 通过、10 个跨领域测试文件 56 tests 通过（含 public-sdk.test.ts、surface-guard、
+  main-agent-async-turn、escalation-sdk-entry、ingress-mask、scoped-permission、exec01-04、auth-scope-gate、inbox-wake、obs-run-collector-wiring）。
+- 下一刀候选：
+工厂装配集中化（见 §7.1 设计草案）。
 
 
 
