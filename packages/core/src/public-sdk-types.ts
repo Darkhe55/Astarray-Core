@@ -489,6 +489,11 @@ export interface PublicApplicationOptions {
   isSandboxWeakIsolationEnabled?: boolean;
   /** E2：强制弱档（跳过强档探测；仍需 isSandboxWeakIsolationEnabled=true）。 */
   isSandboxWeakIsolationForced?: boolean;
+  /**
+   * V23-1：默认装配受控 Node 环境（标识 `node`，含 node/npm 白名单与资源限额）。默认 true；显式 false 禁用。
+   * 注意环境登记本身不含沙箱后端；后端仍由 `isSandboxBackendAutoDetected` 或 `sandboxExecutionBackend` 决定。
+   */
+  enableDefaultNodeEnvironment?: boolean;
   /** E2：自动探测/弱档时用于定位随包辅助程序的根目录（缺省进程 cwd）。 */
   sandboxApplicationRootPath?: string;
   /**
@@ -738,7 +743,7 @@ export interface PublicApplicationOptions {
   /**
    * EXEC-01-02（2026-11-30）：**启动时登记的执行环境**（宿主提供）。
    *
-   * 缺省空 ⇒ 进程执行一律因"环境未登记"被拒（fail-closed）。
+   * 额外追加宿主自定义环境（默认 `node` 环境由 `enableDefaultNodeEnvironment` 控制，默认同名不覆盖）。
    */
   executionEnvironmentRegistrations?: readonly RegisterExecutionEnvironmentInput[];
 }

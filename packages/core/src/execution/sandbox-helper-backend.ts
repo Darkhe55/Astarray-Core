@@ -203,6 +203,7 @@ export class SandboxHelperBackend implements SandboxExecutionBackend {
     readonly executableEntryPoint: string;
     readonly arguments: readonly string[];
     readonly workingDirectory: string;
+    readonly resolvedWorkingDirectory?: string;
     readonly timeoutMilliseconds: number;
     readonly streamStorageLimitBytes: number;
     readonly resourceLimits: {
@@ -255,7 +256,9 @@ export class SandboxHelperBackend implements SandboxExecutionBackend {
       "run",
       "--profile",
       profileName,
-      ...(isWeakCapability ? ["--low-integrity", "--work-dir", input.workingDirectory] : []),
+      ...(isWeakCapability
+          ? ["--low-integrity", "--work-dir", input.resolvedWorkingDirectory ?? input.workingDirectory]
+          : []),
       "--timeout-ms",
       String(input.timeoutMilliseconds),
       "--max-memory-mb",

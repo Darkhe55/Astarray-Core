@@ -664,7 +664,7 @@ export const BUILTIN_TOOL_DESCRIPTORS: ToolDescriptor[] = [
         environmentIdentifier: {
           type: "string",
           description:
-            "已登记的执行环境标识（start 必需）。可用值来自环境登记表；未登记时用 proposeEnvironment 提案新环境（经批准登记）后再执行。",
+            "已登记的执行环境标识（start 必需）。宿主默认提供受控 Node 环境 `node`（可执行标识 node、npm，参数走白名单）；也可先用 environment 提案由 L2 提交 proposeEnvironment 并经用户批准。未登记时错误会列出当前已登记标识。",
         },
         executableIdentifier: {
           type: "string",
@@ -1944,7 +1944,11 @@ async function executeProcessExecution(
       throw new Error("processExecution 归属与调用主体不一致：拒绝执行");
     }
     const request = parseProcessExecutionStartRequest(args);
-    const started = await controller.start({ ownership, request });
+    const started = await controller.start({
+      ownership,
+      request,
+      workspaceRootPath: executionContext.workspaceBoundary.getWorkspaceRoot(),
+    });
     return {
       outputText: JSON.stringify({
         executionId: started.executionId,

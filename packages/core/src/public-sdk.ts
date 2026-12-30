@@ -21,6 +21,7 @@ import { CollaborationInboxStore } from "./orchestration/collaboration-inbox-sto
 import { ArtifactManifestStore } from "./orchestration/artifact-manifest-store.js";
 import { formatConversationContext } from "./orchestration/conversation-context.js";
 import { EnvironmentProposalStore } from "./orchestration/environment-proposal-store.js";
+import type { EnvironmentProposalRecord } from "./orchestration/environment-proposal-store.js";
 import { TieredAuthorizationStore } from "./orchestration/tiered-authorization-store.js";
 import { TieredAuthorizationExecutor, type TieredAuthorizationExecutionResult } from "./orchestration/tiered-authorization-executor.js";
 import { TieredSandboxCommandRunner } from "./orchestration/tiered-sandbox-command-runner.js";
@@ -2606,6 +2607,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       ...(options.sandboxApplicationRootPath === undefined
         ? {}
         : { sandboxApplicationRootPath: options.sandboxApplicationRootPath }),
+      ...(options.enableDefaultNodeEnvironment === undefined
+        ? {}
+        : { enableDefaultNodeEnvironment: options.enableDefaultNodeEnvironment }),
       ...(options.onMissionPrepared === undefined
         ? {}
         : { onMissionPrepared: options.onMissionPrepared }),
@@ -2672,10 +2676,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     });
 
     /**
-     * EXEC-01-02：登记宿主提供的执行环境（缺省空 ⇒ 进程执行 fail-closed）。
-     * 登记冲突（同名环境）由注册表抛 `execution-environment-invalid`，不静默覆盖。
+     * EXEC-01-02：登记宿主额外提供的执行环境（默认 `node` 环境已在装配层登记）。
+     * 同名标识已存在时跳过不覆盖（如需自定义 `node` 定义，设 `enableDefaultNodeEnvironment: false`）。
      */
-    for (const environmentRegistration of options.executionEnvironmentRegistrations ?? []) {
+    const pendingEnvironmentRegistrations = (options.executionEnvironmentRegistrations ?? []).filter(
+      (item) => !runtime.executionEnvironmentRegistry.has(item.environmentIdentifier),
+    );
+    for (const environmentRegistration of pendingEnvironmentRegistrations) {
       runtime.executionEnvironmentRegistry.register(environmentRegistration);
     }
     const facade = new AstarrayApplicationFacade(runtime, {
@@ -5443,6 +5450,17 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
    * C4（2026-12-03）：执行已批准的安装计划。
    * 只允许 approved 且未过期的计划；命令仍走受控执行控制器。
    */
+  async decideEnvironmentProposal(input: {
+    readonly sessionId: string;
+    readonly proposalIdentifier: string;
+    readonly projectIdentifier: string;
+    readonly decision: "approve" | "reject";
+    readonly optionId?: string;
+    readonly reason?: string;
+    readonly projectRootPath?: string;
+  }): Promise<EnvironmentProposalRecord> {
+    return await this.facets.createEnvironmentFacet().decideEnvironmentProposal(input);
+  }
   async executeApprovedEnvironmentInstallation(input: {
     readonly sessionId: string;
     readonly projectIdentifier: string;

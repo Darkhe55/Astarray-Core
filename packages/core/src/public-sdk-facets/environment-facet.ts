@@ -17,7 +17,11 @@ import {
   executeApprovedInstallationPlan,
   type InstallExecutionRecord,
 } from "../orchestration/environment-installation-executor.js";
-import { EnvironmentProposalStore } from "../orchestration/environment-proposal-store.js";
+import {
+  EnvironmentProposalStore,
+  type EnvironmentProposalRecord,
+} from "../orchestration/environment-proposal-store.js";
+import { materializeApprovedProposalEnvironment } from "../orchestration/approved-environment-materializer.js";
 import { ProcessExecutionInstallRunner } from "../orchestration/process-execution-install-runner.js";
 import { TieredAuthorizationExecutor, type TieredAuthorizationExecutionResult } from "../orchestration/tiered-authorization-executor.js";
 import { TieredAuthorizationStore } from "../orchestration/tiered-authorization-store.js";
@@ -36,6 +40,66 @@ export interface EnvironmentFacetHost {
 
 export class EnvironmentFacet {
   constructor(private readonly host: EnvironmentFacetHost) {}
+
+async decideEnvironmentProposal(input: {
+    readonly sessionId: string;
+    readonly proposalIdentifier: string;
+    readonly projectIdentifier: string;
+    readonly decision: "approve" | "reject";
+    readonly optionId?: string;
+    readonly reason?: string;
+    readonly projectRootPath?: string;
+  }): Promise<EnvironmentProposalRecord> {
+    this.host.assertOpen();
+    this.host.requireSession(input.sessionId);
+    if (this.host.stateDirectory === null) {
+      throw this.host.createPublicError("missing-state-directory", "未配置状态目录");
+    }
+    const stateDirectory = this.host.stateDirectory;
+    const store = new EnvironmentProposalStore({ stateDirectory });
+    const nowIso = new Date().toISOString();
+    if (input.decision === "reject") {
+      return await store.reject({
+        proposalIdentifier: input.proposalIdentifier,
+        projectIdentifier: input.projectIdentifier,
+        rejectedAtIso: nowIso,
+        reason: input.reason !== undefined && input.reason.trim() !== "" ? input.reason.trim() : "用户拒绝",
+      });
+    }
+    const safeProposalId = input.proposalIdentifier.replace(/[^A-Za-z0-9._-]/g, "_");
+    const installRoot =
+      input.projectRootPath !== undefined && input.projectRootPath.trim() !== ""
+        ? path.join(input.projectRootPath, ".astarray", "envs", input.proposalIdentifier)
+        : path.join(stateDirectory, "environments", safeProposalId);
+    const record = await store.approve({
+      proposalIdentifier: input.proposalIdentifier,
+      projectIdentifier: input.projectIdentifier,
+      approvedByUserAtIso: nowIso,
+      installRoot,
+      networkEndpoints: [],
+      permissions: ["environment.install"],
+      expiresAtIso: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+      planIdentifier: "install-plan-" + input.proposalIdentifier,
+      ...(input.optionId !== undefined && input.optionId !== "" ? { optionId: input.optionId } : {}),
+    });
+    const registry = this.host.runtime.executionEnvironmentRegistry;
+    const identifiersToMaterialize = new Set<string>([
+      record.proposal.proposalIdentifier,
+      record.proposal.capability,
+    ]);
+    for (const identifier of identifiersToMaterialize) {
+      if (identifier.trim() === "") continue;
+      await materializeApprovedProposalEnvironment({
+        stateDirectory,
+        registry,
+        environmentIdentifier: identifier,
+        ...(input.projectRootPath === undefined
+          ? {}
+          : { projectRootPathForInstallRoot: () => input.projectRootPath }),
+      }).catch(() => false);
+    }
+    return record;
+  }
 
 async executeTieredAuthorization(input: {
     readonly sessionId: string;

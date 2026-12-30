@@ -247,6 +247,10 @@ import {
 import { bindExactMissionTaskMapping } from "../orchestration/mission-task-sequence-map-store.js";
 import { PendingWriteTracker } from "../orchestration/pending-write-tracker.js";
 import { ProcessExecutionController } from "../execution/process-execution-controller.js";
+import {
+  createDefaultNodeEnvironmentRegistration,
+  validateNodeEnvironmentArguments,
+} from "../execution/default-node-environment.js";
 import type { SandboxExecutionBackend } from "../execution/process-execution-controller.js";
 import { FileSystemProcessExecutionStore } from "../execution/process-execution-store.js";
 import { PermissionProfileStore } from "../tools/permission-profile-store.js";
@@ -1008,6 +1012,11 @@ export interface ApplicationRuntimeOptions {
   isSandboxWeakIsolationEnabled?: boolean;
   /** 强制弱档（跳过强档探测；仍需 isSandboxWeakIsolationEnabled=true）。 */
   isSandboxWeakIsolationForced?: boolean;
+  /**
+   * 宿主默认受控 Node 环境（标识 `node`）装配开关：默认 true 登记；显式 false 不登记。
+   * 权限组仍可通过 `processExecution`（能力 `process.execute-sandboxed`）审阅或禁用。
+   */
+  enableDefaultNodeEnvironment?: boolean;
   /**
    * WIRING-04 整链验收缝（方案 ③，2026-11-25）：任务创建后、首次 provider 请求前的钩子。
    *
@@ -2202,14 +2211,18 @@ export async function createApplicationRuntime(
 
   // B6R-03：可配置权限引擎（执行前按当前 profile 快照裁决）
   /**
-   * EXEC-01-04（2026-11-09）：受控进程执行的生产装配。
+   * EXEC-01-04（2026-11-09）/ V23-1：受控进程执行的生产装配。
    *
-   * - 环境登记表**默认为空**：没有随产品交付的沙箱与工具链（EXEC-01-02 阻塞），
-   *   因此不登记任何"看起来可用"的环境，`start` 会如实返回 unsupported；
+   * - 环境登记表由宿主显式装配：默认登记受控 `node` 环境（`enableDefaultNodeEnvironment !== false` 时），
+   *   登记动作只发生在宿主装配层，Agent 模型仍无注册工具（「不得临时创建」语义保留）；
+   *   模型自提环境仍须走 L2 proposeEnvironment → 用户批准 → 物化登记。
    * - 隔离后端显式传 `null`：**不**降级到宿主进程执行；
    * - 执行记录落盘（可跨重启对账），毒化幂等键同样持久化。
    */
   const executionEnvironmentRegistry = new ExecutionEnvironmentRegistry();
+  if (options.enableDefaultNodeEnvironment !== false) {
+    executionEnvironmentRegistry.register(createDefaultNodeEnvironmentRegistration());
+  }
   /**
    * EXEC-01-04 / 用户裁决（2026-11-09）：后端可由装配注入（测试与将来的真实沙箱共用）。
    *
@@ -2239,6 +2252,7 @@ export async function createApplicationRuntime(
       stateDirectory,
       registry: executionEnvironmentRegistry,
     }),
+    validateCommandArguments: validateNodeEnvironmentArguments,
     sandboxBackend: sandboxExecutionBackend,
     /** EXEC-01-02：把"是否已尝试探测"传下去，区分"未装配"与"探测未命中"。 */
     isSandboxBackendDetectionAttempted: options.isSandboxBackendAutoDetected === true,

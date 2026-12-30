@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import type { ExecutionEnvironmentRegistry } from "../execution/execution-contract.js";
+import { resolveNodeToolchainExecutables } from "../execution/default-node-environment.js";
 import type { EnvironmentProposalRecord } from "./environment-proposal-store.js";
 
 const ENVIRONMENT_RESOURCE_DEFAULTS = {
@@ -79,10 +80,18 @@ export async function materializeApprovedProposalEnvironment(input: {
 
   if (!input.registry.has(requested)) {
     try {
+      const nodeToolchain = resolveNodeToolchainExecutables();
       input.registry.register({
         environmentIdentifier: requested,
         toolchainVersion: "approved-proposal:" + chosen.proposal.proposalIdentifier,
-        executableIdentifiers: { shell: shellPath, installer: shellPath },
+        executableIdentifiers: {
+          shell: shellPath,
+          installer: shellPath,
+          ...nodeToolchain.executables,
+        },
+        ...(Object.keys(nodeToolchain.argumentPrefixes).length === 0
+          ? {}
+          : { executableArgumentPrefixes: nodeToolchain.argumentPrefixes }),
         allowedInputProjectRelativePrefixes: ["."],
         allowedOutputProjectRelativePrefixes: ["."],
         allowedAbsoluteWorkingDirectories: [resolvedInstallRoot],

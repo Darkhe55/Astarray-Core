@@ -7,6 +7,8 @@
  * - 本文件负责：环境解析、参数越界判定、幂等、归属校验、状态机与输出游标。
  * - 首版非交互（stdin 关闭）、有限时长、网络禁止。
  */
+import path from "node:path";
+
 import { DomainError } from "../core/errors.js";
 import { scanSensitiveContent } from "../tools/sensitive-content-scan-contract.js";
 import {
@@ -70,6 +72,8 @@ export interface SandboxExecutionBackend {
     readonly executableEntryPoint: string;
     readonly arguments: readonly string[];
     readonly workingDirectory: string;
+    /** 宿主按项目工作区根解析出的绝对工作目录（优先于相对 workingDirectory 作为子进程 cwd）。 */
+    readonly resolvedWorkingDirectory?: string;
     readonly timeoutMilliseconds: number;
     readonly streamStorageLimitBytes: number;
     /**
@@ -203,6 +207,12 @@ export interface ProcessExecutionControllerOptions {
   readonly materializeApprovedEnvironment?: (
     environmentIdentifier: string,
   ) => Promise<boolean>;
+  /** 可选命令参数白名单（返回非 null 为拒绝原因；在 spawn 与写执行记录前判定）。 */
+  readonly validateCommandArguments?: (input: {
+    readonly environmentIdentifier: string;
+    readonly executableIdentifier: string;
+    readonly arguments: readonly string[];
+  }) => string | null;
 }
 
 export interface ProcessExecutionStartResult {
@@ -263,6 +273,9 @@ export class ProcessExecutionController {
   private readonly materializeApprovedEnvironment:
     | ((environmentIdentifier: string) => Promise<boolean>)
     | null;
+  private readonly validateCommandArguments:
+    | ProcessExecutionControllerOptions["validateCommandArguments"]
+    | null;
 
   constructor(options: ProcessExecutionControllerOptions) {
     this.environmentRegistry = options.environmentRegistry;
@@ -285,6 +298,7 @@ export class ProcessExecutionController {
     this.outputScanAccumulatorMaximumBytes =
       options.outputScanAccumulatorMaximumBytes ?? 8 * 1024 * 1024;
     this.materializeApprovedEnvironment = options.materializeApprovedEnvironment ?? null;
+    this.validateCommandArguments = options.validateCommandArguments ?? null;
   }
 
   /** 后端能力探测（供装配自检与分诊使用；不启动进程）。 */
@@ -314,6 +328,8 @@ export class ProcessExecutionController {
     readonly ownership: ProcessExecutionOwnership;
     readonly request: ProcessExecutionStartRequest;
     readonly remainingTaskBudgetMilliseconds?: number | null;
+    /** 宿主注入的任务工作区根（非模型参数），用于把项目相对 workingDirectory 解析为子进程绝对 cwd。 */
+    readonly workspaceRootPath?: string;
   }): Promise<ProcessExecutionStartResult> {
     /**
      * EXEC-01-04：**先探后端，再查环境**。
@@ -369,6 +385,30 @@ export class ProcessExecutionController {
       environmentEntry.policy.allowedInputProjectRelativePrefixes,
       environmentEntry.policy.allowedAbsoluteWorkingDirectories ?? [],
     );
+    const argumentRejection = this.validateCommandArguments?.({
+      environmentIdentifier: environmentEntry.policy.environmentIdentifier,
+      executableIdentifier: input.request.executableIdentifier,
+      arguments: input.request.arguments,
+    });
+    if (argumentRejection != null) {
+      throw new DomainError("execution-request-invalid", argumentRejection);
+    }
+    let resolvedWorkingDirectory: string | undefined;
+    if (input.workspaceRootPath !== undefined && input.workspaceRootPath.trim() !== "") {
+      const workspaceRootAbs = path.resolve(input.workspaceRootPath);
+      const candidateAbs = path.resolve(workspaceRootAbs, input.request.workingDirectory);
+      const relativeToWorkspace = path.relative(workspaceRootAbs, candidateAbs);
+      if (
+        relativeToWorkspace.startsWith("..") ||
+        path.isAbsolute(relativeToWorkspace)
+      ) {
+        throw new DomainError(
+          "execution-request-invalid",
+          `workingDirectory 解析后越出项目根：${input.request.workingDirectory}`,
+        );
+      }
+      resolvedWorkingDirectory = candidateAbs;
+    }
 
     /** 幂等：同键同参返回原执行，异参拒绝（不重启进程）。 */
     const idempotencyKey = input.request.idempotencyKey;
@@ -457,8 +497,12 @@ export class ProcessExecutionController {
     const started = await this.sandboxBackend.start({
       identity,
       executableEntryPoint,
-      arguments: input.request.arguments,
+      arguments: [
+        ...(environmentEntry.policy.executableArgumentPrefixes?.[input.request.executableIdentifier] ?? []),
+        ...input.request.arguments,
+      ],
       workingDirectory: input.request.workingDirectory,
+      ...(resolvedWorkingDirectory === undefined ? {} : { resolvedWorkingDirectory }),
       timeoutMilliseconds,
       streamStorageLimitBytes: PROCESS_EXECUTION_DEFAULT_STREAM_STORAGE_LIMIT_BYTES,
       /** 上限取自**环境登记表**（不是后端自选），保证登记的限额真的生效。 */
@@ -694,10 +738,19 @@ export class ProcessExecutionController {
     allowedAbsoluteRoots: readonly string[],
   ): void {
     const normalized = workingDirectory.replace(/\\/gu, "/").replace(/^\.\//u, "");
-    const isInside = allowedPrefixes.some((prefix) => {
-      const normalizedPrefix = prefix.replace(/\\/gu, "/").replace(/\/$/u, "");
-      return normalized === normalizedPrefix || normalized.startsWith(`${normalizedPrefix}/`);
-    });
+    const hasEscapeSegment = normalized.split("/").includes("..");
+    const isInside =
+      !hasEscapeSegment &&
+      !normalized.startsWith("/") &&
+      !/^[a-zA-Z]:/u.test(normalized) &&
+      allowedPrefixes.some((prefix) => {
+        const normalizedPrefix = prefix
+          .replace(/\\/gu, "/")
+          .replace(/^\.\//u, "")
+          .replace(/\/$/u, "");
+        if (normalizedPrefix === "." || normalizedPrefix === "") return true;
+        return normalized.startsWith(normalizedPrefix + "/") || normalized === normalizedPrefix;
+      });
     const normalizedLower = normalized.toLowerCase();
     const isInsideAbsoluteRoot = allowedAbsoluteRoots.some((root) => {
       const normalizedRoot = root.replace(/\\/gu, "/").replace(/\/$/u, "").toLowerCase();

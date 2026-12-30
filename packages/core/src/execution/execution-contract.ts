@@ -77,6 +77,8 @@ export interface ExecutionEnvironmentPolicy {
   /** 确定的工具链/镜像版本（用于执行指纹与"运行中锁定版本"）。 */
   readonly toolchainVersion: string;
   readonly executableIdentifiers: Readonly<Record<string, string>>;
+  /** 可选：按可执行标识固定的宿主参数前缀（如 npm → npm-cli.js 路径；模型不可见不可改）。 */
+  readonly executableArgumentPrefixes?: Readonly<Record<string, readonly string[]>>;
   /** 输入范围：项目相对目录前缀白名单。 */
   readonly allowedInputProjectRelativePrefixes: readonly string[];
   /** 输出范围：项目相对目录前缀白名单。 */
@@ -191,6 +193,22 @@ export function normalizeExecutionEnvironment(
     executableIdentifiers[assertNonEmptyString(identifier, "executableIdentifiers 键")] =
       assertNonEmptyString(entry, `executableIdentifiers[${identifier}]`);
   }
+  const executableArgumentPrefixes: Record<string, string[]> = {};
+  for (const [identifier, rawPrefixes] of Object.entries(input.executableArgumentPrefixes ?? {})) {
+    if (!Object.prototype.hasOwnProperty.call(executableIdentifiers, identifier)) {
+      throw new DomainError(
+        "execution-environment-invalid",
+        `参数前缀指向未登记的可执行标识：${identifier}`,
+      );
+    }
+    if (!Array.isArray(rawPrefixes) || rawPrefixes.some((item) => typeof item !== "string" || item.trim() === "")) {
+      throw new DomainError(
+        "execution-environment-invalid",
+        `参数前缀必须是非空字符串数组：${identifier}`,
+      );
+    }
+    if (rawPrefixes.length > 0) executableArgumentPrefixes[identifier] = [...rawPrefixes];
+  }
   const allowedInputProjectRelativePrefixes = assertPrefixList(
     input.allowedInputProjectRelativePrefixes ?? [],
     "allowedInputProjectRelativePrefixes",
@@ -219,6 +237,9 @@ export function normalizeExecutionEnvironment(
     environmentIdentifier,
     toolchainVersion,
     executableIdentifiers,
+    ...(Object.keys(executableArgumentPrefixes).length === 0
+      ? {}
+      : { executableArgumentPrefixes }),
     allowedInputProjectRelativePrefixes,
     allowedOutputProjectRelativePrefixes,
     ...(allowedAbsoluteWorkingDirectories.length === 0
@@ -258,6 +279,15 @@ export function computeExecutionEnvironmentFingerprint(
         left.localeCompare(right),
       ),
     ),
+    ...(environment.executableArgumentPrefixes === undefined
+      ? {}
+      : {
+          executableArgumentPrefixes: Object.fromEntries(
+            Object.entries(environment.executableArgumentPrefixes)
+              .sort(([left], [right]) => left.localeCompare(right))
+              .map(([key, value]) => [key, [...value]]),
+          ),
+        }),
     allowedInputProjectRelativePrefixes: [...environment.allowedInputProjectRelativePrefixes],
     allowedOutputProjectRelativePrefixes: [...environment.allowedOutputProjectRelativePrefixes],
     resourcePolicy: environment.resourcePolicy,

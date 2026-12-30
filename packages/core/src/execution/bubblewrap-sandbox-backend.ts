@@ -214,6 +214,7 @@ export class BubblewrapSandboxBackend implements SandboxExecutionBackend {
     readonly executableEntryPoint: string;
     readonly arguments: readonly string[];
     readonly workingDirectory: string;
+    readonly resolvedWorkingDirectory?: string;
     readonly timeoutMilliseconds: number;
     readonly streamStorageLimitBytes: number;
     readonly resourceLimits: {
@@ -241,7 +242,7 @@ export class BubblewrapSandboxBackend implements SandboxExecutionBackend {
         maximumMemoryBytes: input.resourceLimits.maximumMemoryBytes,
       }),
       buildBubblewrapArguments({
-        workingDirectory: input.workingDirectory,
+        workingDirectory: input.resolvedWorkingDirectory ?? input.workingDirectory,
         executableEntryPoint: input.executableEntryPoint,
         arguments: input.arguments,
         ...(this.options.readOnlyBindPaths === undefined
