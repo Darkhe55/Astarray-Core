@@ -17,6 +17,14 @@ import { selectCredentialMaskingRules } from "./credential-detector-registry.js"
 export const SENSITIVE_PLACEHOLDER_PREFIX = "[[SECRET:";
 export const SENSITIVE_PLACEHOLDER_SUFFIX = "]]";
 
+const PLACEHOLDER_RULE_NAME_SOURCE = "[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*";
+const PLACEHOLDER_RULE_NAME_PATTERN = new RegExp(`^${PLACEHOLDER_RULE_NAME_SOURCE}$`, "u");
+const REVEAL_BADGE_PATTERN = new RegExp(String.raw`^⟨(${PLACEHOLDER_RULE_NAME_SOURCE}):(\d+)⟩$`, "u");
+
+function createSensitivePlaceholderRegex(): RegExp {
+  return new RegExp(String.raw`\[\[SECRET:(${PLACEHOLDER_RULE_NAME_SOURCE}):(\d+)\]\]`, "gu");
+}
+
 export interface MaskedSensitiveEntry {
   /** 出现在打码文本中的占位符。 */
   readonly placeholder: string;
@@ -27,7 +35,7 @@ export interface MaskedSensitiveEntry {
    * 不得写入日志、审计、提示词或任何持久化结构。
    */
   readonly secretText: string;
-  /** 该规则在本次打码中的序号（1 起）。 */
+  /** 该规则在打码文本中的序号（1 起，避让已有占位符与保险库已占用键）。 */
   readonly ordinal: number;
 }
 
@@ -44,12 +52,26 @@ export interface PlaceholderMaskingResult {
  * 规则来源单一：`selectCredentialMaskingRules()`（与日志掩码同一目录），不维护第二份列表。
  * **单遍匹配原文**：所有规则都在**原始文本**上取匹配区间，再按"先到先得 + 不重叠"合并，
  * 因此不会出现"后一条规则把前一条的占位符再包一层"的双重打码。
+ * **幂等与避让**：合法占位符（含多段规则名）整体跳过、逐字保留；残缺/非法占位符不匹配解析
+ * 正则，落入普通文本照常扫描（fail-closed）。新序号跳过文本中已出现的序号及
+ * `isPlaceholderOccupied`（如保险库）已占用的键，保证 `M(M(x)) = M(x)` 且不串号。
  */
 export function maskSensitiveTextWithPlaceholders(input: {
   readonly text: string;
   readonly rules?: ReadonlyArray<{ readonly name: string; readonly pattern: RegExp }>;
+  readonly isPlaceholderOccupied?: (placeholder: string) => boolean;
 }): PlaceholderMaskingResult {
   const rules = input.rules ?? selectCredentialMaskingRules();
+  const existingSpans: Array<{ start: number; end: number }> = [];
+  const usedOrdinalKeys = new Set<string>();
+  const usedPlaceholders = new Set<string>();
+  for (const match of input.text.matchAll(createSensitivePlaceholderRegex())) {
+    const startIndex = match.index ?? 0;
+    const endIndex = startIndex + match[0].length;
+    existingSpans.push({ start: startIndex, end: endIndex });
+    usedOrdinalKeys.add(`${match[1] ?? ""}:${String(Number(match[2] ?? "0"))}`);
+    usedPlaceholders.add(match[0]);
+  }
   const spans: Array<{ start: number; end: number; ruleName: string }> = [];
   for (const rule of rules) {
     const pattern = new RegExp(
@@ -60,20 +82,37 @@ export function maskSensitiveTextWithPlaceholders(input: {
       const startIndex = match.index ?? 0;
       const endIndex = startIndex + match[0].length;
       if (endIndex <= startIndex) continue;
-      const overlaps = spans.some((span) => startIndex < span.end && endIndex > span.start);
+      const overlapsExisting = existingSpans.some(
+        (span) => startIndex < span.end && endIndex > span.start,
+      );
+      const overlaps =
+        overlapsExisting || spans.some((span) => startIndex < span.end && endIndex > span.start);
       if (!overlaps) spans.push({ start: startIndex, end: endIndex, ruleName: rule.name });
     }
   }
   spans.sort((left, right) => left.start - right.start);
 
   const entries: MaskedSensitiveEntry[] = [];
-  const ordinalByRule = new Map<string, number>();
+  const nextOrdinalByRule = new Map<string, number>();
+  const allocateOrdinal = (ruleName: string): number => {
+    let ordinal = nextOrdinalByRule.get(ruleName) ?? 1;
+    for (;;) {
+      const candidate = `${SENSITIVE_PLACEHOLDER_PREFIX}${ruleName}:${String(ordinal)}${SENSITIVE_PLACEHOLDER_SUFFIX}`;
+      const isOccupied =
+        usedOrdinalKeys.has(`${ruleName}:${String(ordinal)}`) ||
+        usedPlaceholders.has(candidate) ||
+        (input.isPlaceholderOccupied?.(candidate) ?? false);
+      if (!isOccupied) break;
+      ordinal += 1;
+    }
+    nextOrdinalByRule.set(ruleName, ordinal + 1);
+    return ordinal;
+  };
   const parts: string[] = [];
   let cursor = 0;
   for (const span of spans) {
     parts.push(input.text.slice(cursor, span.start));
-    const ordinal = (ordinalByRule.get(span.ruleName) ?? 0) + 1;
-    ordinalByRule.set(span.ruleName, ordinal);
+    const ordinal = allocateOrdinal(span.ruleName);
     const placeholder = `${SENSITIVE_PLACEHOLDER_PREFIX}${span.ruleName}:${String(ordinal)}${SENSITIVE_PLACEHOLDER_SUFFIX}`;
     entries.push({
       placeholder,
@@ -119,7 +158,7 @@ export type SensitivePlaceholderSegment =
  */
 export function parseSensitivePlaceholders(text: string): ReadonlyArray<SensitivePlaceholderSegment> {
   const segments: SensitivePlaceholderSegment[] = [];
-  const pattern = /\[\[SECRET:([A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*):(\d+)\]\]/gu;
+  const pattern = createSensitivePlaceholderRegex();
   let cursor = 0;
   for (const match of text.matchAll(pattern)) {
     const startIndex = match.index ?? 0;
@@ -178,7 +217,7 @@ export function resolveSensitiveRevealTarget(input: string): SensitiveRevealTarg
   if (only !== undefined && only.kind === "placeholder" && only.placeholder === trimmed) {
     return { kind: "ok", placeholder: trimmed };
   }
-  const badge = /^⟨([A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*):(\d+)⟩$/u.exec(trimmed);
+  const badge = REVEAL_BADGE_PATTERN.exec(trimmed);
   if (badge !== null) {
     return {
       kind: "ok",
@@ -234,6 +273,7 @@ export class SensitivePlaceholderVault {
   private readonly nowMilliseconds: () => number;
   private readonly entries = new Map<string, VaultEntry>();
   private readonly focusTokens = new Map<string, FocusTokenRecord>();
+  private readonly nextOrdinalByRule = new Map<string, number>();
   private focusTokenCounter = 0;
 
   constructor(options: {
@@ -273,7 +313,10 @@ export class SensitivePlaceholderVault {
     return this.entries.size;
   }
 
-  /** 存入映射；超过上限时**淘汰最旧**（不静默丢弃最新）。 */
+  /**
+   * 存入映射；同键同秘密幂等保留，**同键不同秘密抛错拒绝覆盖**（防串号）；
+   * 超过上限时**淘汰最旧**（不静默丢弃最新）。
+   */
   store(entries: ReadonlyArray<Pick<MaskedSensitiveEntry, "placeholder" | "secretText">>): void {
     const now = this.nowMilliseconds();
     this.prune(now);
@@ -281,7 +324,13 @@ export class SensitivePlaceholderVault {
       if (typeof entry.placeholder !== "string" || entry.placeholder === "") {
         throw new DomainError("invalid-task-chain", "占位符为空，拒绝入保险库。");
       }
-      this.entries.delete(entry.placeholder);
+      const existing = this.entries.get(entry.placeholder);
+      if (existing !== undefined) {
+        if (existing.secretText !== entry.secretText) {
+          throw new DomainError("invalid-task-chain", "占位符已被其它秘密占用，拒绝覆盖保险库条目。");
+        }
+        continue;
+      }
       this.entries.set(entry.placeholder, { secretText: entry.secretText, storedAtMilliseconds: now });
     }
     while (this.entries.size > this.maximumEntries) {
@@ -289,6 +338,50 @@ export class SensitivePlaceholderVault {
       if (oldestKey === undefined) break;
       this.entries.delete(oldestKey);
     }
+  }
+
+  /** 判断占位符当前是否已在保险库中（先清理过期项）。 */
+  hasPlaceholder(placeholder: string): boolean {
+    this.prune(this.nowMilliseconds());
+    return this.entries.has(placeholder);
+  }
+
+  /**
+   * 分配唯一且未占用的占位符。序号在保险库生命周期内按规则单调递增，
+   * 即使旧条目被 TTL/容量淘汰也不复用旧序号；同时跳过现存键。
+   */
+  allocatePlaceholder(ruleName: string): string {
+    if (!PLACEHOLDER_RULE_NAME_PATTERN.test(ruleName)) {
+      throw new DomainError("invalid-task-chain", "非法占位符规则名，拒绝分配。");
+    }
+    this.prune(this.nowMilliseconds());
+    let ordinal = this.nextOrdinalByRule.get(ruleName) ?? 1;
+    let placeholder: string;
+    do {
+      placeholder = `${SENSITIVE_PLACEHOLDER_PREFIX}${ruleName}:${String(ordinal)}${SENSITIVE_PLACEHOLDER_SUFFIX}`;
+      ordinal += 1;
+    } while (this.entries.has(placeholder));
+    this.nextOrdinalByRule.set(ruleName, ordinal);
+    return placeholder;
+  }
+
+  /** 分配唯一占位符并写入原文，返回占位符（绝不覆盖已有键）。 */
+  storeNewSecret(ruleName: string, secretText: string): string {
+    const placeholder = this.allocatePlaceholder(ruleName);
+    this.store([{ placeholder, secretText }]);
+    return placeholder;
+  }
+
+  /** 打码并把新秘密原子式写入本保险库（自动避开已占用键）。 */
+  maskAndStore(text: string): PlaceholderMaskingResult {
+    const result = maskSensitiveTextWithPlaceholders({
+      text,
+      isPlaceholderOccupied: (placeholder) => this.hasPlaceholder(placeholder),
+    });
+    if (result.isMasked) {
+      this.store(result.entries);
+    }
+    return result;
   }
 
   /** 申请聚焦凭证（一次性、短时、只对指定占位符有效）。 */

@@ -29,10 +29,7 @@ import type { BackupVault } from "./backup-vault.js";
 import type { DiagnosticClusterService } from "../orchestration/diagnostic-cluster-service.js";
 import { executeDiagnosticClusterAction } from "../orchestration/diagnostic-cluster-tools.js";
 import type { ProtectedStoragePolicy } from "./protected-storage-policy.js";
-import {
-  maskSensitiveTextWithPlaceholders,
-  type SensitivePlaceholderVault,
-} from "./sensitive-placeholder-masking.js";
+import type { SensitivePlaceholderVault } from "./sensitive-placeholder-masking.js";
 import type { GenericToolFileOperation } from "./protected-storage-policy.js";
 import type { TaskSequenceStatusController } from "../orchestration/task-sequence-controllers.js";
 import type { CollaborationInboxReadPort } from "../orchestration/collaboration-inbox-read.js";
@@ -968,20 +965,16 @@ export async function executeBuiltinTool(
           content,
         });
         if (evaluation.kind === "path") {
-          const placeholder = `[[SECRET:file:${evaluation.category}:1]]`;
-          maskingVault.store([{ placeholder, secretText: content }]);
-          contentForView = placeholder;
+          contentForView = maskingVault.storeNewSecret(`file:${evaluation.category}`, content);
           redactionNote = `\n[敏感文件已打码：${evaluation.category}]`;
         } else if (evaluation.kind === "content") {
-          const masked = maskSensitiveTextWithPlaceholders({ text: content });
+          const masked = maskingVault.maskAndStore(content);
           if (masked.isMasked) {
-            maskingVault.store(masked.entries);
             contentForView = masked.maskedText;
             redactionNote = `\n[已打码 ${String(masked.entries.length)} 处：${masked.matchedRuleNames.join(", ")}]`;
           }
         } else if (evaluation.kind === "scan-incomplete" || evaluation.kind === "scan-error") {
-          maskingVault.store([{ placeholder: "[[SECRET:unscanned:1]]", secretText: content }]);
-          contentForView = "[[SECRET:unscanned:1]]";
+          contentForView = maskingVault.storeNewSecret("unscanned", content);
           redactionNote = `\n[无法判定敏感内容（${evaluation.kind}）：已按打码处理]`;
         }
       } else {
@@ -2488,11 +2481,10 @@ export function applySensitiveMaskingToReadText(input: {
   if (vault === null) {
     return { text: input.text, note: "", maskedCount: 0 };
   }
-  const masked = maskSensitiveTextWithPlaceholders({ text: input.text });
+  const masked = vault.maskAndStore(input.text);
   if (!masked.isMasked) {
     return { text: input.text, note: "", maskedCount: 0 };
   }
-  vault.store(masked.entries);
   return {
     text: masked.maskedText,
     note: `\n[已打码 ${String(masked.entries.length)} 处：${masked.matchedRuleNames.join(", ")}]`,

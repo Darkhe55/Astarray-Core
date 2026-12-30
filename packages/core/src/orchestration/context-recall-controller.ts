@@ -17,10 +17,7 @@ import {
   type ContextRecallRequest,
 } from "./context-closure-schemas.js";
 import type { ContextClosureCapsuleStore } from "./context-closure-capsule-store.js";
-import {
-  maskSensitiveTextWithPlaceholders,
-  type SensitivePlaceholderVault,
-} from "../tools/sensitive-placeholder-masking.js";
+import type { SensitivePlaceholderVault } from "../tools/sensitive-placeholder-masking.js";
 
 export const DEFAULT_RECALL_COOLDOWN_MILLISECONDS = 30_000;
 export const DEFAULT_MAXIMUM_RECALLS_PER_TASK_EXECUTION = 3;
@@ -386,9 +383,8 @@ export class ContextRecallController {
     const maskText = (value: string): string => {
       const vault = this.maskingVault;
       if (vault === null || value.length === 0) return value;
-      const masked = maskSensitiveTextWithPlaceholders({ text: value });
+      const masked = vault.maskAndStore(value);
       if (!masked.isMasked) return value;
-      vault.store(masked.entries);
       maskedCount += masked.entries.length;
       for (const name of masked.matchedRuleNames) maskedRules.add(name);
       return masked.maskedText;

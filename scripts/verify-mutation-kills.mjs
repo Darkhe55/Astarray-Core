@@ -4101,7 +4101,7 @@ export const MUTATIONS = [
   {
     mutationIdentifier: "sensitive-view01-multisegment-placeholder-unparsed",
     targetFile: "packages/core/src/tools/sensitive-placeholder-masking.ts",
-    find: String.raw`  const pattern = /\[\[SECRET:([A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*):(\d+)\]\]/gu;`,
+    find: String.raw`  const pattern = createSensitivePlaceholderRegex();`,
     replace: String.raw`  const pattern = /\[\[SECRET:([A-Za-z0-9_.-]+):(\d+)\]\]/gu;`,
     testFiles: [
       "tests/core/unit/sensitive-view01-placeholder-parsing.test.ts",

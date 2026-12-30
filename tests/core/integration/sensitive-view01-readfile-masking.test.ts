@@ -131,4 +131,35 @@ describe("SENSITIVE-VIEW-01：读取打码", () => {
       secretText: content,
     });
   });
+  it("⑤ 同规则多文件/多次读取各自分配占位符序号，绝不覆盖旧秘密", async () => {
+    const vault = new SensitivePlaceholderVault({ sessionIdentifier: "agent-multi" });
+    const pathJoin = (...parts: string[]) => path.join(workspace, ...parts);
+
+    await fs.writeFile(pathJoin(".env"), "ALPHA_VERSION=one\n", "utf8");
+    const first = await executeBuiltinTool("readFile", JSON.stringify({ filePath: ".env" }), context(vault) as never);
+
+    await fs.writeFile(pathJoin(".env"), "ALPHA_VERSION=two\n", "utf8");
+    const second = await executeBuiltinTool("readFile", JSON.stringify({ filePath: ".env" }), context(vault) as never);
+
+    await fs.writeFile(pathJoin(".env.local"), "BETA_VERSION=three\n", "utf8");
+    const third = await executeBuiltinTool("readFile", JSON.stringify({ filePath: ".env.local" }), context(vault) as never);
+
+    const placeholders = [first, second, third].map((r) => {
+      const parsed = parseSensitivePlaceholders(r.outputText).filter((seg) => seg.kind === "placeholder");
+      expect(parsed.length).toBe(1);
+      return parsed[0]!.placeholder;
+    });
+    expect(new Set(placeholders).size).toBe(3);
+
+    const revealedTexts = placeholders.map((placeholder) => {
+      const token = vault.issueFocusToken({ placeholder }).focusToken;
+      const outcome = vault.revealWithFocusToken({ focusToken: token, placeholder });
+      return outcome.isRevealed ? outcome.secretText : "";
+    });
+    expect(revealedTexts).toEqual([
+      "ALPHA_VERSION=one\n",
+      "ALPHA_VERSION=two\n",
+      "BETA_VERSION=three\n",
+    ]);
+  });
 });
