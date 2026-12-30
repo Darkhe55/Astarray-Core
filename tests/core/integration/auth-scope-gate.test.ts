@@ -131,7 +131,7 @@ describe("AUTH-SCOPE-03 范围授权门禁", () => {
     expect(superiorCalls).toEqual([]);
   });
 
-  it("单次授权只生效一次；重放被拒绝且内层工具不被触达", async () => {
+  it("单次授权成功执行后才消费；成功后的同参重放返回幂等结果且内层不被触达", async () => {
     const { gate } = createGate({ mode: "assist", configuredDecision: "allow" });
     const operation = {
       operationKind: "project-file-write" as const,
@@ -160,9 +160,9 @@ describe("AUTH-SCOPE-03 范围授权门禁", () => {
       "call-2",
       new AbortController().signal,
     );
-    expect(second.kind).toBe("error");
-    if (second.kind === "error") {
-      expect(second.errorCode).toBe("auth-scope-replay-rejected");
+    expect(second.kind).toBe("success");
+    if (second.kind === "success" && first.kind === "success") {
+      expect(second.outputText).toBe(first.outputText);
     }
     expect(counting.executionCount()).toBe(1);
   });

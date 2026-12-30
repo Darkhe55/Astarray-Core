@@ -253,17 +253,18 @@ describe("权限门禁拦截 = 确定无副作用（不得毒化重试）", () =
     expect(rerun.kind).toBe("success");
     expect(existsSync(path.join(projectRootPath, relativePath))).toBe(true);
 
-    // 重放保护不放宽：同一逻辑操作（同参数）再次调用仍必须被拒。
+    // 重放保护不放宽（不重复副作用）：已成功过的同参重放直接返回首次成功结果。
     const replay = await gatedPort.execute(
       "createProjectFile",
       argumentsJson,
       "call-replay",
       new AbortController().signal,
     );
-    expect(replay.kind).toBe("error");
-    if (replay.kind === "error") {
-      expect(replay.errorCode).toBe("auth-scope-replay-rejected");
+    expect(replay.kind).toBe("success");
+    if (replay.kind === "success" && rerun.kind === "success") {
+      expect(replay.outputText).toBe(rerun.outputText);
     }
+    expect(await fs.readFile(path.join(projectRootPath, relativePath), "utf8")).toBe(fileContent);
   });
 
   /**

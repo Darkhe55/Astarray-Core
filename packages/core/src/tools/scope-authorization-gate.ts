@@ -25,6 +25,13 @@ import {
 } from "./scope-resolution.js";
 
 /** 逻辑操作预留（执行前建立、执行后结算）。 */
+/** 首次成功执行的回执摘要（供同参重放幂等返回，不重复触发副作用）。 */
+export interface PriorSuccessToolResult {
+  outputText: string;
+  isSideEffectFree: boolean;
+  producedArtifacts?: Extract<ToolCallResult, { kind: "success" }>["producedArtifacts"];
+}
+
 export interface ExecutionReservation {
   reservationIdentifier: string;
   logicalOperationFingerprint: string;
@@ -33,6 +40,8 @@ export interface ExecutionReservation {
   settlement: "settled" | "requires-reconciliation" | null;
   settledAtIso?: string;
   sideEffectStatus?: "none" | "partial" | "unknown";
+  /** 首次成功结算的回执（仅 settlement === "settled" 时非空）。 */
+  priorSuccessResult?: PriorSuccessToolResult;
   /**
    * 建立预留时从授权表取走的授权快照。仅当结算为"明确未执行、无副作用"时**恢复**，
    * 使重试不必再次要求用户裁决；其余结算情形不恢复（防重放）。
@@ -67,6 +76,8 @@ export interface ExecutionReservationOutcome {
   logicalOperationFingerprint: string;
   errorCode?: string;
   reasons?: string[];
+  /** status 为 replay-rejected 且首次执行已成功时的首次成功回执。 */
+  priorSuccessResult?: PriorSuccessToolResult;
 }
 
 export interface ScopeGateDecisionRecord {
@@ -257,6 +268,12 @@ export class ScopeAuthorizationGate {
         reservationIdentifier: existingReservation.reservationIdentifier,
         logicalOperationFingerprint: logicalFingerprint,
         errorCode: "auth-scope-replay-rejected",
+        reasons: [
+          "该逻辑操作此前已成功执行：本次属重放，不重复产生副作用，返回首次成功回执",
+        ],
+        ...(existingReservation.priorSuccessResult === undefined
+          ? {}
+          : { priorSuccessResult: existingReservation.priorSuccessResult }),
       };
     }
 
@@ -294,7 +311,9 @@ export class ScopeAuthorizationGate {
     // `allow` 与 `ask-superior`（协同模式项目内默认由本地上级批准）：走一次正式授权，
     // 保留回执与审计；随后**同步**建立预留，并把授权快照挂到预留上（明确无副作用的
     // 失败可据此恢复授权重试，成功后不恢复）。
-    const authorization = await this.performScopeAuthorization(input.operation);
+    const authorization = await this.performScopeAuthorization(input.operation, {
+      forLogicalReservation: true,
+    });
     if (!authorization.isAllowed) {
       return {
         status: "awaiting-user-authorization",
@@ -365,9 +384,10 @@ export class ScopeAuthorizationGate {
 
   /**
    * 执行后**结算**：
-   * - 成功 → `settled`（此后同一逻辑操作 = 重放，仍拒绝）；
-   * - 失败且**工具自报确定未执行/无副作用**（`sideEffectStatus: "none"`）→ `released`（可重试，不再要授权）；
-   * - 其余失败（部分副作用/未知）→ `requires-reconciliation`（禁止自动释放）。
+   * - 成功 → `settled`（授权至此才真正消费；此后同一逻辑操作重放不重复副作用）；
+   * - 失败且工具返回结构化错误结果（预检/参数/写入门禁/IO 失败：`sideEffectStatus: "none"` 或
+   *   端口传入 `retryableFailure: true`）→ `released`（释放预留并恢复原授权，可合法重试）；
+   * - 其余（崩溃异常/未显式声明可重试的结果未知失败）→ `requires-reconciliation`（禁止自动释放）。
    */
   async settleReservation(input: {
     reservationIdentifier: string;
@@ -375,6 +395,9 @@ export class ScopeAuthorizationGate {
       kind: "success" | "error";
       isIdempotencyConfirmed?: boolean;
       sideEffectStatus?: "none" | "partial" | "unknown";
+      /** 结构化工具错误结果（非崩溃异常）：失败未成功产生目标副作用，释放预留并恢复授权。 */
+      retryableFailure?: boolean;
+      priorSuccessResult?: PriorSuccessToolResult;
     };
   }): Promise<{ status: "settled" | "released" | "requires-reconciliation"; logicalOperationFingerprint: string }> {
     const entry = [...this.reservationsByLogicalOperation.entries()].find(
@@ -395,10 +418,13 @@ export class ScopeAuthorizationGate {
       reservation.settlement = "settled";
       reservation.settledAtIso = this.nowIso();
       reservation.sideEffectStatus = "partial";
+      if (input.outcome.priorSuccessResult !== undefined) {
+        reservation.priorSuccessResult = input.outcome.priorSuccessResult;
+      }
       return { status: "settled", logicalOperationFingerprint: logicalFingerprint };
     }
     const sideEffectStatus = input.outcome.sideEffectStatus ?? "unknown";
-    if (sideEffectStatus === "none") {
+    if (sideEffectStatus === "none" || input.outcome.retryableFailure === true) {
       // 确定未执行、无副作用：释放预留，并**恢复**原授权（重试不必再次要求裁决）。
       this.reservationsByLogicalOperation.delete(logicalFingerprint);
       if (reservation.armedAuthorization !== undefined) {
@@ -554,6 +580,7 @@ export class ScopeAuthorizationGate {
    */
   private async performScopeAuthorization(
     operation: OperationDescriptor,
+    options?: { forLogicalReservation?: boolean },
   ): Promise<ScopeGateOutcome & { operationFingerprint: string }> {
     const resolution = await this.resolve(operation);
     const nowIso = this.nowIso();
@@ -599,7 +626,11 @@ export class ScopeAuthorizationGate {
         operationFingerprint,
       };
     }
-    if (existingRecord !== undefined && existingRecord.consumedAtIso !== null) {
+    if (
+      existingRecord !== undefined &&
+      existingRecord.consumedAtIso !== null &&
+      options?.forLogicalReservation !== true
+    ) {
       return {
         isAllowed: false,
         errorCode: "auth-scope-replay-rejected",
@@ -891,6 +922,19 @@ export class ScopeGatedToolPort implements ToolPort {
     }
     // 执行前**原子预留**（未获授权绝不触达内层工具）。
     const reservation = await this.gate.reserveForExecution({ operation, argumentsJson });
+    if (reservation.status === "replay-rejected" && reservation.priorSuccessResult !== undefined) {
+      // 已成功过的同参重放：不重复执行副作用，直接返回首次成功结果（区别于"需重新授权"错误）。
+      const prior = reservation.priorSuccessResult;
+      return {
+        kind: "success",
+        callId,
+        outputText: prior.outputText,
+        isSideEffectFree: prior.isSideEffectFree,
+        ...(prior.producedArtifacts === undefined
+          ? {}
+          : { producedArtifacts: prior.producedArtifacts }),
+      };
+    }
     if (reservation.status !== "reserved") {
       const errorCodeByStatus: Record<string, string> = {
         "reserved-in-flight": "operation-already-in-flight",
@@ -937,15 +981,25 @@ export class ScopeGatedToolPort implements ToolPort {
       }
       throw error;
     }
-    // 执行后**结算**：成功 → settled（此后同逻辑操作=重放）；
-    // 失败且工具自报"确定无副作用" → released（可重试）；否则 → requires-reconciliation。
+    // 执行后**结算**：只有成功才真正消费授权（并留存首次回执供幂等重放）；
+    // 工具返回的结构化失败（预检/参数/写入门禁/IO 失败）释放预留并恢复授权，允许合法重试。
     await this.gate.settleReservation({
       reservationIdentifier,
       outcome:
         innerResult.kind === "success"
-          ? { kind: "success" }
+          ? {
+              kind: "success",
+              priorSuccessResult: {
+                outputText: innerResult.outputText,
+                isSideEffectFree: innerResult.isSideEffectFree,
+                ...(innerResult.producedArtifacts === undefined
+                  ? {}
+                  : { producedArtifacts: innerResult.producedArtifacts }),
+              },
+            }
           : {
               kind: "error",
+              retryableFailure: true,
               isIdempotencyConfirmed: innerResult.isIdempotencyConfirmed,
               ...(innerResult.sideEffectStatus === undefined
                 ? {}

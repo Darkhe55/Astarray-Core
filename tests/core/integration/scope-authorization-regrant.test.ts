@@ -81,7 +81,7 @@ describe("作用域一次性授权的重新登记", () => {
     expect(counter.count).toBe(0);
   });
 
-  it("复现实测序列：被拒一次的授权已消费 → 重跑命中 replay-rejected（内层不执行）", async () => {
+  it("成功执行后同参重放：返回首次成功幂等结果且内层不重复执行（无副作用）", async () => {
     const gate = buildGate();
     const counter = { count: 0 };
     const gatedPort = new ScopeGatedToolPort(buildCountingInnerPort(counter), gate);
@@ -103,21 +103,21 @@ describe("作用域一次性授权的重新登记", () => {
     expect(consumingOutcome.kind).toBe("success");
     expect(counter.count).toBe(1);
 
-    // 重跑同一操作指纹 → 实测错误（这正是写任务卡死的形态）。
+    // 同参重跑同一逻辑操作 → 已成功过的幂等重放：返回首次成功结果，内层不再执行。
     const rerunOutcome = await gatedPort.execute(
       "createProjectFile",
       CREATE_FILE_ARGUMENTS,
       "call-rerun",
       new AbortController().signal,
     );
-    expect(rerunOutcome.kind).toBe("error");
-    if (rerunOutcome.kind === "error") {
-      expect(rerunOutcome.errorCode).toBe("auth-scope-replay-rejected");
+    expect(rerunOutcome.kind).toBe("success");
+    if (rerunOutcome.kind === "success" && consumingOutcome.kind === "success") {
+      expect(rerunOutcome.outputText).toBe(consumingOutcome.outputText);
     }
     expect(counter.count).toBe(1);
   });
 
-  it("重新登记后重跑应执行一次；再同指纹重放仍被拒（不得放宽重放保护）", async () => {
+  it("重新登记后重跑应执行一次；再同参重放返回幂等结果（内层不重复执行）", async () => {
     const gate = buildGate();
     const counter = { count: 0 };
     const gatedPort = new ScopeGatedToolPort(buildCountingInnerPort(counter), gate);
@@ -149,16 +149,16 @@ describe("作用域一次性授权的重新登记", () => {
     expect(rerunOutcome.kind).toBe("success");
     expect(counter.count).toBe(2);
 
-    // 同一指纹再来一次 = 重放 → 必须被拒且不再执行。
+    // 同一逻辑操作已成功执行后同参再来一次 = 幂等重放 → 返回首次成功结果且内层不再执行。
     const replayOutcome = await gatedPort.execute(
       "createProjectFile",
       CREATE_FILE_ARGUMENTS,
       "call-replay",
       new AbortController().signal,
     );
-    expect(replayOutcome.kind).toBe("error");
-    if (replayOutcome.kind === "error") {
-      expect(replayOutcome.errorCode).toBe("auth-scope-replay-rejected");
+    expect(replayOutcome.kind).toBe("success");
+    if (replayOutcome.kind === "success" && rerunOutcome.kind === "success") {
+      expect(replayOutcome.outputText).toBe(rerunOutcome.outputText);
     }
     expect(counter.count).toBe(2);
   });
