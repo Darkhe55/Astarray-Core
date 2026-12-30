@@ -82,9 +82,6 @@ export const ALLOWED_LARGE_FILES = new Set([
   "orchestration/mission-orchestrator.ts",
   "tools/builtins.ts",
   "orchestration/cross-project-authorization-store.ts",
-  "orchestration/local-preservation-service.ts",
-  // 2026-12-24 并行会话增长（1407 → 1583 行），待拆；白名单只减不增
-  "orchestration/worker-agent.ts",
 ]);
 
 /** 存量无 README 目录白名单（新增目录必须带 README.md）。 */

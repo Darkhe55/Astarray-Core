@@ -16,6 +16,30 @@ import path from "node:path";
 
 import { DomainError } from "../core/errors.js";
 import { GitProcess } from "./git-process.js";
+import type {
+  PreservationChangeEntry,
+  PreservationChangeKind,
+  PreservationTriggerDecision,
+  RemoteSyncFailureClass,
+  RemoteSyncOutcome,
+  RemoteSyncStatus,
+} from "./local-preservation-contracts.js";
+import type { ParsedPorcelainState } from "./local-preservation-helpers.js";
+export type {
+  PreservationChangeEntry,
+  PreservationChangeKind,
+  PreservationTriggerDecision,
+  RemoteSyncFailureClass,
+  RemoteSyncOutcome,
+  RemoteSyncStatus,
+} from "./local-preservation-contracts.js";
+import {
+  evaluateRemoteSyncPreservationTrigger,
+  matchesExcludedPattern,
+  parsePorcelainV2,
+  toChangeKind,
+} from "./local-preservation-helpers.js";
+export { evaluateRemoteSyncPreservationTrigger } from "./local-preservation-helpers.js";
 
 export const LOCAL_PRESERVATION_SCHEMA_VERSION = 1;
 export const LOCAL_PRESERVATION_POLICY_VERSION = 1;
@@ -37,49 +61,20 @@ export const LOCAL_PRESERVATION_DEFAULT_EXCLUDED_PATTERNS: readonly string[] = [
 
 const EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-export type RemoteSyncFailureClass =
-  | "failed-network"
-  | "failed-authentication"
-  | "failed-rejected"
-  | "failed-no-remote"
-  | "failed-unknown";
 
-export type RemoteSyncStatus =
-  | "not-attempted"
-  | "attempting"
-  | "succeeded"
-  | RemoteSyncFailureClass;
 
-export interface RemoteSyncOutcome {
-  status: RemoteSyncStatus;
-  remoteName: string | null;
-  branchName: string | null;
-  attemptCount: number;
-  lastFailureClass: RemoteSyncFailureClass | null;
-  observedAtIso: string;
-  observedFailureMessage: string | null;
-}
+
+
+
 
 export type LocalPreservationStatus =
   | "ready"
   | "incomplete"
   | "failed";
 
-export type PreservationChangeKind =
-  | "modified"
-  | "added"
-  | "deleted"
-  | "renamed"
-  | "unmerged"
-  | "untracked";
 
-export interface PreservationChangeEntry {
-  relativePath: string;
-  changeKind: PreservationChangeKind;
-  originalRelativePath: string | null;
-  isStaged: boolean;
-  isUnstaged: boolean;
-}
+
+
 
 export interface LocalPreservationManifest {
   schemaVersion: number;
@@ -158,11 +153,7 @@ export interface CreateLocalPreservationInput {
   excludedPatterns?: string[];
 }
 
-export interface PreservationTriggerDecision {
-  shouldPreserve: boolean;
-  classification: RemoteSyncStatus;
-  reason: string;
-}
+
 
 export interface LocalPreservationCreationResult {
   manifest: LocalPreservationManifest;
@@ -217,143 +208,20 @@ interface UntrackedFileCandidate {
 }
 
 /** 判断同步结果是否需要本地保全（ADR-0041 §3）。 */
-export function evaluateRemoteSyncPreservationTrigger(
-  outcome: RemoteSyncOutcome,
-): PreservationTriggerDecision {
-  if (outcome.status === "succeeded") {
-    return {
-      shouldPreserve: false,
-      classification: outcome.status,
-      reason: "remote-sync-succeeded: 同步成功，不需要本地保全",
-    };
-  }
-  if (outcome.status === "not-attempted" || outcome.status === "attempting") {
-    return {
-      shouldPreserve: false,
-      classification: outcome.status,
-      reason: "remote-sync-not-failed: 尚未发生同步失败，不需要本地保全",
-    };
-  }
-  return {
-    shouldPreserve: true,
-    classification: outcome.status,
-    reason:
-      outcome.status === "failed-network"
-        ? "remote-sync-failed-network: 网络失败立即保全（不等待重试耗尽）"
-        : "remote-sync-failed: " + outcome.status + " 记录原因并保全",
-  };
-}
+
 
 function sha256OfBuffer(content: Buffer | string): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
-function matchesExcludedPattern(
-  relativePath: string,
-  pattern: string,
-): boolean {
-  if (pattern.endsWith("/")) {
-    const directoryName = pattern.slice(0, -1);
-    return (
-      relativePath === directoryName ||
-      relativePath.startsWith(pattern) ||
-      relativePath.includes("/" + pattern)
-    );
-  }
-  if (pattern.startsWith("*.")) {
-    return relativePath.endsWith(pattern.slice(1));
-  }
-  return (
-    relativePath === pattern || relativePath.endsWith("/" + pattern)
-  );
-}
 
-interface ParsedPorcelainState {
-  changeEntries: PreservationChangeEntry[];
-  untrackedRelativePaths: string[];
-  parseFailures: string[];
-}
+
+
 
 /** 解析 `git status --porcelain=v2 -z`（含 rename 的第二个路径 token）。 */
-function parsePorcelainV2(rawText: string): ParsedPorcelainState {
-  const changeEntries: PreservationChangeEntry[] = [];
-  const untrackedRelativePaths: string[] = [];
-  const parseFailures: string[] = [];
-  const records = rawText.split("\u0000").filter((record) => record !== "");
-  for (let index = 0; index < records.length; index += 1) {
-    const record = records[index] as string;
-    const recordType = record.slice(0, 2);
-    if (recordType === "1 ") {
-      const fields = record.slice(2).split(" ");
-      const statusCharacters = fields[0] ?? "..";
-      const relativePath = fields.slice(7).join(" ");
-      changeEntries.push({
-        relativePath,
-        changeKind: toChangeKind(statusCharacters, relativePath, null),
-        originalRelativePath: null,
-        isStaged: statusCharacters[0] !== ".",
-        isUnstaged: statusCharacters[1] !== ".",
-      });
-    } else if (recordType === "2 ") {
-      const fields = record.slice(2).split(" ");
-      const statusCharacters = fields[0] ?? "..";
-      const relativePath = fields.slice(8).join(" ");
-      const originalRelativePath = records[index + 1] ?? null;
-      index += 1;
-      changeEntries.push({
-        relativePath,
-        changeKind: "renamed",
-        originalRelativePath:
-          originalRelativePath === undefined ? null : originalRelativePath,
-        isStaged: statusCharacters[0] !== ".",
-        isUnstaged: statusCharacters[1] !== ".",
-      });
-    } else if (recordType === "u ") {
-      const relativePath = record.slice(2).split(" ").slice(9).join(" ");
-      changeEntries.push({
-        relativePath,
-        changeKind: "unmerged",
-        originalRelativePath: null,
-        isStaged: false,
-        isUnstaged: true,
-      });
-    } else if (recordType === "? ") {
-      const relativePath = record.slice(2);
-      untrackedRelativePaths.push(relativePath);
-      changeEntries.push({
-        relativePath,
-        changeKind: "untracked",
-        originalRelativePath: null,
-        isStaged: false,
-        isUnstaged: true,
-      });
-    } else if (record.trim() !== "") {
-      parseFailures.push("porcelain-record-unparsed: " + record.slice(0, 40));
-    }
-  }
-  return { changeEntries, untrackedRelativePaths, parseFailures };
-}
 
-function toChangeKind(
-  statusCharacters: string,
-  relativePath: string,
-  originalRelativePath: string | null,
-): PreservationChangeKind {
-  if (statusCharacters.includes("U")) {
-    return "unmerged";
-  }
-  if (originalRelativePath !== null || statusCharacters.includes("R")) {
-    return "renamed";
-  }
-  if (statusCharacters.includes("D")) {
-    return "deleted";
-  }
-  if (statusCharacters.includes("A")) {
-    return "added";
-  }
-  void relativePath;
-  return "modified";
-}
+
+
 
 export class LocalPreservationService {
   private readonly preservationRootDirectory: string;

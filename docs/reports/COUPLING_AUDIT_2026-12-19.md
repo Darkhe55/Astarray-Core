@@ -373,7 +373,18 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   无显式返回类型声明的 applyCoordinationControlEvent 形成循环引用，已改类型导入）；
   `agent-profile-facet.ts` 增 getAgentProfile；`agent-direct-facet.ts` 增 removeAgentDirect；`inbox-facet.ts` 增 sendAgentMessage；
   `public-sdk.ts` 7,301 → 7,276 行（−25）；验证：typecheck 0、verify:decoupling-imports 通过、9 个相关测试文件 36 tests 通过。
+- 第 33 刀（2026-12-30，转向 P1 其它巨型文件）：`orchestration/worker-agent.ts` 1,661 → 1,277 行——公开类型
+  （WorkerOutcome / ContextNodeLifecyclePort / WorkerAgentOptions）迁到 `worker-agent-types.ts`，提示词/负载辅助函数
+  （buildWorkerSystemPrompt / buildOutcomePayload）迁到 `worker-agent-prompt.ts`，worker-agent.ts 保留 import + 重导出（既有导入路径不变）；
+  `orchestration/local-preservation-service.ts` 1,519 → 1,387 行——纯辅助函数（evaluateRemoteSyncPreservationTrigger /
+  matchesExcludedPattern / parsePorcelainV2 / toChangeKind）迁到 `local-preservation-helpers.ts`，共享类型迁到
+  `local-preservation-contracts.ts`（打破 service ↔ helpers 的 import-cycle，服务继续重导出 evaluateRemoteSyncPreservationTrigger 与全部类型）；
+  **两条从 ALLOWED_LARGE_FILES 移除**（白名单只减）：`orchestration/worker-agent.ts`、`orchestration/local-preservation-service.ts`；
+  验证：typecheck 0、verify:decoupling-imports 通过（白名单减 2 后仍通过）、8 个相关测试文件 45 tests 通过
+  （worker-agent、hierarchy-tool-surface、worker-completion-gate-branches、local-preservation、b9-local-preservation-branches、
+  preservation-trigger-branches、public-sdk.test、public-sdk-surface-guard）。
 - 下一刀候选：
+
 
 
 
