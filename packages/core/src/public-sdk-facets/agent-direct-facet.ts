@@ -67,4 +67,19 @@ async registerAgentProfile(input: {
       modelIdentifier: input.modelIdentifier ?? null,
     });
   }
+
+async removeAgentDirect(input: {
+    readonly sessionId: string;
+    readonly agentInstanceIdentifier: string;
+  }): Promise<void> {
+    this.host.assertOpen();
+    this.host.requireSession(input.sessionId);
+    if (this.host.stateDirectory === null) return;
+    await new AgentProfileRegistry({ stateDirectory: this.host.stateDirectory }).remove(
+      input.agentInstanceIdentifier,
+    );
+    await new AgentCreationRegistry({ stateDirectory: this.host.stateDirectory }).markRecycled(
+      input.agentInstanceIdentifier,
+    );
+  }
 }

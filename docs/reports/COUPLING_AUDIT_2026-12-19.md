@@ -365,7 +365,16 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   Parameters/ReturnType 推导，与原 facade 直接转发一致；FacetAssembly 宿主交集新增两接口，但合并对象无需新增属性——
   runtime: this.runtime 与 assertOpen 已覆盖）；FacetAssembly 增两个工厂；`public-sdk.ts` 7,334 → 7,301 行（−33）；
   验证：typecheck 0、verify:decoupling-imports 通过、8 个相关测试文件 43 tests 通过。
+- 第 32 刀（2026-12-30，继续按 runtime 分组清理薄转发）：
+  `controller-forwarding-facet.ts` 增 listSkillCatalog / setAgentEnabledSkills / createPermissionProfile /
+  updatePermissionCapabilityDecision / updatePermissionToolDecision；
+  `mission-control-facet.ts` 增 removeMissionTask / updateNotificationPreferences / recomputeGoalPotential /
+  applyCoordinationControlEvent（runtime.controlBypass 直接用 ControlBypassController 类型——原先用 ReturnType 推导会与
+  无显式返回类型声明的 applyCoordinationControlEvent 形成循环引用，已改类型导入）；
+  `agent-profile-facet.ts` 增 getAgentProfile；`agent-direct-facet.ts` 增 removeAgentDirect；`inbox-facet.ts` 增 sendAgentMessage；
+  `public-sdk.ts` 7,301 → 7,276 行（−25）；验证：typecheck 0、verify:decoupling-imports 通过、9 个相关测试文件 36 tests 通过。
 - 下一刀候选：
+
 
 
 

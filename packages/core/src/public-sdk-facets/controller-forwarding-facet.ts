@@ -104,4 +104,57 @@ async grantSessionAuthorization(
       nowUnixSeconds,
     );
   }
+
+async listSkillCatalog(): Promise<
+    ReadonlyArray<{
+      readonly skillIdentifier: string;
+      readonly temporaryToolCount: number;
+      readonly hasPromptTrack: boolean;
+    }>
+  > {
+    this.host.assertOpen();
+    return this.host.runtime.controller.listSkillCatalog();
+  }
+
+async setAgentEnabledSkills(input: {
+    agentInstanceIdentifier: string;
+    enabledSkillIdentifiers: readonly string[];
+  }): Promise<void> {
+    this.host.assertOpen();
+    await this.host.runtime.controller.setAgentEnabledSkills(
+      input.agentInstanceIdentifier,
+      input.enabledSkillIdentifiers,
+    );
+  }
+
+async createPermissionProfile(input: {
+    readonly displayName: string;
+    readonly source:
+      | { readonly kind: "blank" }
+      | { readonly kind: "builtin"; readonly profileId: "ponder" | "assist" | "devolve" }
+      | { readonly kind: "custom"; readonly permissionProfileId: string };
+  }): Promise<{ permissionProfileId: string; displayName: string; revision: number }> {
+    this.host.assertOpen();
+    return this.host.runtime.controller.createPermissionProfile(input);
+  }
+
+async updatePermissionCapabilityDecision(input: {
+    readonly permissionProfileId: string;
+    readonly capabilityId: string;
+    readonly decision: "allow" | "ask" | "deny";
+    readonly expectedRevision: number;
+  }): Promise<{ permissionProfileId: string; revision: number }> {
+    this.host.assertOpen();
+    return this.host.runtime.controller.updatePermissionCapabilityDecision(input);
+  }
+
+async updatePermissionToolDecision(input: {
+    readonly permissionProfileId: string;
+    readonly toolName: string;
+    readonly decision: "allow" | "ask" | "deny";
+    readonly expectedRevision: number;
+  }): Promise<{ permissionProfileId: string; revision: number }> {
+    this.host.assertOpen();
+    return this.host.runtime.controller.updatePermissionToolDecision(input);
+  }
 }

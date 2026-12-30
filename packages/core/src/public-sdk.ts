@@ -2971,8 +2971,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       readonly hasPromptTrack: boolean;
     }>
   > {
-    this.assertOpen();
-    return this.runtime.controller.listSkillCatalog();
+    return await this.facets.createControllerForwardingFacet().listSkillCatalog();
   }
 
   /** TOOL-GROUP-01：某 agent 当前启用的 skill 标识集合。 */
@@ -2991,11 +2990,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     agentInstanceIdentifier: string;
     enabledSkillIdentifiers: readonly string[];
   }): Promise<void> {
-    this.assertOpen();
-    await this.runtime.controller.setAgentEnabledSkills(
-      input.agentInstanceIdentifier,
-      input.enabledSkillIdentifiers,
-    );
+    return await this.facets.createControllerForwardingFacet().setAgentEnabledSkills(input);
   }
 
   // ─── WEB-SEARCH-01：网络搜索设置（GUI 设置页只走这里；API Key 不经由本通道） ───
@@ -3332,8 +3327,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       | { readonly kind: "builtin"; readonly profileId: "ponder" | "assist" | "devolve" }
       | { readonly kind: "custom"; readonly permissionProfileId: string };
   }): Promise<{ permissionProfileId: string; displayName: string; revision: number }> {
-    this.assertOpen();
-    return this.runtime.controller.createPermissionProfile(input);
+    return await this.facets.createControllerForwardingFacet().createPermissionProfile(input);
   }
 
   /** B6R-04b：重置自定义权限组到指定来源。 */
@@ -3396,8 +3390,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly decision: "allow" | "ask" | "deny";
     readonly expectedRevision: number;
   }): Promise<{ permissionProfileId: string; revision: number }> {
-    this.assertOpen();
-    return this.runtime.controller.updatePermissionCapabilityDecision(input);
+    return await this.facets.createControllerForwardingFacet().updatePermissionCapabilityDecision(input);
   }
 
   /** AUTH-UI-01：自定义组按工具的三态决定。 */
@@ -3407,8 +3400,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly decision: "allow" | "ask" | "deny";
     readonly expectedRevision: number;
   }): Promise<{ permissionProfileId: string; revision: number }> {
-    this.assertOpen();
-    return this.runtime.controller.updatePermissionToolDecision(input);
+    return await this.facets.createControllerForwardingFacet().updatePermissionToolDecision(input);
   }
 
   /** 重命名自定义组。 */
@@ -5159,8 +5151,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     readonly reasonCode: string;
     readonly reason: string;
   }> {
-    this.assertOpen();
-    return this.runtime.removeMissionTask(missionIdentifier, taskIdentifier);
+    return this.facets.createMissionControlFacet().removeMissionTask(missionIdentifier, taskIdentifier);
   }
   reviseMissionTask(
     missionIdentifier: string,
@@ -5226,8 +5217,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     targetMissionIdentifier: string;
     issuedAtIso: string;
   }) {
-    this.assertOpen();
-    return this.runtime.controlBypass.applyControlEvent({ event });
+    return this.facets.createMissionControlFacet().applyCoordinationControlEvent(event);
   }
 
   /**
@@ -5263,8 +5253,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     readonly preferences: { complete: boolean; failure: boolean; pending: boolean; system: boolean };
     readonly revision: number;
   }> {
-    this.assertOpen();
-    return this.runtime.updateNotificationPreferences(input);
+    return this.facets.createMissionControlFacet().updateNotificationPreferences(input);
   }
   /**
    * R138：暂停后恢复（重新规划确认）。
@@ -5297,8 +5286,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     readonly potentialValue: number | null;
     readonly reason: string | null;
   }> {
-    this.assertOpen();
-    return this.runtime.recomputeGoalPotential(input);
+    return this.facets.createMissionControlFacet().recomputeGoalPotential(input);
   }
 
   /** R93：登记 Agent 身份（演练/宿主用；只写身份与隶属，不创建记忆）。 */
@@ -5377,15 +5365,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     readonly sessionId: string;
     readonly agentInstanceIdentifier: string;
   }): Promise<void> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    if (this.stateDirectory === null) return;
-    await new AgentProfileRegistry({ stateDirectory: this.stateDirectory }).remove(
-      input.agentInstanceIdentifier,
-    );
-    await new AgentCreationRegistry({ stateDirectory: this.stateDirectory }).markRecycled(
-      input.agentInstanceIdentifier,
-    );
+    return await this.facets.createAgentDirectFacet().removeAgentDirect(input);
   }
   async sendAgentMessage(input: {
     readonly sessionId: string;
@@ -5395,9 +5375,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     /** 调用方已知的发送方任务工作区根（优先于项目根解析）。 */
     readonly workspaceRootPath?: string;
   }): Promise<{ readonly messageIdentifier: string }> {
-    this.assertOpen();
-    this.requireSession(input.sessionId);
-    return await this.deliverAgentInboxMessageAndWake(input);
+    return await this.facets.createInboxFacet().sendAgentMessage(input);
   }
 
   /**
@@ -5497,10 +5475,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     readonly parentAgentInstanceIdentifier: string | null;
     readonly projectIdentifier: string | null;
   } | null> {
-    if (this.stateDirectory === null) return null;
-    return await new AgentProfileRegistry({ stateDirectory: this.stateDirectory }).get(
-      agentInstanceIdentifier,
-    );
+    return await this.facets.createAgentProfileFacet().getAgentProfile(agentInstanceIdentifier);
   }
 
   async listAgentProfiles(projectIdentifier?: string): Promise<

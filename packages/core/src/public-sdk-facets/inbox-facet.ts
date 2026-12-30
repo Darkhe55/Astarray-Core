@@ -223,4 +223,17 @@ createSession(input: { sessionId: string; mode: AgentMode }): PublicSessionState
     });
     return { ...state };
   }
+
+async sendAgentMessage(input: {
+    readonly sessionId: string;
+    readonly fromAgentInstanceIdentifier: string;
+    readonly toAgentInstanceIdentifier: string;
+    readonly text: string;
+    /** 调用方已知的发送方任务工作区根（优先于项目根解析）。 */
+    readonly workspaceRootPath?: string;
+  }): Promise<{ readonly messageIdentifier: string }> {
+    this.host.assertOpen();
+    this.host.requireSession(input.sessionId);
+    return await this.deliverAgentInboxMessageAndWake(input);
+  }
 }

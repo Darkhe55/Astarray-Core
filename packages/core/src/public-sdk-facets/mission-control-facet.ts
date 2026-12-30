@@ -1,4 +1,5 @@
 import type { ModelBindingDocument, ModelBindingScope } from "../orchestration/agent-model-binding-store.js";
+import type { ControlBypassController } from "../orchestration/control-bypass.js";
 import type { ArtifactRecord } from "../orchestration/artifact-record-store.js";
 /**
  * Mission 控制面转发子门面（2026-12-30，拆分自 public-sdk.ts）。
@@ -30,6 +31,10 @@ export interface MissionControlFacetHost {
     readonly toolPackageLifecycleService: {
       install(registration: Parameters<MissionControlFacet["registerToolPackageVersion"]>[0]): Promise<unknown>;
     };
+    removeMissionTask(...args: Parameters<MissionControlFacet["removeMissionTask"]>): ReturnType<MissionControlFacet["removeMissionTask"]>;
+    updateNotificationPreferences(input: Parameters<MissionControlFacet["updateNotificationPreferences"]>[0]): ReturnType<MissionControlFacet["updateNotificationPreferences"]>;
+    recomputeGoalPotential(input: Parameters<MissionControlFacet["recomputeGoalPotential"]>[0]): ReturnType<MissionControlFacet["recomputeGoalPotential"]>;
+    readonly controlBypass: ControlBypassController;
   };
 }
 
@@ -169,5 +174,52 @@ async registerToolPackageVersion(registration: {
   }): Promise<void> {
     this.host.assertOpen();
     await this.host.runtime.toolPackageLifecycleService.install(registration);
+  }
+
+removeMissionTask(
+    missionIdentifier: string,
+    taskIdentifier: string,
+  ): Promise<{
+    readonly outcome: "removed" | "refused";
+    readonly reasonCode: string;
+    readonly reason: string;
+  }> {
+    this.host.assertOpen();
+    return this.host.runtime.removeMissionTask(missionIdentifier, taskIdentifier);
+  }
+
+updateNotificationPreferences(input: {
+    readonly projectIdentifier?: string;
+    readonly preferences: unknown;
+    readonly expectedRevision?: number;
+  }): Promise<{
+    readonly preferences: { complete: boolean; failure: boolean; pending: boolean; system: boolean };
+    readonly revision: number;
+  }> {
+    this.host.assertOpen();
+    return this.host.runtime.updateNotificationPreferences(input);
+  }
+
+recomputeGoalPotential(input: {
+    readonly goalIdentifier: string;
+    readonly missionIdentifier: string;
+  }): Promise<{
+    readonly status: "computed" | "unknown" | "skipped";
+    readonly potentialValue: number | null;
+    readonly reason: string | null;
+  }> {
+    this.host.assertOpen();
+    return this.host.runtime.recomputeGoalPotential(input);
+  }
+
+applyCoordinationControlEvent(event: {
+    eventIdentifier: string;
+    kind: "cancel" | "pause" | "revoke" | "emergency-stop";
+    source: { sourceKind: "user" | "system" | "agent"; sourceIdentifier: string };
+    targetMissionIdentifier: string;
+    issuedAtIso: string;
+  }) {
+    this.host.assertOpen();
+    return this.host.runtime.controlBypass.applyControlEvent({ event });
   }
 }

@@ -25,4 +25,16 @@ async listAgentProfiles(projectIdentifier?: string): Promise<
       projectIdentifier,
     );
   }
+
+async getAgentProfile(agentInstanceIdentifier: string): Promise<{
+    readonly displayName: string;
+    readonly hierarchyLevel: number;
+    readonly parentAgentInstanceIdentifier: string | null;
+    readonly projectIdentifier: string | null;
+  } | null> {
+    if (this.host.stateDirectory === null) return null;
+    return await new AgentProfileRegistry({ stateDirectory: this.host.stateDirectory }).get(
+      agentInstanceIdentifier,
+    );
+  }
 }
