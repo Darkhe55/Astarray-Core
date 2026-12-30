@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   FileViewService,
+  DEFAULT_FILE_VIEW_CONTENT_REDACTOR,
   type ReadViewEvent,
 } from "../../../packages/core/src/orchestration/file-view-service.js";
 import { BackupVault } from "../../../packages/core/src/tools/backup-vault.js";
@@ -42,7 +43,7 @@ beforeEach(async () => {
   await fs.mkdir(stateDirectory);
   vault = new BackupVault({ baseDirectory: temporaryDirectory });
   await vault.initialize();
-  fileViewService = new FileViewService({ stateDirectory });
+  fileViewService = new FileViewService({ stateDirectory, contentRedactor: DEFAULT_FILE_VIEW_CONTENT_REDACTOR });
 });
 
 afterEach(async () => {

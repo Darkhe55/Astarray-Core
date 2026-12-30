@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   buildFileView,
   FileViewService,
+  DEFAULT_FILE_VIEW_CONTENT_REDACTOR,
   renderFileViewOutline,
   renderFileViewSummary,
   ReadViewEventLedger,
@@ -85,7 +86,7 @@ describe("buildFileView（确定性提取）", () => {
 
 describe("FileViewService（缓存与失效对账）", () => {
   it("④ getOrBuild 命中有效缓存；源文件变化后旧缓存失效重建", async () => {
-    const service = new FileViewService({ stateDirectory });
+    const service = new FileViewService({ stateDirectory, contentRedactor: DEFAULT_FILE_VIEW_CONTENT_REDACTOR });
     const target = writeWorkspaceFile("a.md", "# 一\n甲\n");
     const first = await service.getOrBuild(target);
     expect(first.outline.map((entry) => entry.text)).toEqual(["一"]);

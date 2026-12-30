@@ -256,7 +256,12 @@ import { ParameterAuthorizationSettingsStore } from "../tools/parameter-authoriz
 import { CurrentPermissionSelectionStore } from "../tools/current-permission-selection.js";
 import { MainAgentReadonlyToolProjection } from "../tools/main-agent-readonly-projection.js";
 import { AgentProfileRegistry } from "../orchestration/agent-profile-registry.js";
-import { FileViewService, ReadViewEventLedger } from "../orchestration/file-view-service.js";
+import {
+  FileViewService,
+  ReadViewEventLedger,
+  redactFileViewFragment,
+  type FileViewContentRedactor,
+} from "../orchestration/file-view-service.js";
 import {
   EffectiveSecondaryPermissionResolver,
   SessionPermissionElevationController,
@@ -2063,6 +2068,52 @@ export async function createApplicationRuntime(
   const sensitiveContentAccessPolicy = new SensitiveContentAccessPolicy({
     fileSystemCaseSensitivity,
   });
+  /** P0-2：file-views 派生缓存内容 DLP（不可逆脱敏 + 扫描未完成/路径敏感 fail-closed）。 */
+  const fileViewContentRedactor: FileViewContentRedactor = {
+    redactFragment: redactFileViewFragment,
+    scanSource: async ({ realPath, sourceText }) => {
+      try {
+        const evaluation = await sensitiveContentAccessPolicy.evaluateSensitiveRead({
+          canonicalPath: realPath,
+          content: sourceText,
+        });
+        if (evaluation.kind === "clean" || evaluation.kind === "content") {
+          return { status: "ok" as const };
+        }
+        if (evaluation.kind === "path") {
+          return { status: "error" as const };
+        }
+        return evaluation.kind === "scan-incomplete"
+          ? { status: "incomplete" as const }
+          : { status: "error" as const };
+      } catch {
+        return { status: "error" as const };
+      }
+    },
+  };
+  const reportFileViewCacheDiagnostic = (message: string): void => {
+    void new DiagnosticEventStore({ baseDirectory: stateDirectory })
+      .append({
+        observeEventVersion: 1,
+        eventType: "diagnostic",
+        recordedAtIso: new Date().toISOString(),
+        sourceAgentInstanceId: "file-view-service",
+        missionIdentifier: null,
+        taskIdentifier: null,
+        requestIdentifier: "file-view-cache-purge",
+        requestRevision: 1,
+        origin: { kind: "system" },
+        errorCode: "file-view-cache-purge-failed",
+        stage: "tool",
+        severity: "warning",
+        component: "file-view-service",
+        messageText: message,
+        recoveryState: "unknown",
+        classification: "deterministic-fact",
+        chain: { rootErrorCode: "file-view-cache-purge-failed", wrapperErrorCodes: [] },
+      })
+      .catch(() => undefined);
+  };
   /**
    * SENSITIVE-VIEW-01（2026-12-09，用户决策）：**读取打码保险库**。
    * 读取类工具命中敏感内容时改为占位符返回；原文只在本进程内存保险库里，
@@ -4794,7 +4845,11 @@ export async function createApplicationRuntime(
        * 默认视图仍是 original（与 null 相同，不改变注入量），
        * 但事件留痕有真实层级、声明了 assignedFileList 的任务边界门禁生效。
        */
-      fileViewService: new FileViewService({ stateDirectory }),
+      fileViewService: new FileViewService({
+        stateDirectory,
+        contentRedactor: fileViewContentRedactor,
+        onDiagnostic: reportFileViewCacheDiagnostic,
+      }),
       resolveCallerHierarchyLevel: async (agentInstanceId: string) => {
         const profile = await new AgentProfileRegistry({ stateDirectory }).get(agentInstanceId);
         if (profile !== null) {
@@ -5043,7 +5098,11 @@ export async function createApplicationRuntime(
           | Array<{ path: string; contentHash: string }>
           | undefined;
         if (closureInput.producedFiles !== undefined) {
-          const fileViewService = new FileViewService({ stateDirectory });
+          const fileViewService = new FileViewService({
+            stateDirectory,
+            contentRedactor: fileViewContentRedactor,
+            onDiagnostic: reportFileViewCacheDiagnostic,
+          });
           const workspaceRoot = taskWorkspaceBoundary.getWorkspaceRoot();
           producedFileReferences = [];
           for (const producedPath of closureInput.producedFiles) {
