@@ -10,6 +10,8 @@
  * - `maskSensitiveTextWithPlaceholders`：按凭据检测器规则把敏感片段替换为稳定占位符；
  * - `SensitivePlaceholderVault`：占位符→原文（内存），聚焦凭证（一次性、短时、单占位符）。
  */
+import { createHash } from "node:crypto";
+
 import { DomainError } from "../core/errors.js";
 import { selectCredentialMaskingRules } from "./credential-detector-registry.js";
 
@@ -23,6 +25,21 @@ const REVEAL_BADGE_PATTERN = new RegExp(String.raw`^⟨(${PLACEHOLDER_RULE_NAME_
 
 function createSensitivePlaceholderRegex(): RegExp {
   return new RegExp(String.raw`\[\[SECRET:(${PLACEHOLDER_RULE_NAME_SOURCE}):(\d+)\]\]`, "gu");
+}
+
+function hashSecretText(secretText: string): string {
+  return createHash("sha256").update(secretText, "utf8").digest("hex");
+}
+
+function extractOrdinalFromPlaceholder(placeholder: string): number | null {
+  const match = /:(\d+)\]\]$/u.exec(placeholder);
+  return match === null ? null : Number(match[1]);
+}
+
+function extractRuleNameFromPlaceholder(placeholder: string): string | null {
+  const match = /^\[\[SECRET:(.+):\d+\]\]$/u.exec(placeholder);
+  const ruleName = match?.[1];
+  return ruleName !== undefined && PLACEHOLDER_RULE_NAME_PATTERN.test(ruleName) ? ruleName : null;
 }
 
 export interface MaskedSensitiveEntry {
@@ -60,6 +77,11 @@ export function maskSensitiveTextWithPlaceholders(input: {
   readonly text: string;
   readonly rules?: ReadonlyArray<{ readonly name: string; readonly pattern: RegExp }>;
   readonly isPlaceholderOccupied?: (placeholder: string) => boolean;
+  /** 可选存活秘密查重：同规则名 + 相同 secretText 已存在存活占位符时直接复用。 */
+  readonly resolveExistingPlaceholder?: (input: {
+    readonly ruleName: string;
+    readonly secretText: string;
+  }) => string | undefined;
 }): PlaceholderMaskingResult {
   const rules = input.rules ?? selectCredentialMaskingRules();
   const existingSpans: Array<{ start: number; end: number }> = [];
@@ -94,6 +116,7 @@ export function maskSensitiveTextWithPlaceholders(input: {
 
   const entries: MaskedSensitiveEntry[] = [];
   const nextOrdinalByRule = new Map<string, number>();
+  const localBySecretKey = new Map<string, { placeholder: string; ordinal: number }>();
   const allocateOrdinal = (ruleName: string): number => {
     let ordinal = nextOrdinalByRule.get(ruleName) ?? 1;
     for (;;) {
@@ -112,12 +135,46 @@ export function maskSensitiveTextWithPlaceholders(input: {
   let cursor = 0;
   for (const span of spans) {
     parts.push(input.text.slice(cursor, span.start));
-    const ordinal = allocateOrdinal(span.ruleName);
-    const placeholder = `${SENSITIVE_PLACEHOLDER_PREFIX}${span.ruleName}:${String(ordinal)}${SENSITIVE_PLACEHOLDER_SUFFIX}`;
+    const secretText = input.text.slice(span.start, span.end);
+    const secretKey = `${span.ruleName}:${hashSecretText(secretText)}`;
+    const localExisting = localBySecretKey.get(secretKey);
+    if (localExisting !== undefined) {
+      entries.push({
+        placeholder: localExisting.placeholder,
+        ruleName: span.ruleName,
+        secretText,
+        ordinal: localExisting.ordinal,
+      });
+      parts.push(localExisting.placeholder);
+      cursor = span.end;
+      continue;
+    }
+    const resolvedPlaceholder = input.resolveExistingPlaceholder?.({
+      ruleName: span.ruleName,
+      secretText,
+    });
+    const resolvedOrdinal =
+      resolvedPlaceholder === undefined ? null : extractOrdinalFromPlaceholder(resolvedPlaceholder);
+    let placeholder: string;
+    let ordinal: number;
+    if (resolvedPlaceholder !== undefined && resolvedOrdinal !== null) {
+      placeholder = resolvedPlaceholder;
+      ordinal = resolvedOrdinal;
+      usedOrdinalKeys.add(`${span.ruleName}:${String(ordinal)}`);
+      usedPlaceholders.add(placeholder);
+      nextOrdinalByRule.set(
+        span.ruleName,
+        Math.max(nextOrdinalByRule.get(span.ruleName) ?? 1, ordinal + 1),
+      );
+    } else {
+      ordinal = allocateOrdinal(span.ruleName);
+      placeholder = `${SENSITIVE_PLACEHOLDER_PREFIX}${span.ruleName}:${String(ordinal)}${SENSITIVE_PLACEHOLDER_SUFFIX}`;
+    }
+    localBySecretKey.set(secretKey, { placeholder, ordinal });
     entries.push({
       placeholder,
       ruleName: span.ruleName,
-      secretText: input.text.slice(span.start, span.end),
+      secretText,
       ordinal,
     });
     parts.push(placeholder);
@@ -274,6 +331,8 @@ export class SensitivePlaceholderVault {
   private readonly entries = new Map<string, VaultEntry>();
   private readonly focusTokens = new Map<string, FocusTokenRecord>();
   private readonly nextOrdinalByRule = new Map<string, number>();
+  /** sha256 索引（不含明文秘密）：`${ruleName}:${sha256(secretText)}` → 存活占位符。 */
+  private readonly placeholderBySecretHash = new Map<string, string>();
   private focusTokenCounter = 0;
 
   constructor(options: {
@@ -329,13 +388,19 @@ export class SensitivePlaceholderVault {
         if (existing.secretText !== entry.secretText) {
           throw new DomainError("invalid-task-chain", "占位符已被其它秘密占用，拒绝覆盖保险库条目。");
         }
+        // 同键同秘密幂等命中：顺带刷新 TTL 并确保索引完整。
+        this.entries.set(entry.placeholder, { secretText: entry.secretText, storedAtMilliseconds: now });
+        this.indexStoredEntry(entry.placeholder, entry.secretText);
         continue;
       }
       this.entries.set(entry.placeholder, { secretText: entry.secretText, storedAtMilliseconds: now });
+      this.indexStoredEntry(entry.placeholder, entry.secretText);
     }
     while (this.entries.size > this.maximumEntries) {
       const oldestKey = this.entries.keys().next().value;
       if (oldestKey === undefined) break;
+      const oldestEntry = this.entries.get(oldestKey);
+      if (oldestEntry !== undefined) this.unindexPlaceholder(oldestKey, oldestEntry);
       this.entries.delete(oldestKey);
     }
   }
@@ -344,6 +409,42 @@ export class SensitivePlaceholderVault {
   hasPlaceholder(placeholder: string): boolean {
     this.prune(this.nowMilliseconds());
     return this.entries.has(placeholder);
+  }
+
+  private secretIndexKey(ruleName: string, secretText: string): string {
+    return `${ruleName}:${hashSecretText(secretText)}`;
+  }
+
+  private indexStoredEntry(placeholder: string, secretText: string): void {
+    const ruleName = extractRuleNameFromPlaceholder(placeholder);
+    if (ruleName !== null) {
+      this.placeholderBySecretHash.set(this.secretIndexKey(ruleName, secretText), placeholder);
+    }
+  }
+
+  private unindexPlaceholder(placeholder: string, entry: VaultEntry): void {
+    const ruleName = extractRuleNameFromPlaceholder(placeholder);
+    if (ruleName === null) return;
+    const indexKey = this.secretIndexKey(ruleName, entry.secretText);
+    if (this.placeholderBySecretHash.get(indexKey) === placeholder) {
+      this.placeholderBySecretHash.delete(indexKey);
+    }
+  }
+
+  /** 查找同规则名 + 相同 secretText 的存活占位符（先清过期；不存在返回 null）。 */
+  findLivePlaceholder(ruleName: string, secretText: string): string | null {
+    this.prune(this.nowMilliseconds());
+    const indexKey = this.secretIndexKey(ruleName, secretText);
+    const candidate = this.placeholderBySecretHash.get(indexKey);
+    if (candidate === undefined) return null;
+    const entry = this.entries.get(candidate);
+    if (entry === undefined || entry.secretText !== secretText) {
+      if (this.placeholderBySecretHash.get(indexKey) === candidate) {
+        this.placeholderBySecretHash.delete(indexKey);
+      }
+      return null;
+    }
+    return candidate;
   }
 
   /**
@@ -365,17 +466,24 @@ export class SensitivePlaceholderVault {
     return placeholder;
   }
 
-  /** 分配唯一占位符并写入原文，返回占位符（绝不覆盖已有键）。 */
+  /** 同规则同秘密存活则复用原占位符并刷新 TTL；否则分配新唯一占位符并写入（绝不覆盖已有键）。 */
   storeNewSecret(ruleName: string, secretText: string): string {
+    const existingPlaceholder = this.findLivePlaceholder(ruleName, secretText);
+    if (existingPlaceholder !== null) {
+      this.store([{ placeholder: existingPlaceholder, secretText }]);
+      return existingPlaceholder;
+    }
     const placeholder = this.allocatePlaceholder(ruleName);
     this.store([{ placeholder, secretText }]);
     return placeholder;
   }
 
-  /** 打码并把新秘密原子式写入本保险库（自动避开已占用键）。 */
+  /** 打码并写入本保险库：存活同秘密复用原占位符，新秘密避开已占用键单调发号。 */
   maskAndStore(text: string): PlaceholderMaskingResult {
     const result = maskSensitiveTextWithPlaceholders({
       text,
+      resolveExistingPlaceholder: ({ ruleName, secretText }) =>
+        this.findLivePlaceholder(ruleName, secretText) ?? undefined,
       isPlaceholderOccupied: (placeholder) => this.hasPlaceholder(placeholder),
     });
     if (result.isMasked) {
@@ -432,6 +540,7 @@ export class SensitivePlaceholderVault {
   prune(nowMilliseconds: number): void {
     for (const [placeholder, entry] of this.entries) {
       if (nowMilliseconds - entry.storedAtMilliseconds > this.entryTtlMilliseconds) {
+        this.unindexPlaceholder(placeholder, entry);
         this.entries.delete(placeholder);
       }
     }

@@ -162,4 +162,47 @@ describe("SENSITIVE-VIEW-01：读取打码", () => {
       "BETA_VERSION=three\n",
     ]);
   });
+
+  it("⑥ 跨多次 readFile 读取同内容文件：同规则同秘密占位符稳定复用，内容变化后分配新号", async () => {
+    const content = `配置：${GITHUB_TOKEN}\n普通说明\n`;
+    await fs.writeFile(path.join(workspace, "stable.txt"), content, "utf8");
+    const dotenvContent = "STABLE_KEY=dotenv-secret-value\n";
+    await fs.writeFile(path.join(workspace, ".env"), dotenvContent, "utf8");
+    const vault = new SensitivePlaceholderVault({ sessionIdentifier: "agent-stable" });
+
+    const readOnce = async (filePath: string) => {
+      const result = await executeBuiltinTool(
+        "readFile",
+        JSON.stringify({ filePath }),
+        context(vault) as never,
+      );
+      expect(result.outputText).not.toContain(GITHUB_TOKEN);
+      expect(result.outputText).not.toContain(dotenvContent.trim());
+      return parseSensitivePlaceholders(result.outputText)
+        .filter((seg) => seg.kind === "placeholder")
+        .map((seg) => seg.placeholder);
+    };
+
+    const firstContentPlaceholders = await readOnce("stable.txt");
+    const entryCountAfterFirst = vault.entryCount;
+    const secondContentPlaceholders = await readOnce("stable.txt");
+    expect(secondContentPlaceholders).toEqual(firstContentPlaceholders);
+    expect(vault.entryCount).toBe(entryCountAfterFirst);
+
+    const firstEnvPlaceholders = await readOnce(".env");
+    expect(firstEnvPlaceholders).toHaveLength(1);
+    const secondEnvPlaceholders = await readOnce(".env");
+    expect(secondEnvPlaceholders).toEqual(firstEnvPlaceholders);
+
+    await fs.writeFile(path.join(workspace, ".env"), "STABLE_KEY=dotenv-secret-CHANGED\n", "utf8");
+    const thirdEnvPlaceholders = await readOnce(".env");
+    expect(thirdEnvPlaceholders).toHaveLength(1);
+    expect(thirdEnvPlaceholders[0]).not.toBe(firstEnvPlaceholders[0]);
+
+    for (const placeholder of firstContentPlaceholders) {
+      const token = vault.issueFocusToken({ placeholder }).focusToken;
+      const outcome = vault.revealWithFocusToken({ focusToken: token, placeholder });
+      expect(outcome.isRevealed).toBe(true);
+    }
+  });
 });

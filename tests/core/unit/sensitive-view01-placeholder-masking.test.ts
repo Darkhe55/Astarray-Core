@@ -19,13 +19,16 @@ describe("占位符打码", () => {
     expect(result.entries[0]?.secretText).toBe(GITHUB_TOKEN);
   });
 
-  it("② 同一内容同会话内序号稳定；不同规则不串号", () => {
-    const text = `a=${GITHUB_TOKEN} b=${GITHUB_TOKEN}`;
+  it("② 同一秘密重复出现复用同一占位符；同内容同会话序号稳定；不同秘密不串号", () => {
+    const otherToken = "ghp_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
+    const text = `a=${GITHUB_TOKEN} b=${GITHUB_TOKEN} c=${otherToken}`;
     const first = maskSensitiveTextWithPlaceholders({ text });
     const second = maskSensitiveTextWithPlaceholders({ text });
     expect(second.maskedText).toBe(first.maskedText);
     const placeholders = first.entries.map((entry) => entry.placeholder);
-    expect(new Set(placeholders).size).toBe(placeholders.length);
+    expect(placeholders).toHaveLength(3);
+    expect(placeholders[0]).toBe(placeholders[1]);
+    expect(placeholders[2]).not.toBe(placeholders[0]);
   });
 
   it("③ 无敏感内容 ⇒ 不标注、不改写", () => {
