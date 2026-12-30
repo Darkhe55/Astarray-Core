@@ -15,6 +15,7 @@ import {
   createMcpReleaseAuthorizer,
 } from "../../../packages/core/src/bridge/mcp-egress-authorization-store.js";
 import type { McpConnectionAuthorizationBinding } from "../../../packages/core/src/bridge/mcp-egress-authorization.js";
+import { SENSITIVE_SCAN_RULE_SET_VERSION } from "../../../packages/core/src/tools/sensitive-content-scan-contract.js";
 
 let baseDirectory: string;
 let filePath: string;
@@ -37,7 +38,7 @@ function binding(overrides: Partial<McpConnectionAuthorizationBinding> = {}): Mc
     targetAccountIdentifier: "client-1",
     authorizationRevision: 1,
     contentRevision: 1,
-    ruleSetVersion: 1,
+    ruleSetVersion: SENSITIVE_SCAN_RULE_SET_VERSION,
     expiresAtIso: "2099-01-01T00:00:00.000Z",
     ...overrides,
   };

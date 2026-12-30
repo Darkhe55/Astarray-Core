@@ -21,9 +21,10 @@ import { maskSensitiveTextWithPlaceholders } from "../tools/sensitive-placeholde
 export const FILE_VIEW_SCHEMA_VERSION = 1;
 /**
  * 提取规则版本：规则变化时递增，旧缓存自动失效重建。
- * v2（P0-2）：previewLines / outline[].text 落盘前做不可逆 DLP 脱敏，扫描未完成/出错时省略派生字段。
+ * v3（V22-1）：对完整源文本先做单行/跨行块级不可逆 DLP 脱敏再切片，覆盖多行 PEM 与无头正文；
+ * 扫描未完成/出错时省略派生字段。
  */
-export const FILE_VIEW_POLICY_VERSION = 2;
+export const FILE_VIEW_POLICY_VERSION = 3;
 
 export type FileViewKind = "summary" | "outline";
 
@@ -60,9 +61,9 @@ export type FileViewSourceScanResult =
   | { readonly status: "error" };
 
 export interface FileViewContentRedactor {
-  /** 不可逆片段脱敏：命中片段替换为 `[REDACTED:<规则名>]`，不产生占位符、不落保险库。 */
+  /** 不可逆文本脱敏（作用于完整源文本以覆盖跨行块）：命中替换为 `[REDACTED:<规则名>]`，不落保险库。 */
   readonly redactFragment: (fragment: string) => string;
-  /** 可选全文扫描；incomplete/error/抛异常时 rebuild 不写原文派生字段（fail-closed）。 */
+  /** 全文扫描；incomplete/error/抛异常时 rebuild 不写原文派生字段（fail-closed）。 */
   readonly scanSource?: (input: {
     readonly realPath: string;
     readonly sourceText: string;
@@ -205,21 +206,14 @@ export function buildFileView(input: {
     };
   }
   const redactFragment = input.redactFragment ?? redactFileViewFragment;
+  // 先对完整源文本脱敏（多行 PEM 跨行匹配），再从脱敏文本切片生成 previewLines/outline。
+  const redactedSourceText = redactFragment(input.sourceText);
+  const redactedLines = redactedSourceText.split("\n");
   const limitations: string[] = [];
   const extension = path.extname(input.realPath).toLowerCase();
-  const rawOutline = extractOutline(extension, lines, input.sourceText, limitations);
-  const rawPreviewLines = extractPreviewLines(lines);
-  let isRedacted = false;
-  const outline = rawOutline.map((entry) => {
-    const text = redactFragment(entry.text);
-    if (text !== entry.text) isRedacted = true;
-    return { ...entry, text };
-  });
-  const previewLines = rawPreviewLines.map((line) => {
-    const next = redactFragment(line);
-    if (next !== line) isRedacted = true;
-    return next;
-  });
+  const outline = extractOutline(extension, redactedLines, redactedSourceText, limitations);
+  const previewLines = extractPreviewLines(redactedLines);
+  const isRedacted = redactedSourceText !== input.sourceText;
   return {
     schemaVersion: FILE_VIEW_SCHEMA_VERSION,
     policyVersion: FILE_VIEW_POLICY_VERSION,
@@ -269,7 +263,7 @@ export class FileViewService {
   }
 
   /**
-   * 每个实例首次访问缓存目录时清理一次 policyVersion<2（或损坏）的存量缓存文件。
+   * 每个实例首次访问缓存目录时清理一次低于当前策略版本（policyVersion < FILE_VIEW_POLICY_VERSION，含 v1/v2）或损坏的存量缓存文件。
    * 幂等、并发共享同一 Promise；任何删除/回调失败只记诊断，绝不阻塞缓存读取。
    */
   private ensureLegacyCachePurge(): Promise<void> {

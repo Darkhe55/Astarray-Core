@@ -138,6 +138,21 @@ export function buildProviderEgressScanSanitizedInput(requestBodyJson: string): 
   return { content: parts.join(""), exemptedPlaceholderCount };
 }
 
+/** 收集 JSON 中所有字符串值（用于把转义后的 \n 还原成真实换行再做跨行块扫描）。 */
+function collectJsonStringValues(value: unknown, into: string[]): void {
+  if (typeof value === "string") {
+    into.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectJsonStringValues(item, into);
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const item of Object.values(value)) collectJsonStringValues(item, into);
+  }
+}
+
 /**
  * 在发送前扫描请求体。
  *
@@ -154,16 +169,53 @@ export function applyProviderEgressScan(input: {
   }
   const { content: scanContent, exemptedPlaceholderCount } =
     buildProviderEgressScanSanitizedInput(input.requestBodyJson);
-  const scanResult = scanSensitiveContent({ content: scanContent });
+  const rawScanResult = scanSensitiveContent({ content: scanContent });
+
+  /**
+   * JSON 字符串里的换行被转义为字面 `\n`，跨行规则（如裸 PEM 正文块）在原始 JSON 文本上匹配不到；
+   * 因此对解析出的字符串值再做一次扫描（同样豁免合法占位符，且不重复计入 exemptedPlaceholderCount）。
+   */
+  const decodedStrings: string[] = [];
+  try {
+    collectJsonStringValues(JSON.parse(input.requestBodyJson), decodedStrings);
+  } catch {
+    // 非 JSON 请求体已由上方原文扫描覆盖
+  }
+  const decodedScanResult =
+    decodedStrings.length > 0
+      ? scanSensitiveContent({
+          content: buildProviderEgressScanSanitizedInput(decodedStrings.join("\n")).content,
+        })
+      : null;
+
+  const severityRank = { clean: 0, incomplete: 1, error: 1, sensitive: 2 } as const;
+  const baseScanResult: SensitiveScanResult =
+    decodedScanResult !== null &&
+    severityRank[decodedScanResult.outcome] > severityRank[rawScanResult.outcome]
+      ? decodedScanResult
+      : rawScanResult;
+  const scanResult: SensitiveScanResult = {
+    ...baseScanResult,
+    matchedRuleIdentifiers: [
+      ...new Set([
+        ...rawScanResult.matchedRuleIdentifiers,
+        ...(decodedScanResult?.matchedRuleIdentifiers ?? []),
+      ]),
+    ],
+  };
   if (scanResult.outcome === "clean") {
     return null;
   }
+  const matchedIdentifiers =
+    decodedScanResult !== null && scanResult.outcome === "sensitive"
+      ? [...new Set([...rawScanResult.matchedRuleIdentifiers, ...decodedScanResult.matchedRuleIdentifiers])]
+      : [...scanResult.matchedRuleIdentifiers];
   const record: ProviderEgressScanRecord = {
     providerIdentifier: input.providerIdentifier,
     recordedAtIso: input.options.nowIso?.() ?? new Date().toISOString(),
     outcome: scanResult.outcome,
     ruleSetVersion: scanResult.ruleSetVersion,
-    matchedRuleIdentifiers: [...scanResult.matchedRuleIdentifiers],
+    matchedRuleIdentifiers: matchedIdentifiers,
     limitReason: scanResult.limitReason,
     requestBodyByteCount: scanResult.totalByteCount,
     scannedByteCount: scanResult.scannedByteCount,
@@ -178,7 +230,7 @@ export function applyProviderEgressScan(input: {
   if (mode === "block") {
     const reason =
       scanResult.outcome === "sensitive"
-        ? `命中规则 ${scanResult.matchedRuleIdentifiers.join(", ")}`
+        ? `命中规则 ${matchedIdentifiers.join(", ")}`
         : `${scanResult.outcome}: ${scanResult.limitReason ?? "未知原因"}`;
     throw new DomainError(
       "sensitive-content-read-denied",

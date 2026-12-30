@@ -162,7 +162,7 @@ describe("P0-2 file-views DLP：readFile / 写入重建集成路径", () => {
     );
     expectNoCanary(legacySummary.outputText);
     expectNoCanary(await fs.readFile(staleCachePath, "utf8"));
-    expect(JSON.parse(await fs.readFile(staleCachePath, "utf8")).policyVersion).toBe(2);
+    expect(JSON.parse(await fs.readFile(staleCachePath, "utf8")).policyVersion).toBe(3);
   });
 
   it("② createProjectFile / replaceFileContent 写后自动重建的缓存同样无明文 canary", async () => {

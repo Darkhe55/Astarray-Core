@@ -16,7 +16,7 @@
  */
 
 /** 注册表版本：规则增删改即递增。 */
-export const CREDENTIAL_DETECTOR_CATALOG_VERSION = 1;
+export const CREDENTIAL_DETECTOR_CATALOG_VERSION = 2;
 
 /** 规则只对哪条出口生效。 */
 export type CredentialDetectorAppliesTo = "model-read" | "log-mask" | "both";
@@ -38,6 +38,22 @@ export interface CredentialDetectorRule {
 }
 
 const REDACTED = "[REDACTED]";
+
+/**
+ * 无头 PEM 正文行（单行匹配片段）：≥32 个 Base64/Base64url 字符，行尾到换行/EOF；
+ * 排除纯 hex（SHA-256/git 哈希行）与纯数字/纯小写连字符标识符，要求行内至少有数字/大写/+//。
+ */
+const PEM_BODY_LINE_PATTERN_SOURCE =
+  String.raw`(?=[A-Za-z0-9+/=_-]{32,}(?:[ \t]*\r?\n|$))` +
+  String.raw`(?![0-9A-Fa-f]{32,}[ \t]*(?:\r?\n|$))` +
+  String.raw`(?=[A-Za-z0-9+/=_-]*[0-9A-Z+/])` +
+  String.raw`[A-Za-z0-9+/=_-]+[ \t]*`;
+const PEM_BODY_BLOCK_PATTERN_SOURCE =
+  String.raw`(?<=^|\n)` +
+  PEM_BODY_LINE_PATTERN_SOURCE +
+  String.raw`(?:\r?\n` +
+  PEM_BODY_LINE_PATTERN_SOURCE +
+  ")+";
 
 /**
  * 规则目录。
@@ -177,6 +193,17 @@ const CREDENTIAL_DETECTOR_RULES: readonly CredentialDetectorRule[] = [
     maskingReplacement: `-----BEGIN PRIVATE KEY-----${REDACTED}-----END PRIVATE KEY-----`,
     appliesTo: "both",
     description: "PEM/OpenSSH/PGP 私钥（含加密头）；掩码覆盖整段正文",
+  },
+  {
+    ruleIdentifier: "key:pem-private-key-body",
+    category: "private-key",
+    vendor: null,
+    detectionPattern: new RegExp(PEM_BODY_BLOCK_PATTERN_SOURCE, "m"),
+    maskingPattern: new RegExp(PEM_BODY_BLOCK_PATTERN_SOURCE, "gm"),
+    maskingReplacement: REDACTED,
+    appliesTo: "both",
+    description:
+      "无头 PEM/Base64 私钥正文块（连续 ≥2 行、每行 ≥32 位高熵 Base64 字符，排除纯 hex/单行数据）；置于 JWT 与整块 PEM 之后",
   },
   {
     ruleIdentifier: "db:connection-string-password",
