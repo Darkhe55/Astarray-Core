@@ -213,6 +213,29 @@ export type SensitivePlaceholderSegment =
  * - **最后一段必须是纯数字序号**（`[[SECRET:a:1:2]]` ⇒ 规则名 `a:1`、序号 `2`）；
  * - 其它形似文本（缺序号、序号非数字、规则名为空）一律按普通文本保留（不猜）。
  */
+/**
+ * 按字符预算原子截断：不切断任何合法 `[[SECRET:<规则名>:<序号>]]` token，
+ * 也不在末尾留下未闭合的 `[[SECRET:` 前缀残片（切点落在 token 内时回退到该 token 起始处整段丢弃）。
+ */
+export function sliceAtPlaceholderBoundary(text: string, maximumCharacters: number): string {
+  if (maximumCharacters <= 0) return "";
+  if (text.length <= maximumCharacters) return text;
+  let end = maximumCharacters;
+  for (const match of text.matchAll(createSensitivePlaceholderRegex())) {
+    const startIndex = match.index ?? 0;
+    const tokenEnd = startIndex + match[0].length;
+    if (startIndex < end && tokenEnd > end) {
+      end = startIndex;
+    }
+  }
+  const head = text.slice(0, end);
+  const lastOpen = head.lastIndexOf(SENSITIVE_PLACEHOLDER_PREFIX);
+  if (lastOpen !== -1 && lastOpen > head.lastIndexOf(SENSITIVE_PLACEHOLDER_SUFFIX)) {
+    return head.slice(0, lastOpen);
+  }
+  return head;
+}
+
 export function parseSensitivePlaceholders(text: string): ReadonlyArray<SensitivePlaceholderSegment> {
   const segments: SensitivePlaceholderSegment[] = [];
   const pattern = createSensitivePlaceholderRegex();

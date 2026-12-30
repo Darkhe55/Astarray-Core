@@ -1,3 +1,5 @@
+import { sliceAtPlaceholderBoundary } from "../tools/sensitive-placeholder-masking.js";
+
 /**
  * 2026-12-03（A5）：主 Agent 会话上下文格式化。
  *
@@ -54,14 +56,14 @@ export function formatConversationContext(
   const lines: string[] = [];
   let total = 0;
   for (const turn of recent) {
-    const prompt = turn.prompt.slice(0, effective.promptCharacters);
+    const prompt = sliceAtPlaceholderBoundary(turn.prompt, effective.promptCharacters);
     let line: string;
     if (turn.role === "main") {
       line =
         "[用户] " +
         prompt +
         "\n[Agent] " +
-        turn.reply.slice(0, effective.mainReplyCharacters);
+        sliceAtPlaceholderBoundary(turn.reply, effective.mainReplyCharacters);
     } else if (turn.artifact !== undefined) {
       line =
         "[子任务] " +
@@ -82,7 +84,7 @@ export function formatConversationContext(
         "[子任务] " +
         prompt +
         "\n[子任务结果摘要] " +
-        turn.reply.slice(0, effective.childReplyCharacters);
+        sliceAtPlaceholderBoundary(turn.reply, effective.childReplyCharacters);
     }
     if (total + line.length > effective.maxCharacters) break;
     lines.push(line);

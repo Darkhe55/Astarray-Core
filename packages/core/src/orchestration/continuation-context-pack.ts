@@ -10,6 +10,8 @@
  *
  * 本层不读文件、不调用模型：输入由调用方注入，输出可测试、可审计。
  */
+import { sliceAtPlaceholderBoundary } from "../tools/sensitive-placeholder-masking.js";
+
 export const DEFAULT_CONTINUATION_GLOBAL_BUDGET_TOKENS = 4096;
 
 export interface ContinuationPackNode {
@@ -222,7 +224,7 @@ function estimateTokensFromText(text: string): number {
 
 function buildExcerpt(text: string, maximumCharacters = 600): string {
   if (text.length <= maximumCharacters) return text;
-  return `${text.slice(0, maximumCharacters)}…（已截断，原文留磁盘）`;
+  return `${sliceAtPlaceholderBoundary(text, maximumCharacters)}…（已截断，原文留磁盘）`;
 }
 
 export async function assembleContinuationPackFromDisk(input: {

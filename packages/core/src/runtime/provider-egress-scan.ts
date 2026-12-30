@@ -20,6 +20,7 @@ import {
   scanSensitiveContent,
 } from "../tools/sensitive-content-scan-contract.js";
 import { parseSensitivePlaceholders } from "../tools/sensitive-placeholder-masking.js";
+import { selectDetectorRulesForModelRead } from "../tools/credential-detector-registry.js";
 import type { SensitiveScanResult } from "../tools/sensitive-content-scan-contract.js";
 
 export type ProviderEgressScanMode = "off" | "record" | "block";
@@ -114,25 +115,62 @@ export function clearProviderEgressScanRecords(): void {
  *
  * 合法 `[[SECRET:<rule>:<n>]]` 占位符本身不含秘密，但其中的 `SECRET:<规则名>` 文本
  * 可能误命中 `secret:xxx` 赋值规则；把合法占位符换成惰性哨兵 `【已打码】`（中文不在规则字符类内、
- * 不含 secret/token/password 关键字），残缺/非法规格占位符不匹配 `parseSensitivePlaceholders`，
- * 原样保留在文本片段中照常扫描（fail-closed）。
+ * 不含 secret/token/password 关键字）。
+ *
+ * V22-2 残片兜底：被上游非原子预算截断（如 `[[SECRET:cloud-aws-acces`）留下的残片不含秘密，
+ * 却会同样误中 `SECRET:xxx` 赋值规则。残片豁免严格收敛为：
+ * ① 以 `[[SECRET:` 或 `[SECRET:` 起始，尾部仅含规则名/序号字符 `[A-Za-z0-9_.:-]`
+ *    （不含 `/`、`@`、`+`、`=`，连接串与赋值形态进不来）；
+ * ② 到空白、文本末尾或闭合引号前结束（lookahead，不吞后续字符；JSON 转义换行场景由解码文本扫描覆盖），且本身不构成合法完整 token；
+ * ③ 候选片段不得命中真实凭据值规则（`sk-*`/`ghp_*`/`AKIA`/`eyJ` JWT 等；`field:*` 赋值规则除外——
+ *    残片本身正是要避免 `SECRET:` 误中该规则），命中即视为夹带真秘密、拒绝豁免照常拦截；
+ * ④ 只把片段本身替换为哨兵，片段之外文本照常扫描。闭合但非法的占位符不豁免（fail-closed）。
  */
+/** 残片夹带真凭据值时的兜底检测规则（排除 `field:*` 赋值规则与多行 PEM 正文规则）。 */
+const FRAGMENT_CREDENTIAL_VALUE_RULES = selectDetectorRulesForModelRead().filter(
+  (rule) =>
+    !rule.identifier.startsWith("field:") &&
+    rule.identifier !== "key:pem-private-key-body",
+);
+
+function exemptPlaceholderFragmentsInText(text: string): {
+  readonly content: string;
+  readonly fragmentCount: number;
+} {
+  let fragmentCount = 0;
+  const content = text.replace(
+    /\[{1,2}SECRET:[A-Za-z0-9_.:-]{0,200}(?=\s|$|["'])/gu,
+    (candidate: string) => {
+      const carriesRealCredential = FRAGMENT_CREDENTIAL_VALUE_RULES.some((rule) =>
+        rule.pattern.test(candidate),
+      );
+      if (carriesRealCredential) return candidate;
+      fragmentCount += 1;
+      return "【已打码】";
+    },
+  );
+  return { content, fragmentCount };
+}
+
 export function buildProviderEgressScanSanitizedInput(requestBodyJson: string): {
   readonly content: string;
   readonly exemptedPlaceholderCount: number;
 } {
   const segments = parseSensitivePlaceholders(requestBodyJson);
   let exemptedPlaceholderCount = 0;
+  let fragmentCount = 0;
   const parts: string[] = [];
   for (const segment of segments) {
     if (segment.kind === "placeholder") {
       exemptedPlaceholderCount += 1;
       parts.push("【已打码】");
     } else {
-      parts.push(segment.text);
+      const fragmentResult = exemptPlaceholderFragmentsInText(segment.text);
+      fragmentCount += fragmentResult.fragmentCount;
+      parts.push(fragmentResult.content);
     }
   }
-  if (exemptedPlaceholderCount === 0) {
+  if (exemptedPlaceholderCount === 0 && fragmentCount === 0) {
     return { content: requestBodyJson, exemptedPlaceholderCount: 0 };
   }
   return { content: parts.join(""), exemptedPlaceholderCount };

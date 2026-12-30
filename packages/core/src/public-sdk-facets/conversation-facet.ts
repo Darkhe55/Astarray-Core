@@ -890,18 +890,19 @@ async runOneMainAgentTurn(
         await this.host.interruptMainAgentTurnMission(missionIdentifier);
         return;
       }
-      await this.host.completeMainAgentTurnMission({
-        missionIdentifier,
-        replyText,
-        toolEvents: delegationOutcome.toolEvents,
-        ...(forceBlockedReason === null ? {} : { forceBlockedReason }),
-      });
+      // 先落纠偏诊断与回合历史、再置 summary 终态，避免消费方看到 done 时 [委派纠偏] 尚未写盘。
       if (delegationOutcome.correctionDiagnostic !== null) {
         await this.host.appendDelegationCorrectionRunHistory(
           missionIdentifier,
           delegationOutcome.correctionDiagnostic,
         );
       }
+      await this.host.completeMainAgentTurnMission({
+        missionIdentifier,
+        replyText,
+        toolEvents: delegationOutcome.toolEvents,
+        ...(forceBlockedReason === null ? {} : { forceBlockedReason }),
+      });
       if (dispatched !== null) {
         // 委派子任务全部终态（含 blocked/failed/cancelled）后唤醒主 Agent 汇总；先落父 done 再核对。
         await this.host.registerDelegatedChildrenAndCheckSummary(
