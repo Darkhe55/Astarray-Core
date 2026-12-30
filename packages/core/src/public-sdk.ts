@@ -5374,6 +5374,8 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     readonly text: string;
     /** 调用方已知的发送方任务工作区根（优先于项目根解析）。 */
     readonly workspaceRootPath?: string;
+    readonly parentMissionIdentifier?: string;
+    readonly origin?: MissionOrigin;
   }): Promise<{ readonly messageIdentifier: string }> {
     return await this.facets.createInboxFacet().sendAgentMessage(input);
   }
@@ -5397,6 +5399,8 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     readonly toAgentInstanceIdentifier: string;
     readonly text: string;
     readonly workspaceRootPath?: string;
+    readonly parentMissionIdentifier?: string;
+    readonly origin?: MissionOrigin;
   }): Promise<{ readonly messageIdentifier: string }> {
     return await this.facets.createInboxFacet().deliverAgentInboxMessageAndWake(input);
   }

@@ -1383,6 +1383,8 @@ export interface ApplicationRuntimeOptions {
     readonly text: string;
     /** 宿主当前主回合的任务工作区根（仅内部传递，模型不可指定）。 */
     readonly workspaceRootPath?: string;
+    /** 发送方当前主回合 mission 标识（仅内部传递）。 */
+    readonly parentMissionIdentifier?: string;
   }) => Promise<{ readonly messageIdentifier: string }>;
 }
 
@@ -7101,6 +7103,9 @@ const controller = new MainController({
             ...(input.workspaceRootPath === undefined
               ? {}
               : { workspaceRootPath: input.workspaceRootPath }),
+            ...(input.parentMissionIdentifier === undefined
+              ? {}
+              : { parentMissionIdentifier: input.parentMissionIdentifier }),
           });
         }
         const store = new CollaborationInboxStore({ baseDirectory: stateDirectory });

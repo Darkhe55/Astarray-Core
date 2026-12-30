@@ -40,6 +40,10 @@ export type AgentEvent =
       callId: string;
       result: "success" | "error";
       outputSummary: string;
+      /** 工具入参原文 JSON（供完成一致性门禁提取委派目标等事实字段）。 */
+      argumentsJson?: string;
+      /** 未截断的工具输出原文（成功为 outputText，失败为 errorMessage）。 */
+      outputText?: string;
       /** 工具执行失败时的稳定错误码（如 permission-ask-pending）。 */
       errorCode?: string;
     }

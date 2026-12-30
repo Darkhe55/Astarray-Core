@@ -8,6 +8,7 @@ import type { AgentMode } from "../core/types.js";
 import { AgentCreationRegistry } from "../orchestration/agent-parent-binding-store.js";
 import { AgentProfileRegistry } from "../orchestration/agent-profile-registry.js";
 import { CollaborationInboxStore } from "../orchestration/collaboration-inbox-store.js";
+import type { MissionOrigin } from "../orchestration/mission-manager.js";
 import type { PublicAstarrayEvent, PublicSessionState } from "../public-sdk-types.js";
 import type { SubmissionFacet } from "./submission-facet.js";
 
@@ -21,7 +22,17 @@ export interface InboxFacetHost {
   readonly sessionStates: Map<string, PublicSessionState>;
   readonly agentInboxWakeInFlightMessageIds: Set<string>;
   readonly runtime: {
-    readonly controller: { getCurrentMode(): AgentMode };
+    readonly controller: {
+      getCurrentMode(): AgentMode;
+      registerDelegatedChildrenAndCheckSummary?: (
+        parentMissionIdentifier: string,
+        childMissionIdentifiers: ReadonlyArray<string>,
+      ) => Promise<unknown>;
+      noteDelegatedChildMission?: (
+        parentMissionIdentifier: string,
+        childMissionIdentifier: string,
+      ) => void;
+    };
   };
   resolveProjectWorkspaceRootPath(projectIdentifier: string | null | undefined): Promise<string | undefined>;
   submitTask(input: SubmitTaskInput): Promise<SubmitTaskResult>;
@@ -40,6 +51,10 @@ async deliverAgentInboxMessageAndWake(input: {
     readonly toAgentInstanceIdentifier: string;
     readonly text: string;
     readonly workspaceRootPath?: string;
+    /** 发送方当前主回合 mission 标识（宿主透传；仅 agent-delegation 时用于登记父子关系）。 */
+    readonly parentMissionIdentifier?: string;
+    /** 消息来源（默认 agent-delegation；非委派/聊天消息传 { kind: "user" } 时不登记委派关系）。 */
+    readonly origin?: MissionOrigin;
   }): Promise<{ readonly messageIdentifier: string }> {
     if (this.host.stateDirectory === null) {
       throw this.host.createPublicError("missing-state-directory", "未配置状态目录");
@@ -117,15 +132,17 @@ async deliverAgentInboxMessageAndWake(input: {
         (await this.host.resolveProjectWorkspaceRootPath(
           recipientProfile?.projectIdentifier ?? null,
         ));
+      const effectiveOrigin: MissionOrigin =
+        input.origin ?? {
+          kind: "agent-delegation",
+          agentInstanceId: input.fromAgentInstanceIdentifier,
+        };
       const submitted = await this.host.submitTask({
         sessionId: wakeSessionId,
         taskIdentifier: "inbox-wake-" + messageIdentifier,
         prompt: wakePrompt,
         idempotencyKey: "agent-inbox-wake:" + messageIdentifier,
-        origin: {
-          kind: "agent-delegation",
-          agentInstanceId: input.fromAgentInstanceIdentifier,
-        },
+        origin: effectiveOrigin,
         targetAgentInstanceIdentifier: input.toAgentInstanceIdentifier,
         ...(recipientProfile?.projectIdentifier !== null &&
         recipientProfile?.projectIdentifier !== undefined
@@ -161,6 +178,30 @@ async deliverAgentInboxMessageAndWake(input: {
             ),
           });
         })().catch(() => undefined);
+
+        const parentMissionIdentifier = input.parentMissionIdentifier;
+        if (
+          effectiveOrigin.kind === "agent-delegation" &&
+          typeof parentMissionIdentifier === "string" &&
+          parentMissionIdentifier.trim() !== "" &&
+          parentMissionIdentifier !== wakeMissionIdentifier
+        ) {
+          const controller = this.host.runtime.controller;
+          if (typeof controller.registerDelegatedChildrenAndCheckSummary === "function") {
+            await controller
+              .registerDelegatedChildrenAndCheckSummary(
+                parentMissionIdentifier,
+                [wakeMissionIdentifier],
+              )
+              .catch(() => undefined);
+          } else if (typeof controller.noteDelegatedChildMission === "function") {
+            try {
+              controller.noteDelegatedChildMission(parentMissionIdentifier, wakeMissionIdentifier);
+            } catch {
+              // 关系登记失败不影响已受理的收件人唤醒
+            }
+          }
+        }
       }
     } finally {
       this.host.agentInboxWakeInFlightMessageIds.delete(messageIdentifier);

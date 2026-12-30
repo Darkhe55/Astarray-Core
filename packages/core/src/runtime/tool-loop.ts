@@ -856,6 +856,8 @@ export async function runToolLoop(
           callId: toolCall.callId,
           result: "error",
           outputSummary: truncate(guardViolation.message),
+          argumentsJson: toolCall.argumentsJson,
+          outputText: guardViolation.message,
           errorCode: "progress-guard-violation",
         });
         isProgressGuardAborted = true;
@@ -1252,6 +1254,8 @@ export async function runToolLoop(
             callId: toolCall.callId,
             result: "error",
             outputSummary: truncate(afterViolation.message),
+            argumentsJson: toolCall.argumentsJson,
+            outputText: afterViolation.message,
             errorCode: "progress-guard-violation",
           });
           isProgressGuardAborted = true;
@@ -1262,6 +1266,8 @@ export async function runToolLoop(
         kind: "toolCallFinished",
         callId: toolCall.callId,
         result: toolResult.kind,
+        argumentsJson: toolCall.argumentsJson,
+        outputText: toolResult.kind === "success" ? toolResult.outputText : toolResult.errorMessage,
         outputSummary: truncate(
           (textTranslatedCallIds.has(toolCall.callId) ? "[文本工具调用转译] " : "") +
             (toolResult.kind === "success" ? toolResult.outputText : toolResult.errorMessage),

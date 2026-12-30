@@ -29,6 +29,8 @@ type ToolEvent = {
   readonly toolName: string;
   readonly result: "success" | "error";
   readonly outputSummary: string;
+  readonly argumentsJson?: string;
+  readonly outputText?: string;
 };
 type DelegationGroup = {
   title?: unknown;
@@ -185,23 +187,29 @@ export class ConversationFacet {
     const retryRaw = retryDecision.answerText.trim();
     const retryGroups = parseDelegateGroupsFromAnswer(retryRaw) ?? [];
     const mergedToolEvents = [...input.firstOutcome.toolEvents, ...retryDecision.toolEvents];
-    const delegatedByTool = mergedToolEvents.some(
-      (event) =>
-        event.result === "success" &&
-        (event.toolName === "agent_delegate" || event.toolName === "agent_spawn"),
-    );
+    const retryGate = evaluateSubordinateDispatchConsistency({
+      toolEvents: mergedToolEvents,
+      replyText: retryRaw,
+      hasDispatchedGroups: retryGroups.length > 0,
+      delegationGroups: retryGroups,
+    });
+    const isResolvedByGate = retryGroups.length > 0 || retryGate.isAllowed;
     const previousDiagnostic =
       input.firstOutcome.correctionDiagnostic === null
         ? ""
         : input.firstOutcome.correctionDiagnostic + "；";
-    if (retryGroups.length > 0 || delegatedByTool) {
+    if (isResolvedByGate) {
+      const isDelegatedOutcome =
+        retryGroups.length > 0 || (retryGate.hasDelegated && retryGate.isAllowed);
       return {
         groups: retryGroups,
-        plainReplyText: null,
+        plainReplyText: retryGroups.length > 0 ? null : retryRaw,
         toolEvents: mergedToolEvents,
         correctionDiagnostic:
           previousDiagnostic +
-          "[委派纠偏] 已创建下级但从未下派任务，已提示下派并重跑 1 次：纠偏后完成下派",
+          (isDelegatedOutcome
+            ? "[委派纠偏] 已创建下级但从未下派任务，已提示下派并重跑 1 次：纠偏后完成下派"
+            : "[委派纠偏] 已创建下级但从未下派任务，已提示下派或显式豁免并重跑 1 次：已按 no-delegation 结构豁免"),
       };
     }
     return {
@@ -211,7 +219,7 @@ export class ConversationFacet {
       toolEvents: mergedToolEvents,
       correctionDiagnostic:
         previousDiagnostic +
-        "[委派纠偏] 已创建下级但从未下派任务，已提示下派或说明理由并重跑 1 次：仍未下派，交完成门禁判定",
+        "[委派纠偏] 已创建下级但从未下派任务，已提示下派或显式豁免并重跑 1 次：仍未下派，交完成门禁判定",
     };
   }
 
@@ -540,11 +548,24 @@ async submitConversationTurn(input: {
       return { kind: "reply", ...reply, replyText: stripInternalCompletionMarkers(plainReplyText) };
     }
     const dispatched = await this.host.dispatchMainAgentGroups(input, delegationOutcome.groups);
+    const subordinateGate = evaluateSubordinateDispatchConsistency({
+      toolEvents: delegationOutcome.toolEvents,
+      delegationGroups: delegationOutcome.groups,
+      hasDispatchedGroups: dispatched.childMissionIdentifiers.length > 0,
+    });
+    const forceBlockedReason = subordinateGate.reason;
+    const dispatchedReplyText =
+      forceBlockedReason === null
+        ? dispatched.summaryText
+        : `${dispatched.summaryText}
+
+${forceBlockedReason}（完成门禁已将本任务标记为 blocked，未判完成。）`;
     const summary = await this.host.submitMainAgentReply({
       sessionId: input.sessionId,
       missionIdentifier: syncTurnMissionIdentifier,
       prompt: input.prompt,
-      replyText: dispatched.summaryText,
+      replyText: dispatchedReplyText,
+      ...(forceBlockedReason === null ? {} : { forceBlockedReason }),
       ...(interimReplies.length === 0 ? {} : { interimReplies }),
       ...(delegationOutcome.toolEvents.length === 0
         ? {}
@@ -576,6 +597,13 @@ async submitConversationTurn(input: {
       summary.missionIdentifier,
       dispatched.childMissionIdentifiers,
     );
+    if (forceBlockedReason !== null) {
+      return {
+        kind: "reply",
+        ...summary,
+        replyText: stripInternalCompletionMarkers(dispatchedReplyText),
+      };
+    }
     return {
       kind: "delegated",
       ...summary,
@@ -849,6 +877,7 @@ async runOneMainAgentTurn(
       const subordinateGate = evaluateSubordinateDispatchConsistency({
         toolEvents: delegationOutcome.toolEvents,
         replyText: replyBase,
+        delegationGroups: groups,
         hasDispatchedGroups:
           dispatched !== null && dispatched.childMissionIdentifiers.length > 0,
       });
@@ -1008,6 +1037,8 @@ async completeMainAgentTurnMission(input: {
       readonly toolName: string;
       readonly result: "success" | "error";
       readonly outputSummary: string;
+      readonly argumentsJson?: string;
+      readonly outputText?: string;
     }>;
     readonly forceBlockedReason?: string;
   }): Promise<void> {
@@ -1038,7 +1069,13 @@ async completeMainAgentTurnMission(input: {
           recordedAtIso: nowIso,
           payloadJson: JSON.stringify(
             toolEvent.result === "success"
-              ? { toolName: toolEvent.toolName, outputText: toolEvent.outputSummary }
+              ? {
+                  toolName: toolEvent.toolName,
+                  outputText: toolEvent.outputText ?? toolEvent.outputSummary,
+                  ...(toolEvent.argumentsJson === undefined
+                    ? {}
+                    : { argumentsJson: toolEvent.argumentsJson }),
+                }
               : { toolName: toolEvent.toolName, failureReason: toolEvent.outputSummary },
           ),
         },

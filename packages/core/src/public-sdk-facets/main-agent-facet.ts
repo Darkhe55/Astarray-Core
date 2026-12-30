@@ -151,6 +151,8 @@ async submitMainAgentReply(input: {
       readonly toolName: string;
       readonly result: "success" | "error";
       readonly outputSummary: string;
+      readonly argumentsJson?: string;
+      readonly outputText?: string;
     }>;
     readonly forceBlockedReason?: string;
     readonly missionIdentifier?: string;
@@ -198,7 +200,13 @@ async submitMainAgentReply(input: {
           recordedAtIso: nowIso,
           payloadJson: JSON.stringify(
             toolEvent.result === "success"
-              ? { toolName: toolEvent.toolName, outputText: toolEvent.outputSummary }
+              ? {
+                  toolName: toolEvent.toolName,
+                  outputText: toolEvent.outputText ?? toolEvent.outputSummary,
+                  ...(toolEvent.argumentsJson === undefined
+                    ? {}
+                    : { argumentsJson: toolEvent.argumentsJson }),
+                }
               : { toolName: toolEvent.toolName, failureReason: toolEvent.outputSummary },
           ),
         },

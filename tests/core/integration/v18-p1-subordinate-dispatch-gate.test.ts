@@ -432,7 +432,7 @@ describe("V18 P1 子项 1：创建下级未下派完成门禁", () => {
               recordedAtIso: new Date().toISOString(),
               payloadJson: JSON.stringify({
                 toolName: "agent_delegate",
-                argumentsJson: JSON.stringify({ tasks: [{ description: "子任务" }] }),
+                argumentsJson: JSON.stringify({ tasks: [{ description: "子任务", targetAgentInstanceIdentifier: "agent-child-1" }] }),
                 outputText: '{"missionIdentifiers":["mission-child-1"]}',
               }),
             },

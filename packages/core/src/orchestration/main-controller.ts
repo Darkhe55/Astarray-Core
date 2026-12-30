@@ -11,7 +11,10 @@ import type { AgentIdentityProfile } from "./agent-identity-profile.js";
 import { resolveDelegatedToolScope } from "./delegated-tool-scope.js";
 import type { DelegatedThinkingIntensity } from "./delegated-tool-scope.js";
 import { toolNamesAllowedByDefault } from "./permission-tool-mapping.js";
-import { evaluateSubordinateDispatchConsistency } from "./subordinate-dispatch-gate.js";
+import {
+  evaluateSubordinateDispatchConsistency,
+  SUBORDINATE_DISPATCH_GATE_READ_FAILED_REASON,
+} from "./subordinate-dispatch-gate.js";
 import {
   buildMainAgentToolDescriptors,
   createMainAgentToolPort,
@@ -701,6 +704,8 @@ export interface MainControllerOptions {
       text: string;
       /** 当前主回合任务工作区根（宿主内部传递，非模型参数）。 */
       workspaceRootPath?: string;
+      /** 发送方当前主回合 mission 标识（宿主内部传递，供收件箱委派挂父子关系）。 */
+      parentMissionIdentifier?: string;
     }): Promise<{ messageIdentifier: string }>;
     sendCrossProjectMessage?(input: {
       fromAgentInstanceIdentifier: string;
@@ -3589,17 +3594,56 @@ export class MainController {
     if (historyStore === undefined || historyStore === null) {
       return { isAllowed: true, reason: null };
     }
-    const history = await historyStore.read(missionId).catch(() => null);
-    if (history === null || history.kind !== "valid") {
+    let history: Awaited<ReturnType<typeof historyStore.read>>;
+    try {
+      history = await historyStore.read(missionId);
+    } catch (error) {
+      this.recordSubordinateGateReadFailure(
+        missionId,
+        error instanceof Error ? error.message : String(error),
+      );
+      return { isAllowed: false, reason: SUBORDINATE_DISPATCH_GATE_READ_FAILED_REASON };
+    }
+    if (history.kind === "absent") {
       return { isAllowed: true, reason: null };
     }
-    const toolEvents: Array<{ toolName: string; result: string }> = [];
+    if (history.kind !== "valid") {
+      this.recordSubordinateGateReadFailure(missionId, `run-history kind=${history.kind}`);
+      return { isAllowed: false, reason: SUBORDINATE_DISPATCH_GATE_READ_FAILED_REASON };
+    }
+    const toolEvents: Array<{
+      toolName: string;
+      result: string;
+      outputText?: string;
+      argumentsJson?: string;
+    }> = [];
+    let replyText: string | undefined;
     for (const event of history.document.segments.flatMap((segment) => segment.events)) {
+      if (event.kind === "model-note") {
+        try {
+          const note = JSON.parse(event.payloadJson) as { text?: unknown };
+          if (typeof note.text === "string") replyText = note.text;
+        } catch {
+          // 跳过非 JSON 备注
+        }
+        continue;
+      }
       if (event.kind !== "tool-call") continue;
       try {
-        const payload = JSON.parse(event.payloadJson) as { toolName?: unknown };
+        const payload = JSON.parse(event.payloadJson) as {
+          toolName?: unknown;
+          outputText?: unknown;
+          argumentsJson?: unknown;
+        };
         if (typeof payload.toolName === "string") {
-          toolEvents.push({ toolName: payload.toolName, result: "success" });
+          toolEvents.push({
+            toolName: payload.toolName,
+            result: "success",
+            ...(typeof payload.outputText === "string" ? { outputText: payload.outputText } : {}),
+            ...(typeof payload.argumentsJson === "string"
+              ? { argumentsJson: payload.argumentsJson }
+              : {}),
+          });
         }
       } catch {
         continue;
@@ -3607,9 +3651,20 @@ export class MainController {
     }
     const verdict = evaluateSubordinateDispatchConsistency({
       toolEvents,
-      hasDispatchedGroups: false,
+      ...(replyText === undefined ? {} : { replyText }),
     });
     return { isAllowed: verdict.isAllowed, reason: verdict.reason };
+  }
+
+  private recordSubordinateGateReadFailure(missionId: string, detail: string): void {
+    void this.appendDelegationLifecycleNote(
+      missionId,
+      `[完成门禁] ${SUBORDINATE_DISPATCH_GATE_READ_FAILED_REASON}：${detail.slice(0, 120)}`,
+    ).catch(() => undefined);
+    this.options.streamOutput(
+      missionId,
+      `[完成门禁] ${SUBORDINATE_DISPATCH_GATE_READ_FAILED_REASON}，拒绝判 done。`,
+    );
   }
 
   /**
@@ -3639,7 +3694,13 @@ export class MainController {
         status = "blocked";
       }
       const subordinateGate = await this.evaluateSubordinateDispatchMissionGate(missionId).catch(
-        () => ({ isAllowed: true, reason: null }),
+        () => {
+          this.recordSubordinateGateReadFailure(missionId, "门禁执行异常");
+          return {
+            isAllowed: false as const,
+            reason: SUBORDINATE_DISPATCH_GATE_READ_FAILED_REASON as string | null,
+          };
+        },
       );
       if (!subordinateGate.isAllowed && subordinateGate.reason !== null) {
         await this.appendDelegationLifecycleNote(
@@ -6445,7 +6506,13 @@ export class MainController {
       },
     });
     const subordinateGate = await this.evaluateSubordinateDispatchMissionGate(missionId).catch(
-      () => ({ isAllowed: true as const, reason: null }),
+      () => {
+        this.recordSubordinateGateReadFailure(missionId, "门禁执行异常");
+        return {
+          isAllowed: false as const,
+          reason: SUBORDINATE_DISPATCH_GATE_READ_FAILED_REASON as string | null,
+        };
+      },
     );
     return {
       isAllowed: decision.isAllowed && subordinateGate.isAllowed,
@@ -7516,6 +7583,8 @@ export class MainController {
       readonly toolName: string;
       readonly result: "success" | "error";
       readonly outputSummary: string;
+      readonly argumentsJson?: string;
+      readonly outputText?: string;
     }>;
   }> {
     const isLengthTruncationText = (text: string): boolean =>
@@ -7550,6 +7619,8 @@ export class MainController {
       toolName: string;
       result: "success" | "error";
       outputSummary: string;
+      argumentsJson?: string;
+      outputText?: string;
     }> = [];
     const toolNamesByCallId = new Map<string, string>();
     let completionError: unknown = null;
@@ -7582,6 +7653,8 @@ export class MainController {
             toolName: toolNamesByCallId.get(event.callId) ?? "unknown-tool",
             result: event.result,
             outputSummary: event.outputSummary,
+            ...(event.argumentsJson === undefined ? {} : { argumentsJson: event.argumentsJson }),
+            ...(event.outputText === undefined ? {} : { outputText: event.outputText }),
           });
         }
       }
@@ -7734,6 +7807,8 @@ export class MainController {
       readonly toolName: string;
       readonly result: "success" | "error";
       readonly outputSummary: string;
+      readonly argumentsJson?: string;
+      readonly outputText?: string;
     }>;
   }> {
     /**
@@ -7787,6 +7862,10 @@ export class MainController {
                       ...(identityInput.workspaceRootPath === undefined
                         ? {}
                         : { workspaceRootPath: identityInput.workspaceRootPath }),
+                      // 发送方主回合 mission 标识同样只由宿主注入，供收件箱委派登记父子关系。
+                      ...(identityInput.missionId === undefined
+                        ? {}
+                        : { parentMissionIdentifier: identityInput.missionId }),
                     }),
                 }),
             ...(tooling.sendCrossProjectMessage === undefined
