@@ -106,7 +106,12 @@ import type { WorkspaceRootFacetHost } from "./workspace-root-facet.js";
 import { AgentProfileFacet } from "./agent-profile-facet.js";
 import type { AgentProfileFacetHost } from "./agent-profile-facet.js";
 
-export type FacetAssemblyHost = AgentDirectFacetHost & AgentMemoryFacetHost & AuthoritativeResultFacetHost & ClarificationFacetHost & CollaborationFacetHost & CompletionSummaryFacetHost & ContextFacetHost & ConversationFacetHost & CrossProjectFacetHost & DecisionFacetHost & DispatchFacetHost & EnvironmentFacetHost & EscalationFacetHost & ExplicitCommandFacetHost & GoalFacetHost & GuidanceFacetHost & GuidanceRecordFacetHost & InboxFacetHost & IngressFacetHost & InstructionFacetHost & LongRunReportFacetHost & MainAgentFacetHost & MissionFacetHost & MissionTaskFacetHost & OpsFacetHost & PendingItemsFacetHost & PermissionAskFacetHost & PermissionFacetHost & ProcessExecutionFacetHost & ProjectLocationFacetHost & RecoveryFacetHost & RuntimeDiagnosticsFacetHost & ScopeAuthorizationFacetHost & ScopedPermissionFacetHost & ScopedSettingsFacetHost & SettingsFacetHost & ShutdownFacetHost & SubmissionFacetHost & SummaryFacetHost & ToolPackageFacetHost & WebSearchFacetHost & TaskStatusMonitorFacetHost & InstructionWindowDispatchFacetHost & MissionSubmissionFacetHost & MissionHistoryFacetHost & WorkspaceRootFacetHost & AgentProfileFacetHost;
+import { ControllerForwardingFacet } from "./controller-forwarding-facet.js";
+import type { ControllerForwardingFacetHost } from "./controller-forwarding-facet.js";
+import { MissionControlFacet } from "./mission-control-facet.js";
+import type { MissionControlFacetHost } from "./mission-control-facet.js";
+
+export type FacetAssemblyHost = AgentDirectFacetHost & AgentMemoryFacetHost & AuthoritativeResultFacetHost & ClarificationFacetHost & CollaborationFacetHost & CompletionSummaryFacetHost & ContextFacetHost & ConversationFacetHost & CrossProjectFacetHost & DecisionFacetHost & DispatchFacetHost & EnvironmentFacetHost & EscalationFacetHost & ExplicitCommandFacetHost & GoalFacetHost & GuidanceFacetHost & GuidanceRecordFacetHost & InboxFacetHost & IngressFacetHost & InstructionFacetHost & LongRunReportFacetHost & MainAgentFacetHost & MissionFacetHost & MissionTaskFacetHost & OpsFacetHost & PendingItemsFacetHost & PermissionAskFacetHost & PermissionFacetHost & ProcessExecutionFacetHost & ProjectLocationFacetHost & RecoveryFacetHost & RuntimeDiagnosticsFacetHost & ScopeAuthorizationFacetHost & ScopedPermissionFacetHost & ScopedSettingsFacetHost & SettingsFacetHost & ShutdownFacetHost & SubmissionFacetHost & SummaryFacetHost & ToolPackageFacetHost & WebSearchFacetHost & TaskStatusMonitorFacetHost & InstructionWindowDispatchFacetHost & MissionSubmissionFacetHost & MissionHistoryFacetHost & WorkspaceRootFacetHost & AgentProfileFacetHost & ControllerForwardingFacetHost & MissionControlFacetHost;
 
 export class FacetAssembly {
   constructor(private readonly host: FacetAssemblyHost) {}
@@ -485,5 +490,21 @@ export class FacetAssembly {
       this.agentProfileFacetInstance = new AgentProfileFacet(this.host);
     }
     return this.agentProfileFacetInstance;
+  }
+
+  private controllerForwardingFacetInstance: ControllerForwardingFacet | null = null;
+  createControllerForwardingFacet(): ControllerForwardingFacet {
+    if (this.controllerForwardingFacetInstance === null) {
+      this.controllerForwardingFacetInstance = new ControllerForwardingFacet(this.host);
+    }
+    return this.controllerForwardingFacetInstance;
+  }
+
+  private missionControlFacetInstance: MissionControlFacet | null = null;
+  createMissionControlFacet(): MissionControlFacet {
+    if (this.missionControlFacetInstance === null) {
+      this.missionControlFacetInstance = new MissionControlFacet(this.host);
+    }
+    return this.missionControlFacetInstance;
   }
 }

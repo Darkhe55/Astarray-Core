@@ -3272,11 +3272,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     argumentsJson: string,
     nowUnixSeconds: number,
   ): Promise<void> {
-    return this.runtime.controller.grantSessionAuthorization(
-      toolName,
-      argumentsJson,
-      nowUnixSeconds,
-    );
+    return await this.facets.createControllerForwardingFacet().grantSessionAuthorization(toolName, argumentsJson, nowUnixSeconds);
   }
 
   /**
@@ -3349,8 +3345,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       | { readonly kind: "custom"; readonly permissionProfileId: string };
     readonly expectedRevision: number;
   }): Promise<{ permissionProfileId: string; revision: number }> {
-    this.assertOpen();
-    return this.runtime.controller.resetPermissionProfile(input);
+    return await this.facets.createControllerForwardingFacet().resetPermissionProfile(input);
   }
 
   /** B6R-04b：删除自定义权限组（内置/当前使用组由控制器拒绝）。 */
@@ -3375,8 +3370,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       actionToolMappings: Array<{ toolName: string; actions: string[] }>;
     }>
   > {
-    this.assertOpen();
-    return this.runtime.controller.listPermissionCapabilities();
+    return await this.facets.createControllerForwardingFacet().listPermissionCapabilities();
   }
 
   /** 读取权限组明细（内置组只读）。 */
@@ -3392,8 +3386,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     toolDecisions: Record<string, "allow" | "ask" | "deny">;
     fallbackDecision: "allow" | "ask" | "deny";
   }> {
-    this.assertOpen();
-    return this.runtime.controller.readPermissionProfile(input);
+    return await this.facets.createControllerForwardingFacet().readPermissionProfile(input);
   }
 
   /** 自定义组逐项更新（内置组拒绝）。 */
@@ -3572,8 +3565,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     declaredDependencies: string[];
     permissionRequirements: string[];
   }): Promise<void> {
-    this.assertOpen();
-    await this.runtime.toolPackageLifecycleService.install(registration);
+    return await this.facets.createMissionControlFacet().registerToolPackageVersion(registration);
   }
 
   /** GUI-03-05：项目锁定/启用/升级/回退/停用。 */
@@ -3630,8 +3622,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     readonly context: DelegationValidationContext;
     readonly currentInFlightMessages: number;
   }): Promise<void> {
-    this.assertOpen();
-    this.runtime.controller.assertCommunicationDelegationDeliverable(input);
+    return await this.facets.createControllerForwardingFacet().assertDelegatedCommunicationDeliverable(input);
   }
 
   /**
@@ -3727,8 +3718,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     location: string;
     contentDigest?: string | null;
   }): Promise<ArtifactRecord> {
-    this.assertOpen();
-    return this.runtime.artifactRecordStore.register(input);
+    return await this.facets.createMissionControlFacet().registerArtifact(input);
   }
 
   /** GUI-03-06：更新成果核验状态。 */
@@ -3754,11 +3744,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     configurationId?: string;
     expectedRevision: number;
   }): Promise<ModelBindingDocument> {
-    this.assertOpen();
-    return this.runtime.agentModelBindingStore.setBinding({
-      ...input,
-      updatedByUserId: "authenticated-user",
-    });
+    return await this.facets.createMissionControlFacet().setAgentModelBinding(input);
   }
 
   /** GUI-03 / 方案 A：清除某个作用域的绑定（恢复继承）。 */
@@ -5140,12 +5126,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     readonly reasonCode: string;
     readonly reason: string;
   }> {
-    this.assertOpen();
-    return this.runtime.rewireMissionTaskDependencies(
-      missionIdentifier,
-      taskIdentifier,
-      dependsOn,
-    );
+    return this.facets.createMissionControlFacet().rewireMissionTaskDependencies(missionIdentifier, taskIdentifier, dependsOn);
   }
   /**
    * R130：安全点注入任务（只追加，不改已有依赖；仅同进程）。
@@ -5190,12 +5171,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     readonly reasonCode: string;
     readonly reason: string;
   }> {
-    this.assertOpen();
-    return this.runtime.reviseMissionTask(
-      missionIdentifier,
-      taskIdentifier,
-      patch,
-    );
+    return this.facets.createMissionControlFacet().reviseMissionTask(missionIdentifier, taskIdentifier, patch);
   }
   dispatchMissionTask(
     missionIdentifier: string,
@@ -5206,8 +5182,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     readonly reasonCode: string;
     readonly reason: string;
   } {
-    this.assertOpen();
-    return this.runtime.dispatchMissionTask(missionIdentifier, taskIdentifier, options);
+    return this.facets.createMissionControlFacet().dispatchMissionTask(missionIdentifier, taskIdentifier, options);
   }
   /**
    * COORD-01-03 §3：可选 `stableMessageIdentifier` 让**重投不重复入队**。
@@ -5336,8 +5311,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     /** ALIGN-01-03：创建者（派生关系；宿主注入，用于主 Agent 管理派生序列）。 */
     readonly createdByAgentInstanceId?: string | null;
   }): void {
-    this.assertOpen();
-    this.runtime.registerAgentIdentity(input);
+    return this.facets.createMissionControlFacet().registerAgentIdentity(input);
   }
 
   /** R91：任命执行/测试/验收（复用既有门禁规则；不复制判定）。 */
@@ -5353,8 +5327,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     readonly acceptanceAgentInstanceIdentifier: string;
     readonly allowsSharedTestAndAcceptance?: boolean;
   }): { readonly appointmentIdentifier: string } {
-    this.assertOpen();
-    return this.runtime.appointIndependentReview(input);
+    return this.facets.createMissionControlFacet().appointIndependentReview(input);
   }
 
   /** R91：记录独立验收裁决（写入完成裁决存储；证据不得全是自报）。 */
@@ -5371,8 +5344,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
       readonly createdAtIso?: string;
     };
   }): Promise<void> {
-    this.assertOpen();
-    return this.runtime.recordIndependentVerdict(input);
+    return this.facets.createMissionControlFacet().recordIndependentVerdict(input);
   }
   async queryMissionRawStatus(missionIdentifier: string): Promise<string> {
     return await this.facets.createMissionFacet().queryMissionRawStatus(missionIdentifier);
@@ -6255,12 +6227,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     elevatedDecision: "allow" | "ask";
     expiresAtIso: string | null;
   }): Promise<{ elevationId: string; originalDecision: string; elevatedDecision: string }> {
-    this.assertOpen();
-    return this.runtime.controller.createSessionElevation({
-      ...input,
-      userDecisionReference: "authenticated-user",
-      currentSessionPermissionRevision: 1,
-    });
+    return await this.facets.createControllerForwardingFacet().createSessionElevation(input);
   }
   /** GUI-03-03：撤销单条会话临时权限提升。 */
   async revokeSessionElevation(input: {

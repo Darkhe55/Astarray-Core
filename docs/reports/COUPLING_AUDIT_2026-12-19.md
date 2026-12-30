@@ -356,7 +356,17 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   facade getter 属性与旧字段移除；动态 import 路径改为 ../orchestration/...）；
   FacetAssembly 增 createAgentProfileFacet；`public-sdk.ts` 7,387 → 7,334 行（−53）；
   验证：typecheck 0、verify:decoupling-imports 通过、8 个相关测试文件 34 tests 通过。
+- 第 31 刀（2026-12-30，按 runtime 分组清理薄转发方法）：
+  新 `controller-forwarding-facet.ts`（ControllerForwardingFacet）：listPermissionCapabilities / readPermissionProfile /
+  resetPermissionProfile / createSessionElevation / assertDelegatedCommunicationDeliverable / grantSessionAuthorization
+  （host：assertOpen + MainController）；新 `mission-control-facet.ts`（MissionControlFacet）：rewireMissionTaskDependencies /
+  reviseMissionTask / recordIndependentVerdict / appointIndependentReview / dispatchMissionTask / registerAgentIdentity /
+  setAgentModelBinding / registerArtifact / registerToolPackageVersion（host runtime 成员类型直接用各自 facet 方法的
+  Parameters/ReturnType 推导，与原 facade 直接转发一致；FacetAssembly 宿主交集新增两接口，但合并对象无需新增属性——
+  runtime: this.runtime 与 assertOpen 已覆盖）；FacetAssembly 增两个工厂；`public-sdk.ts` 7,334 → 7,301 行（−33）；
+  验证：typecheck 0、verify:decoupling-imports 通过、8 个相关测试文件 43 tests 通过。
 - 下一刀候选：
+
 
 
 
