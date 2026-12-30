@@ -16,6 +16,39 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import { writeAtomicJson } from "../infra/atomic-json.js";
+import {
+  assertAccessTargetMatchesDeclaredResource,
+  assertCrossProjectAccessTargetIsAuthorized,
+  isPathWithinDirectory,
+  resolveCanonicalPathWithNearestExistingAncestor,
+} from "./cross-project-access-guard.js";
+export { assertCrossProjectAccessTargetIsAuthorized } from "./cross-project-access-guard.js";
+import {
+  evaluateEffectiveCrossProjectPermission,
+  summarizeCopyReceipts,
+} from "./cross-project-permission-rules.js";
+import type {
+  CopyReceiptSummary,
+  CopyReceiptSummaryEntry,
+  CopyReceiptSummaryFilter,
+  CrossProjectOperationKind,
+  CrossProjectPermissionDecision,
+  CrossProjectPermissionEvaluation,
+  CrossProjectPathScope,
+} from "./cross-project-permission-rules.js";
+export {
+  evaluateEffectiveCrossProjectPermission,
+  summarizeCopyReceipts,
+} from "./cross-project-permission-rules.js";
+export type {
+  CopyReceiptSummary,
+  CopyReceiptSummaryEntry,
+  CopyReceiptSummaryFilter,
+  CrossProjectOperationKind,
+  CrossProjectPermissionDecision,
+  CrossProjectPermissionEvaluation,
+  CrossProjectPathScope,
+} from "./cross-project-permission-rules.js";
 
 export interface CrossProjectResourceScope {
   /** 允许的路径前缀（相对项目根）。 */
@@ -26,7 +59,7 @@ export interface CrossProjectResourceScope {
   isDynamicSharedDirectory: boolean;
 }
 
-export type CrossProjectOperationKind = "read" | "import-copy";
+
 
 /**
  * 授权范围与**真实访问对象**的绑定守卫（2026-10-13，安全修复）。
@@ -40,161 +73,9 @@ export type CrossProjectOperationKind = "read" | "import-copy";
  * 并拒绝一切逃出项目根的解析结果（`..` 穿越）。缺根或缺绝对路径 ⇒ **fail-closed 拒绝**
  * （"不能证明是同一个文件"不等于"是同一个文件"）。
  */
-async function assertAccessTargetMatchesDeclaredResource(input: {
-  projectRootPath: string | undefined;
-  relativeResourcePath: string;
-  absoluteResourcePath: string | undefined;
-  /**
-   * 授权范围前缀（相对项目根）。给出时**额外**要求真实访问对象落在这些范围内。
-   *
-   * 为什么必须校验它（2026-10-13 实测教训）：只比较"真实对象 vs 声明路径解析结果"时，
-   * 若声明路径本身含 `..`（如 `docs/../sibling.md`），两者会**同时**指向那个越界文件，
-   * 于是比较"通过"——而该文件其实在授权范围 `docs/` **之外**。
-   * 范围前缀是**授权**给的，必须按同一个根解析后一并校验。
-   */
-  scopePathPrefixes?: string[];
-  label: string;
-}): Promise<
-  { isAllowed: true; resolvedAbsolutePath: string } | { isAllowed: false; detail: string }
-> {
-  if (input.projectRootPath === undefined || input.projectRootPath === "") {
-    return {
-      isAllowed: false,
-      detail:
-        `${input.label}缺少项目根（projectRootPath）：无法证明真实访问对象与授权范围是同一个文件，` +
-        "已 fail-closed 拒绝（不触达资源）",
-    };
-  }
-  if (input.absoluteResourcePath === undefined || input.absoluteResourcePath === "") {
-    return {
-      isAllowed: false,
-      detail: `${input.label}缺少绝对路径：无法真实访问（不伪装已执行）`,
-    };
-  }
 
-  // 项目根可能尚不存在（导入会新建目标项目根）：用"最近存在祖先"解析，避免误拒正常导入。
-  const canonicalProjectRootPath = await resolveCanonicalPathWithNearestExistingAncestor(
-    input.projectRootPath,
-  );
-  if (canonicalProjectRootPath === null) {
-    return {
-      isAllowed: false,
-      detail: `${input.label}项目根不可解析：${input.projectRootPath}`,
-    };
-  }
 
-  const expectedAbsolutePath = path.resolve(canonicalProjectRootPath, input.relativeResourcePath);
-  if (!isPathWithinDirectory(canonicalProjectRootPath, expectedAbsolutePath)) {
-    return {
-      isAllowed: false,
-      detail:
-        `${input.label}声明路径逃出项目根（path-escape-attempt）：` +
-        `${input.relativeResourcePath} → ${expectedAbsolutePath}`,
-    };
-  }
 
-  const canonicalActualPath = path.resolve(input.absoluteResourcePath);
-
-  /**
-   * 顺序很关键（2026-10-13 实测）：**先**用词法（不触盘）校验"真实访问对象是否落在
-   * 授权范围内"，**再**做容忍符号链接的 realpath 比对。否则在比对那一步会 realpath
-   * 到那个越界文件本身（即"为了拒绝而先读它"），构成 TOCTOU 式越界触达。
-   */
-  const scopePathPrefixes = input.scopePathPrefixes ?? [];
-  if (scopePathPrefixes.length > 0) {
-    const isWithinSomeAuthorizedScope = scopePathPrefixes.some((prefix) => {
-      const scopeAbsolutePath = path.resolve(canonicalProjectRootPath, prefix.replace(/\/$/, ""));
-      return isPathWithinDirectory(scopeAbsolutePath, canonicalActualPath);
-    });
-    if (!isWithinSomeAuthorizedScope) {
-      return {
-        isAllowed: false,
-        detail:
-          `${input.label}真实访问对象不在授权范围内（access-target-outside-scope）：` +
-          `${canonicalActualPath}（授权范围 ${scopePathPrefixes.join(", ")}）`,
-      };
-    }
-  }
-
-  // 词法一致即可放行（调用方通常正是这样构造的）；
-  // 否则再用 realpath 比对一次，容忍项目根或目标为符号链接的情形。
-  if (canonicalActualPath !== expectedAbsolutePath) {
-    let realExpectedPath: string | null;
-    try {
-      realExpectedPath = await fs.realpath(expectedAbsolutePath);
-    } catch {
-      /**
-       * 被声明路径解析出的文件**尚不存在**是正常情况（副本导入的目标本来就要新建）。
-       * 此时不能仅因"realpath 失败"就拒绝；改做"完整规范路径"比对（见下）。
-       */
-      realExpectedPath = null;
-    }
-
-    if (realExpectedPath === null) {
-      const expectedParentPath = path.dirname(expectedAbsolutePath);
-      // 父目录也可能尚不存在（导入会新建）：同样用"最近存在祖先"解析。
-      const realExpectedParentPath =
-        await resolveCanonicalPathWithNearestExistingAncestor(expectedParentPath);
-      if (realExpectedParentPath === null) {
-        return {
-          isAllowed: false,
-          detail: `${input.label}被声明路径不可解析：${expectedParentPath}`,
-        };
-      }
-      /**
-       * 关键（2026-10-13 实测）：目标尚不存在时，**不能只比父目录** ——
-       * 同一目录下的**另一个文件名**（如声明 docs/copy.md 却写 docs/other.md）
-       * 父目录完全相同，只比父目录会放行，等于漏掉"目标被换名"这一类越权。
-       * 故比较**完整规范路径**：实际路径按"最近存在祖先"规范化后，必须等于
-       * "规范父目录 + 声明文件名"。
-       */
-      const canonicalizedActualPath =
-        (await resolveCanonicalPathWithNearestExistingAncestor(canonicalActualPath)) ??
-        canonicalActualPath;
-      const expectedCanonicalTargetPath = path.join(
-        realExpectedParentPath,
-        path.basename(expectedAbsolutePath),
-      );
-      if (canonicalizedActualPath !== expectedCanonicalTargetPath) {
-        return {
-          isAllowed: false,
-          detail:
-            `${input.label}真实访问对象与被授权对象不是同一个文件（access-target-mismatch）：` +
-            `声明 ${input.relativeResourcePath} ⇒ ${expectedCanonicalTargetPath}，实际 ${canonicalizedActualPath}`,
-        };
-      }
-      return { isAllowed: true, resolvedAbsolutePath: canonicalizedActualPath };
-    }
-
-    let realActualPath: string;
-    try {
-      realActualPath = await fs.realpath(canonicalActualPath);
-    } catch {
-      return {
-        isAllowed: false,
-        detail: `${input.label}真实访问对象不存在：${canonicalActualPath}`,
-      };
-    }
-    if (realActualPath !== realExpectedPath) {
-      return {
-        isAllowed: false,
-        detail:
-          `${input.label}真实访问对象与被授权对象不是同一个文件（access-target-mismatch）：` +
-          `声明 ${input.relativeResourcePath} ⇒ ${expectedAbsolutePath}，实际 ${canonicalActualPath}`,
-      };
-    }
-  }
-
-  return { isAllowed: true, resolvedAbsolutePath: canonicalActualPath };
-}
-
-function isPathWithinDirectory(directoryPath: string, candidatePath: string): boolean {
-  const relativePath = path.relative(directoryPath, candidatePath);
-  return (
-    relativePath === "" ||
-    (!relativePath.startsWith("..") && !path.isAbsolute(relativePath))
-  );
-}
 
 /**
  * 解析一个**可能尚不存在**的目标的规范绝对路径（2026-10-13 实测教训）。
@@ -206,25 +87,7 @@ function isPathWithinDirectory(directoryPath: string, candidatePath: string): bo
  * 做法：沿祖先链找到**最近存在的祖先**并 realpath 它，再把剩余尚未存在的路径段
  * 原样拼回。既保留符号链接容忍，又不要求目标预先存在。
  */
-async function resolveCanonicalPathWithNearestExistingAncestor(
-  targetPath: string,
-): Promise<string | null> {
-  const pendingSegments: string[] = [];
-  let currentPath = path.resolve(targetPath);
-  for (;;) {
-    try {
-      const canonicalAncestorPath = await fs.realpath(currentPath);
-      return path.join(canonicalAncestorPath, ...pendingSegments.reverse());
-    } catch {
-      const parentPath = path.dirname(currentPath);
-      if (parentPath === currentPath) {
-        return null;
-      }
-      pendingSegments.push(path.basename(currentPath));
-      currentPath = parentPath;
-    }
-  }
-}
+
 
 /**
  * 供**入口层在自身做任何 I/O 之前**先自证"要访问的对象确实是被授权的那个文件"。
@@ -232,23 +95,7 @@ async function resolveCanonicalPathWithNearestExistingAncestor(
  * 为什么需要它：SDK 入口在调用 `importCopy` 之前会先读来源算内容哈希 ——
  * 若不先校验，这次前置读取本身就是一次**绕过授权范围**的读（"先读后判"）。
  */
-export async function assertCrossProjectAccessTargetIsAuthorized(input: {
-  projectRootPath: string | undefined;
-  relativeResourcePath: string;
-  absoluteResourcePath: string | undefined;
-  scopePathPrefixes?: string[];
-  label?: string;
-}): Promise<
-  { isAllowed: true; resolvedAbsolutePath: string } | { isAllowed: false; detail: string }
-> {
-  return assertAccessTargetMatchesDeclaredResource({
-    projectRootPath: input.projectRootPath,
-    relativeResourcePath: input.relativeResourcePath,
-    absoluteResourcePath: input.absoluteResourcePath,
-    scopePathPrefixes: input.scopePathPrefixes,
-    label: input.label ?? "跨项目访问：",
-  });
-}
+
 
 
 export interface CrossProjectAuthorizationRecord {
@@ -1480,33 +1327,13 @@ export class CrossProjectTransferService {
 }
 
 /** 路径前缀范围（来源可导出 / 目标可接收 / 接收个体权限）。 */
-export interface CrossProjectPathScope {
-  pathPrefixes: string[];
-}
 
-export type CrossProjectPermissionDecision =
-  | "allow-by-intersection"
-  | "allow-by-preset-shared-scope"
-  | "deny-wins"
-  | "deny-out-of-preset-shared-scope"
-  | "deny-target-does-not-receive"
-  | "deny-outside-source-export"
-  | "deny-outside-receiving-agent-permission"
-  | "deny-ponder-readonly-only"
-  | "ask-user";
 
-export interface CrossProjectPermissionEvaluation {
-  decision: CrossProjectPermissionDecision;
-  isAllowed: boolean;
-  isHumanDecisionRequired: boolean;
-  detail: string;
-}
 
-function isPathWithinScope(scope: CrossProjectPathScope, resourcePath: string): boolean {
-  return scope.pathPrefixes.some(
-    (prefix) => resourcePath === prefix.replace(/\/$/, "") || resourcePath.startsWith(prefix),
-  );
-}
+
+
+
+
 
 /**
  * 有效跨项目授权判定（PROJECT-01-04 / 卡内 §4）。
@@ -1520,129 +1347,14 @@ function isPathWithinScope(scope: CrossProjectPathScope, resourcePath: string): 
  * 注意：**"可配置权限默认 allow"不自动创建项目间共享关系** ——
  * 目标侧未声明可接收范围（空）即视为不接收，不因默认 allow 放行。
  */
-export function evaluateEffectiveCrossProjectPermission(input: {
-  sourceExportScope: CrossProjectPathScope;
-  targetReceiveScope: CrossProjectPathScope;
-  receivingAgentPermissionScope: CrossProjectPathScope;
-  requestedResourcePath: string;
-  mode: "ponder" | "assist" | "devolve";
-  requestedOperationKind?: CrossProjectOperationKind;
-  explicitDenyScopes?: CrossProjectPathScope[];
-  requestedResourceIsDenied?: boolean;
-  hasUserPresetDelegation?: boolean;
-}): CrossProjectPermissionEvaluation {
-  // 1) deny 优先
-  if (input.requestedResourceIsDenied === true) {
-    return {
-      decision: "deny-wins",
-      isAllowed: false,
-      isHumanDecisionRequired: false,
-      detail: "显式拒绝优先：即使其它侧允许也不放行",
-    };
-  }
 
-  // 2) 思索模式：仅原有只读能力
-  if (input.mode === "ponder" && input.requestedOperationKind === "import-copy") {
-    return {
-      decision: "deny-ponder-readonly-only",
-      isAllowed: false,
-      isHumanDecisionRequired: false,
-      detail: "思索模式：跨项目 grant 不授予写入/执行；导入执行由获准执行层承担",
-    };
-  }
 
-  // 3) 目标侧未声明可接收范围 → 不接收（默认 allow 不等于同意接收）
-  if (input.targetReceiveScope.pathPrefixes.length === 0) {
-    return {
-      decision: "deny-target-does-not-receive",
-      isAllowed: false,
-      isHumanDecisionRequired: false,
-      detail: "目标项目未声明可接收范围：默认 allow 不自动创建项目间共享关系",
-    };
-  }
 
-  // 4) 三集合交集：分别识别是哪一侧挡住，给出**具体原因**
-  const outsideScopes: string[] = [];
-  if (!isPathWithinScope(input.sourceExportScope, input.requestedResourcePath)) {
-    outsideScopes.push("来源可导出范围");
-  }
-  if (!isPathWithinScope(input.targetReceiveScope, input.requestedResourcePath)) {
-    outsideScopes.push("目标可接收范围");
-  }
-  if (!isPathWithinScope(input.receivingAgentPermissionScope, input.requestedResourcePath)) {
-    outsideScopes.push("接收 Agent 当前有效权限");
-  }
 
-  if (outsideScopes.length > 0) {
-    // 放权模式：超出预设共享范围 → **不放行且无需人工介入**
-    if (input.mode === "devolve") {
-      return {
-        decision: "deny-out-of-preset-shared-scope",
-        isAllowed: false,
-        isHumanDecisionRequired: false,
-        detail:
-          "放权模式：超出用户预设共享范围（" + outsideScopes.join("、") + "）→ 不放行",
-      };
-    }
-    // 协同模式：超出范围 → 询问用户（不得自动放行）
-    return {
-      decision: "ask-user",
-      isAllowed: false,
-      isHumanDecisionRequired: true,
-      detail: "超出范围（" + outsideScopes.join("、") + "）：需人工裁决",
-    };
-  }
 
-  // 5) 三集合交集成立：按模式决定是否需人工介入
-  if (input.mode === "assist" && input.hasUserPresetDelegation !== true) {
-    return {
-      decision: "ask-user",
-      isAllowed: false,
-      isHumanDecisionRequired: true,
-      detail: "三集合交集成立，但协同模式未获用户预委托：仍需人工裁决",
-    };
-  }
-  return {
-    decision:
-      input.hasUserPresetDelegation === true ? "allow-by-preset-shared-scope" : "allow-by-intersection",
-    isAllowed: true,
-    isHumanDecisionRequired: false,
-    detail: "有效授权 = 来源可导出 ∩ 目标可接收 ∩ 接收 Agent 权限，三者均通过",
-  };
-}
-
-export interface CopyReceiptSummaryEntry {
-  receiptIdentifier: string;
-  /** 面向人的标签：显式标注"副本"并给出来源项目、revision 与内容哈希。 */
-  displayLabel: string;
-  sourceProjectIdentifier: string;
-  sourceRevision: number;
-  sourceResourcePath: string;
-  targetProjectIdentifier: string;
-  targetResourcePath: string;
-  contentHash: string;
-  /**
-   * 接收该副本的**具体同级个体**（由回执所属授权解析而来）。
-   *
-   * `null` = 该副本未限定接收个体（会话级/上层授权）。
-   * 多同级个体必须可追溯、**不串数据**：按个体过滤时这是唯一依据。
-   */
-  receivingAgentInstanceId: string | null;
-  isCopyOfExternalSource: true;
-  isOriginal: false;
-}
-
-export interface CopyReceiptSummary {
-  receipts: CopyReceiptSummaryEntry[];
-  count: number;
-}
 
 /** 副本摘要过滤条件（与 `cross-project list` 的过滤参数一致）。 */
-export interface CopyReceiptSummaryFilter {
-  sourceProjectIdentifier?: string;
-  targetProjectIdentifier?: string;
-  receivingAgentInstanceId?: string;
-}
+
 
 /**
  * 副本摘要（公开入口）：**人工可分辨副本与原件**。
@@ -1653,75 +1365,4 @@ export interface CopyReceiptSummaryFilter {
  *
  * 只读：仅读已落盘回执与授权，不联网、不写盘。
  */
-export async function summarizeCopyReceipts(input: {
-  store: CrossProjectAuthorizationStore;
-  filter?: CopyReceiptSummaryFilter;
-}): Promise<CopyReceiptSummary> {
-  const receipts = await input.store.listCopyReceipts();
-  const authorizations = await input.store.listAuthorizations({});
-  const receivingAgentByAuthorizationIdentifier = new Map<string, string | null>(
-    authorizations.map((authorization) => [
-      authorization.authorizationIdentifier,
-      authorization.receivingAgentInstanceId ?? null,
-    ]),
-  );
 
-  const filter = input.filter ?? {};
-  const filteredReceipts = receipts
-    .map((receipt) => ({
-      receipt,
-      receivingAgentInstanceId:
-        receivingAgentByAuthorizationIdentifier.get(receipt.authorizationIdentifier) ?? null,
-    }))
-    .filter((entry) => {
-      if (
-        filter.sourceProjectIdentifier !== undefined &&
-        entry.receipt.sourceProjectIdentifier !== filter.sourceProjectIdentifier
-      ) {
-        return false;
-      }
-      if (
-        filter.targetProjectIdentifier !== undefined &&
-        entry.receipt.targetProjectIdentifier !== filter.targetProjectIdentifier
-      ) {
-        return false;
-      }
-      if (
-        filter.receivingAgentInstanceId !== undefined &&
-        entry.receivingAgentInstanceId !== filter.receivingAgentInstanceId
-      ) {
-        return false;
-      }
-      return true;
-    });
-
-  return {
-    count: filteredReceipts.length,
-    receipts: filteredReceipts.map(({ receipt, receivingAgentInstanceId }) => ({
-      receiptIdentifier: receipt.receiptIdentifier,
-      displayLabel:
-        "[副本] " +
-        receipt.sourceProjectIdentifier +
-        "@r" +
-        String(receipt.sourceRevision) +
-        " " +
-        receipt.sourceResourcePath +
-        " → " +
-        receipt.targetProjectIdentifier +
-        ":" +
-        receipt.targetResourcePath +
-        " (" +
-        receipt.contentHash +
-        ")",
-      sourceProjectIdentifier: receipt.sourceProjectIdentifier,
-      sourceRevision: receipt.sourceRevision,
-      sourceResourcePath: receipt.sourceResourcePath,
-      targetProjectIdentifier: receipt.targetProjectIdentifier,
-      targetResourcePath: receipt.targetResourcePath,
-      contentHash: receipt.contentHash,
-      receivingAgentInstanceId,
-      isCopyOfExternalSource: true,
-      isOriginal: false,
-    })),
-  };
-}

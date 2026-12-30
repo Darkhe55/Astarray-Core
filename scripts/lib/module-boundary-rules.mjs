@@ -81,7 +81,6 @@ export const ALLOWED_LARGE_FILES = new Set([
   "tools/temporary-tools.ts",
   "orchestration/mission-orchestrator.ts",
   "tools/builtins.ts",
-  "orchestration/cross-project-authorization-store.ts",
 ]);
 
 /** 存量无 README 目录白名单（新增目录必须带 README.md）。 */

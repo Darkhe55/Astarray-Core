@@ -383,7 +383,20 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   验证：typecheck 0、verify:decoupling-imports 通过（白名单减 2 后仍通过）、8 个相关测试文件 45 tests 通过
   （worker-agent、hierarchy-tool-surface、worker-completion-gate-branches、local-preservation、b9-local-preservation-branches、
   preservation-trigger-branches、public-sdk.test、public-sdk-surface-guard）。
+- 第 34 刀（2026-12-30，继续清理 P1 巨型文件）：`orchestration/cross-project-authorization-store.ts` 1,728 → 1,369 行：
+  新 `cross-project-permission-rules.ts`（261 行）——跨项目权限类型（CrossProjectOperationKind / CrossProjectPathScope /
+  CrossProjectPermissionDecision / CrossProjectPermissionEvaluation / CopyReceiptSummary*）与纯规则
+  evaluateEffectiveCrossProjectPermission、副本摘要 summarizeCopyReceipts（参数改用最小只读端口
+  CopyReceiptAuthorizationStorePort，避免依赖具体 store 类造成循环）；新 `cross-project-access-guard.ts`（204 行）——
+  访问目标守卫 assertAccessTargetMatchesDeclaredResource / isPathWithinDirectory /
+  resolveCanonicalPathWithNearestExistingAncestor / assertCrossProjectAccessTargetIsAuthorized；原文件保留 import + 重导出
+  （权限类型/函数与 assertCrossProjectAccessTargetIsAuthorized），既有导入路径不变；**从 ALLOWED_LARGE_FILES 移除**
+  `orchestration/cross-project-authorization-store.ts`；
+  验证：typecheck 0、verify:decoupling-imports 通过（白名单再减 1）、7 个相关测试文件 45 tests 通过
+  （cross-project-permission-matrix、cross-project-copy-receipt-filter、cross-project-public-entry、
+  b9-cross-project-access-target、collaboration-request-send、public-sdk.test、public-sdk-surface-guard）。
 - 下一刀候选：
+
 
 
 
