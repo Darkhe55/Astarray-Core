@@ -103,7 +103,10 @@ import type { MissionHistoryFacetHost } from "./mission-history-facet.js";
 import { WorkspaceRootFacet } from "./workspace-root-facet.js";
 import type { WorkspaceRootFacetHost } from "./workspace-root-facet.js";
 
-export type FacetAssemblyHost = AgentDirectFacetHost & AgentMemoryFacetHost & AuthoritativeResultFacetHost & ClarificationFacetHost & CollaborationFacetHost & CompletionSummaryFacetHost & ContextFacetHost & ConversationFacetHost & CrossProjectFacetHost & DecisionFacetHost & DispatchFacetHost & EnvironmentFacetHost & EscalationFacetHost & ExplicitCommandFacetHost & GoalFacetHost & GuidanceFacetHost & GuidanceRecordFacetHost & InboxFacetHost & IngressFacetHost & InstructionFacetHost & LongRunReportFacetHost & MainAgentFacetHost & MissionFacetHost & MissionTaskFacetHost & OpsFacetHost & PendingItemsFacetHost & PermissionAskFacetHost & PermissionFacetHost & ProcessExecutionFacetHost & ProjectLocationFacetHost & RecoveryFacetHost & RuntimeDiagnosticsFacetHost & ScopeAuthorizationFacetHost & ScopedPermissionFacetHost & ScopedSettingsFacetHost & SettingsFacetHost & ShutdownFacetHost & SubmissionFacetHost & SummaryFacetHost & ToolPackageFacetHost & WebSearchFacetHost & TaskStatusMonitorFacetHost & InstructionWindowDispatchFacetHost & MissionSubmissionFacetHost & MissionHistoryFacetHost & WorkspaceRootFacetHost;
+import { AgentProfileFacet } from "./agent-profile-facet.js";
+import type { AgentProfileFacetHost } from "./agent-profile-facet.js";
+
+export type FacetAssemblyHost = AgentDirectFacetHost & AgentMemoryFacetHost & AuthoritativeResultFacetHost & ClarificationFacetHost & CollaborationFacetHost & CompletionSummaryFacetHost & ContextFacetHost & ConversationFacetHost & CrossProjectFacetHost & DecisionFacetHost & DispatchFacetHost & EnvironmentFacetHost & EscalationFacetHost & ExplicitCommandFacetHost & GoalFacetHost & GuidanceFacetHost & GuidanceRecordFacetHost & InboxFacetHost & IngressFacetHost & InstructionFacetHost & LongRunReportFacetHost & MainAgentFacetHost & MissionFacetHost & MissionTaskFacetHost & OpsFacetHost & PendingItemsFacetHost & PermissionAskFacetHost & PermissionFacetHost & ProcessExecutionFacetHost & ProjectLocationFacetHost & RecoveryFacetHost & RuntimeDiagnosticsFacetHost & ScopeAuthorizationFacetHost & ScopedPermissionFacetHost & ScopedSettingsFacetHost & SettingsFacetHost & ShutdownFacetHost & SubmissionFacetHost & SummaryFacetHost & ToolPackageFacetHost & WebSearchFacetHost & TaskStatusMonitorFacetHost & InstructionWindowDispatchFacetHost & MissionSubmissionFacetHost & MissionHistoryFacetHost & WorkspaceRootFacetHost & AgentProfileFacetHost;
 
 export class FacetAssembly {
   constructor(private readonly host: FacetAssemblyHost) {}
@@ -474,5 +477,13 @@ export class FacetAssembly {
       this.workspaceRootFacetInstance = new WorkspaceRootFacet(this.host);
     }
     return this.workspaceRootFacetInstance;
+  }
+
+  private agentProfileFacetInstance: AgentProfileFacet | null = null;
+  createAgentProfileFacet(): AgentProfileFacet {
+    if (this.agentProfileFacetInstance === null) {
+      this.agentProfileFacetInstance = new AgentProfileFacet(this.host);
+    }
+    return this.agentProfileFacetInstance;
   }
 }

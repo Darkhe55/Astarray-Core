@@ -16,6 +16,13 @@ export interface ScopedSettingsFacetHost {
         recordedAtIso: string;
         expectedRevision: number;
       }): Promise<ScopedSettingsDocument>;
+      listRecoveryEntries(): Promise<
+        Array<{
+          readonly recordedAtIso: string;
+          readonly reason: string;
+          readonly previous: { readonly revision: number };
+        }>
+      >;
       updateContext(input: {
         scope: "project" | "session";
         identifier: string;
@@ -24,6 +31,11 @@ export interface ScopedSettingsFacetHost {
         updatedByUserId: string;
       }): Promise<ScopedSettingsDocument>;
     };
+    confirmScopedPermissionChange(input: {
+      previewIdentifier: string;
+      fingerprint: string;
+      expectedRevision: number;
+    }): Promise<ScopedSettingsDocument>;
   };
   createPublicError(errorCode: string, message: string): Error;
 }
@@ -65,6 +77,38 @@ async restoreScopedSettingsRecoveryEntry(input: {
     }
     try {
       return await this.host.runtime.scopedSettingsStore.restoreRecoveryEntry(input);
+    } catch (error) {
+      if (error instanceof DomainError) {
+        throw this.host.createPublicError(error.errorCode, error.message);
+      }
+      throw error;
+    }
+  }
+
+async listScopedSettingsRecoveryEntries(): Promise<
+    Array<{
+      recordedAtIso: string;
+      reason: string;
+      previousRevision: number;
+    }>
+  > {
+    this.host.assertOpen();
+    const entries = await this.host.runtime.scopedSettingsStore.listRecoveryEntries();
+    return entries.map((entry) => ({
+      recordedAtIso: entry.recordedAtIso,
+      reason: entry.reason,
+      previousRevision: entry.previous.revision,
+    }));
+  }
+
+async confirmScopedPermissionChange(input: {
+    previewIdentifier: string;
+    fingerprint: string;
+    expectedRevision: number;
+  }): Promise<ScopedSettingsDocument> {
+    this.host.assertOpen();
+    try {
+      return await this.host.runtime.confirmScopedPermissionChange(input);
     } catch (error) {
       if (error instanceof DomainError) {
         throw this.host.createPublicError(error.errorCode, error.message);

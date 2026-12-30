@@ -347,7 +347,17 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   FacetAssembly 增 createMissionHistoryFacet / createWorkspaceRootFacet；`public-sdk.ts` 7,438 → 7,387 行（−51）；
   验证：typecheck 0、verify:decoupling-imports 通过、6 个相关测试文件 38 tests 通过（含 gui-mission-history-reader 经旧路径走兼容重导出、
   public-sdk.test 依赖方向（修正新子门面注释中误写的字面量 ../gui 后通过）、v11-delegation-root-and-boundary、inbox-wake、surface-guard）。
+- 第 30 刀（2026-12-30，批量清理剩余小方法）：
+  `runHistoryPayloadText` → 并入 `instruction-facet.ts`（改为子门面自己的方法；host 成员与 facade getter 属性移除）；
+  `listPendingClarifications` → 并入 `clarification-facet.ts`；`listAgentProfiles` → 新 `agent-profile-facet.ts`（host 仅 stateDirectory）；
+  `listScopedSettingsRecoveryEntries` + `confirmScopedPermissionChange` → 并入 `scoped-settings-facet.ts`（host runtime 增
+  scopedSettingsStore.listRecoveryEntries 与 confirmScopedPermissionChange）；`createRecoveryCenterController` → 并入
+  `recovery-facet.ts`（改为本类方法 + 自有实例字段；host 增 stateDirectory / createPublicError / runtime.processInstanceId；
+  facade getter 属性与旧字段移除；动态 import 路径改为 ../orchestration/...）；
+  FacetAssembly 增 createAgentProfileFacet；`public-sdk.ts` 7,387 → 7,334 行（−53）；
+  验证：typecheck 0、verify:decoupling-imports 通过、8 个相关测试文件 34 tests 通过。
 - 下一刀候选：
+
 
 
 

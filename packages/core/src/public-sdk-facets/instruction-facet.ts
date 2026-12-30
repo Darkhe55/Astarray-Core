@@ -36,7 +36,6 @@ export interface InstructionFacetHost {
     readonly idempotencyKey?: string;
   }): Promise<unknown>;
   userInstructionCounter: number;
-  runHistoryPayloadText(payloadJson: string): string;
   createPublicError(errorCode: string, message: string): Error;
 }
 
@@ -304,7 +303,7 @@ async buildInstructionRecoveryPrompt(record: {
         const events = history.document.segments.flatMap((segment) => segment.events);
         const lastNote = [...events].reverse().find((event) => event.kind === "model-note");
         if (lastNote !== undefined) {
-          const text = this.host.runHistoryPayloadText(lastNote.payloadJson).trim();
+          const text = this.runHistoryPayloadText(lastNote.payloadJson).trim();
           if (text !== "") {
             lines.push("", "上次已产生的回复（可能被截断）：", text.slice(-4000));
           }
@@ -315,7 +314,7 @@ async buildInstructionRecoveryPrompt(record: {
         if (toolEvents.length > 0) {
           lines.push("", "已发起的工具调用（按时间序，后面是结果）：");
           for (const event of toolEvents.slice(-8)) {
-            const detail = this.host.runHistoryPayloadText(event.payloadJson).trim();
+            const detail = this.runHistoryPayloadText(event.payloadJson).trim();
             lines.push("- " + event.kind + "：" + detail.slice(0, 800));
           }
         }
@@ -326,6 +325,19 @@ async buildInstructionRecoveryPrompt(record: {
       "要求：从中断处继续；已成功的工具不要重复执行；缺少授权或无法安全继续时明确说明，不要伪造结果。",
     );
     return lines.join(String.fromCharCode(10));
+  }
+
+runHistoryPayloadText(payloadJson: string): string {
+    try {
+      const payload = JSON.parse(payloadJson) as Record<string, unknown>;
+      for (const key of ["text", "outputText", "failureReason", "summary", "detail"]) {
+        const value = payload[key];
+        if (typeof value === "string" && value !== "") return value;
+      }
+      return payloadJson;
+    } catch {
+      return payloadJson;
+    }
   }
 }
 

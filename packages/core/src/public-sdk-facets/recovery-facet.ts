@@ -8,10 +8,13 @@ import type { RecoveryCenterController } from "../orchestration/recovery-center-
 
 export interface RecoveryFacetHost {
   assertOpen(): void;
-  createRecoveryCenterController(): Promise<RecoveryCenterController>;
+  readonly stateDirectory: string | null;
+  createPublicError(errorCode: string, message: string): Error;
+  readonly runtime: { readonly processInstanceId: string };
 }
 
 export class RecoveryFacet {
+  private recoveryCenterController: RecoveryCenterController | null = null;
   constructor(private readonly host: RecoveryFacetHost) {}
 
 async resumeRecoveredMission(input: {
@@ -51,7 +54,7 @@ async resumeRecoveredMission(input: {
         blockedDecisionItems: [],
       };
     }
-    const controller = await this.host.createRecoveryCenterController();
+    const controller = await this.createRecoveryCenterController();
 
     // 再取只读视图，作为**对账**这道门的依据（不触碰状态）。
     const overview = await controller.listMissions();
@@ -112,5 +115,24 @@ async resumeRecoveredMission(input: {
       requiredReauthorizationTypes: resumeResult.reauthorizationRequiredTypes,
       blockedDecisionItems: resumeResult.blockedDecisionItems.map((item) => item.item),
     };
+  }
+
+async createRecoveryCenterController(): Promise<RecoveryCenterController> {
+    if (this.host.stateDirectory === null) {
+      throw this.host.createPublicError(
+        "recovery-unavailable",
+        "应用未绑定状态目录，无法读取恢复中心",
+      );
+    }
+    if (this.recoveryCenterController === null) {
+      const { RecoveryCenterController } = await import(
+        "../orchestration/recovery-center-controller.js"
+      );
+      this.recoveryCenterController = new RecoveryCenterController({
+        baseDirectory: this.host.stateDirectory,
+        currentProcessInstanceId: this.host.runtime.processInstanceId,
+      });
+    }
+    return this.recoveryCenterController;
   }
 }

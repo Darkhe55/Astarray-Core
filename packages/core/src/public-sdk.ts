@@ -2800,17 +2800,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   /** 恢复 prompt 使用的历史文本：只取常见可读字段，解析失败则原样返回。 */
-  private runHistoryPayloadText(payloadJson: string): string {
-    try {
-      const payload = JSON.parse(payloadJson) as Record<string, unknown>;
-      for (const key of ["text", "outputText", "failureReason", "summary", "detail"]) {
-        const value = payload[key];
-        if (typeof value === "string" && value !== "") return value;
-      }
-      return payloadJson;
-    } catch {
-      return payloadJson;
-    }
+  runHistoryPayloadText(payloadJson: string): string {
+    return this.facets.createInstructionFacet().runHistoryPayloadText(payloadJson);
   }
 
   /**
@@ -3075,7 +3066,6 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
   }
 
   private readonly stateDirectory: string | null;
-  private recoveryCenterController: RecoveryCenterController | null = null;
 
   private readonly sessionStates = new Map<string, PublicSessionState>();
   /** 正在入列唤醒 mission 的收件箱 messageIdentifier（进程内并发去重，防同一消息双建）。 */
@@ -3832,13 +3822,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       previousRevision: number;
     }>
   > {
-    this.assertOpen();
-    const entries = await this.runtime.scopedSettingsStore.listRecoveryEntries();
-    return entries.map((entry) => ({
-      recordedAtIso: entry.recordedAtIso,
-      reason: entry.reason,
-      previousRevision: entry.previous.revision,
-    }));
+    return await this.facets.createScopedSettingsFacet().listScopedSettingsRecoveryEntries();
   }
 
   /** GUI-04-02：把指定历史版本恢复为**新 revision**（需认证用户 + CAS）。 */
@@ -3865,15 +3849,7 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     fingerprint: string;
     expectedRevision: number;
   }): Promise<ScopedSettingsDocument> {
-    this.assertOpen();
-    try {
-      return await this.runtime.confirmScopedPermissionChange(input);
-    } catch (error) {
-      if (error instanceof DomainError) {
-        throw new PublicApplicationError(error.errorCode, error.message);
-      }
-      throw error;
-    }
+    return await this.facets.createScopedSettingsFacet().confirmScopedPermissionChange(input);
   }
   /**
    * GUI-02-03（2026-11-08）：**历史列表与详情**（只读、分页按需）。
@@ -4028,7 +4004,6 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           }
           return error instanceof Error ? error : new Error(String(error));
         },
-        createRecoveryCenterController: async () => await this.createRecoveryCenterController(),
         createSecondaryAgentDirect: async (input) => await this.createSecondaryAgentDirect(input),
         createSession: (input) => this.createSession(input),
         createSettingsWriteRejectedError: (message: string) =>
@@ -4157,7 +4132,6 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
           this.requireTask(taskIdentifier, sessionId),
         resolveProjectWorkspaceRootPath: async (projectIdentifier) =>
           await this.resolveProjectWorkspaceRootPath(projectIdentifier),
-        runHistoryPayloadText: (payloadJson: string) => this.runHistoryPayloadText(payloadJson),
         runMainAgentDecision: async (input) => await this.runMainAgentDecision(input),
         runMainAgentTurnInBackground: async (
           input,
@@ -4736,16 +4710,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
   async listPendingClarifications(
     projectIdentifier: string,
   ): Promise<ReadonlyArray<UserClarificationRequest>> {
-    this.assertOpen();
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError(
-        "clarifications-unavailable",
-        "应用未绑定状态目录，无法读取澄清请求",
-      );
-    }
-    return new UserClarificationStore({ baseDirectory: this.stateDirectory }).listPending(
-      projectIdentifier,
-    );
+    return await this.facets.createClarificationFacet().listPendingClarifications(projectIdentifier);
   }
 
   /** 回答一条澄清请求（候选或自由输入）。记录答案；是否重跑任务由上层决定。 */
@@ -5132,23 +5097,8 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
     return await this.facets.createGuidanceFacet().isTaskCompletionDeclarationStillValid(input);
   }
 
-  private async createRecoveryCenterController(): Promise<RecoveryCenterController> {
-    if (this.stateDirectory === null) {
-      throw new PublicApplicationError(
-        "recovery-unavailable",
-        "应用未绑定状态目录，无法读取恢复中心",
-      );
-    }
-    if (this.recoveryCenterController === null) {
-      const { RecoveryCenterController } = await import(
-        "./orchestration/recovery-center-controller.js"
-      );
-      this.recoveryCenterController = new RecoveryCenterController({
-        baseDirectory: this.stateDirectory,
-        currentProcessInstanceId: this.runtime.processInstanceId,
-      });
-    }
-    return this.recoveryCenterController;
+  async createRecoveryCenterController(): Promise<RecoveryCenterController> {
+    return await this.facets.createRecoveryFacet().createRecoveryCenterController();
   }
 
   /** 按 mission 标识查询权威状态（已迁入 mission-facet）。 */
@@ -5589,10 +5539,7 @@ set longRunReportTimer(value: ReturnType<typeof setInterval> | null) {
       readonly parentAgentInstanceIdentifier: string | null;
     }>
   > {
-    if (this.stateDirectory === null) return [];
-    return await new AgentProfileRegistry({ stateDirectory: this.stateDirectory }).list(
-      projectIdentifier,
-    );
+    return await this.facets.createAgentProfileFacet().listAgentProfiles(projectIdentifier);
   }
 
 /**

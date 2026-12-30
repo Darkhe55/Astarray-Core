@@ -32,4 +32,19 @@ async answerClarification(input: {
       answeredAtIso: new Date().toISOString(),
     });
   }
+
+async listPendingClarifications(
+    projectIdentifier: string,
+  ): Promise<ReadonlyArray<UserClarificationRequest>> {
+    this.host.assertOpen();
+    if (this.host.stateDirectory === null) {
+      throw this.host.createPublicError(
+        "clarifications-unavailable",
+        "应用未绑定状态目录，无法读取澄清请求",
+      );
+    }
+    return new UserClarificationStore({ baseDirectory: this.host.stateDirectory }).listPending(
+      projectIdentifier,
+    );
+  }
 }
