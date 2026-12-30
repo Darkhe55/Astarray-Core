@@ -4172,8 +4172,8 @@ export const MUTATIONS = [
   {
     mutationIdentifier: "sensitive-view01-cli-stream-sink-raw-display",
     targetFile: "packages/tui/src/cli/run-command.ts",
-    find: "      input.writeDisplayText(renderSensitivePlaceholderBadges(text));",
-    replace: "      input.writeDisplayText(text);",
+    find: "    const rendered = renderSensitivePlaceholderBadges(slice);",
+    replace: "    const rendered = slice;",
     testFiles: ["tests/tui/unit/sensitive-view01-cli-reveal.test.ts"],
     expectedFailingTestNames: ["① 留档保持原样占位符，显示渲染成徽标"],
     rationale:

@@ -678,6 +678,17 @@ export type WorkerOutcomeHandler = (
   outcome: WorkerOutcome,
 ) => void | Promise<void>;
 
+/** 无进展/早停纠偏续跑统一上限（沿用既有 2/2 上限，跨任务与跨路径同一口径）。 */
+export const CHECKPOINT_RESUME_ATTEMPT_LIMIT = 2;
+
+/** 出口扫描拒绝 / 供应商内容过滤等策略阻断：重放同一提示词无意义，不进入早停续跑。 */
+function isNonResumablePolicyOrFilterOutcome(outcome: WorkerOutcome): boolean {
+  if (outcome.outcome !== "failure") return false;
+  if (outcome.failureCode === "provider-content-filtered") return true;
+  if (outcome.failureCode === "provider-egress-blocked") return true;
+  return outcome.failureReason.includes("出口扫描");
+}
+
 export class MissionOrchestrator {
   private readonly dagScheduler: DagScheduler;
   private readonly failureCounters = new Map<string, ToolFailureCounter>();
@@ -2143,6 +2154,10 @@ export class MissionOrchestrator {
 
   /** G5（第 233 轮）：每任务的**已续跑次数**（下一增量写入；上限 2，防止无限重试）。 */
   private readonly resumeAttemptsByTask = new Map<string, number>();
+  /** 非早停取消（cancelled）触发的自动重排次数（同样按任务有界）。 */
+  private readonly cancelledRequeueAttemptsByTask = new Map<string, number>();
+  /** mission 内自上次任务成功以来连续发生的无进展重排次数（跨 taskId 累计，成功即清零）。 */
+  private consecutiveMissionNoProgressResumes = 0;
   /**
    * 早停续跑时给下一轮 Worker 的任务级纠偏指令（由上一轮早停观测生成，下轮终结后清除），
    * 避免 releaseTaskBackToPending 后把原任务原样重放。
@@ -2762,14 +2777,20 @@ export class MissionOrchestrator {
      * 两者都属"缺失完成事件"，都必须能续跑（实测：只覆盖 failure 时任务仍是 blocked）。
      * 条件：开关开 + 工具循环**明确上报早停** + 续跑次数 **< 2**。
      */
+    if (outcome.outcome === "success") {
+      this.consecutiveMissionNoProgressResumes = 0;
+    }
     if (
       this.options.isCheckpointResumeEnabled === true &&
       (outcome.outcome === "failure" || outcome.outcome === "ambiguous") &&
+      !isNonResumablePolicyOrFilterOutcome(outcome) &&
       (this.earlyStopObservationsByTask.get(taskId) ?? null) !== null &&
-      (this.resumeAttemptsByTask.get(taskId) ?? 0) < 2
+      (this.resumeAttemptsByTask.get(taskId) ?? 0) < CHECKPOINT_RESUME_ATTEMPT_LIMIT &&
+      this.consecutiveMissionNoProgressResumes < CHECKPOINT_RESUME_ATTEMPT_LIMIT
     ) {
       const nextResumeAttempt = (this.resumeAttemptsByTask.get(taskId) ?? 0) + 1;
       this.resumeAttemptsByTask.set(taskId, nextResumeAttempt);
+      this.consecutiveMissionNoProgressResumes += 1;
       /** R61：早停续跑同样是"返工"（同一任务被再次执行）。 */
       this.reworkedTaskIdentifiers.add(taskId);
       const observation = this.earlyStopObservationsByTask.get(taskId) ?? null;
@@ -2826,7 +2847,7 @@ export class MissionOrchestrator {
       if (
         exhaustedObservation !== null &&
         exhaustedObservation.outcomeDetail.includes("输出被长度截断") &&
-        (this.resumeAttemptsByTask.get(taskId) ?? 0) >= 2
+        (this.resumeAttemptsByTask.get(taskId) ?? 0) >= CHECKPOINT_RESUME_ATTEMPT_LIMIT
       ) {
         const historyStore = this.options.workerFactories.runHistoryStore ?? null;
         if (historyStore !== null) {
@@ -2847,6 +2868,40 @@ export class MissionOrchestrator {
             .catch(() => undefined);
         }
       }
+    }
+    const cancelledRequeueCountForTask =
+      this.cancelledRequeueAttemptsByTask.get(taskId) ?? 0;
+    const observationForExhaustion = this.earlyStopObservationsByTask.get(taskId) ?? null;
+    const resumeCountForExhaustion = this.resumeAttemptsByTask.get(taskId) ?? 0;
+    const isNonProgressOutcome =
+      outcome.outcome === "failure" ||
+      outcome.outcome === "ambiguous" ||
+      outcome.outcome === "cancelled";
+    const isPerTaskEarlyStopExhausted =
+      this.options.isCheckpointResumeEnabled === true &&
+      (outcome.outcome === "failure" || outcome.outcome === "ambiguous") &&
+      observationForExhaustion !== null &&
+      resumeCountForExhaustion >= CHECKPOINT_RESUME_ATTEMPT_LIMIT;
+    const isMissionNoProgressStreakExhausted =
+      isNonProgressOutcome &&
+      !isNonResumablePolicyOrFilterOutcome(outcome) &&
+      this.consecutiveMissionNoProgressResumes >= CHECKPOINT_RESUME_ATTEMPT_LIMIT;
+    const isCancelledRequeueExhausted =
+      outcome.outcome === "cancelled" &&
+      cancelledRequeueCountForTask >= CHECKPOINT_RESUME_ATTEMPT_LIMIT;
+    if (
+      isPerTaskEarlyStopExhausted ||
+      isMissionNoProgressStreakExhausted ||
+      isCancelledRequeueExhausted
+    ) {
+      const diagnosticText = await this.terminateMissionForNoProgressResumeLimit(
+        taskId,
+        outcome,
+      );
+      return {
+        status: outcome.outcome === "failure" ? "failed" : "blocked",
+        reason: diagnosticText,
+      };
     }
     /** V19-P1-5：限流失败在唯一收口点统一追加引导文案并前置稳定标记（保持原 blocked/失败状态语义、不重试）。 */
     if (outcome.outcome === "failure") {
@@ -3114,9 +3169,85 @@ export class MissionOrchestrator {
         });
         return { status: "blocked", reason: permissionAskMessage };
       case "cancelled":
+        this.cancelledRequeueAttemptsByTask.set(taskId, cancelledRequeueCountForTask + 1);
+        this.consecutiveMissionNoProgressResumes += 1;
+        this.reworkedTaskIdentifiers.add(taskId);
         await this.dagScheduler.releaseTaskBackToPending(taskId);
         return { status: "requeue" };
     }
+  }
+
+  /** 无进展续跑/重排达到上限：落含目标、尝试次数、最后错误的诊断并终止 mission 为 blocked。 */
+  private async terminateMissionForNoProgressResumeLimit(
+    taskId: string,
+    outcome: WorkerOutcome,
+  ): Promise<string> {
+    const taskNode = this.dagScheduler.getCurrentGraph().getNode(taskId) ?? null;
+    const description = taskNode?.description ?? "";
+    const fileHints = description.match(/[A-Za-z0-9_./\\-]+\.[A-Za-z0-9]{1,10}/gu) ?? [];
+    const targetLabel =
+      taskId +
+      (fileHints.length > 0
+        ? `（目标：${fileHints.slice(0, 3).join(", ")}）`
+        : description.trim() !== ""
+          ? `（${description.slice(0, 60)}）`
+          : "");
+    const resumeCount = this.resumeAttemptsByTask.get(taskId) ?? 0;
+    const cancelledCount = this.cancelledRequeueAttemptsByTask.get(taskId) ?? 0;
+    const observation = this.earlyStopObservationsByTask.get(taskId) ?? null;
+    const lastError =
+      outcome.outcome === "failure"
+        ? outcome.failureReason
+        : outcome.outcome === "ambiguous"
+          ? outcome.unclearPoints.join("；")
+          : "Worker 运行被取消（反复取消重排）";
+    const attemptsSummary =
+      `单任务早停续跑 ${String(resumeCount)} 次、取消重排 ${String(cancelledCount)} 次，` +
+      `mission 连续无进展重排累计 ${String(this.consecutiveMissionNoProgressResumes)} 次` +
+      `（上限 ${String(CHECKPOINT_RESUME_ATTEMPT_LIMIT)} 次）`;
+    const diagnosticText =
+      `[无进展续跑上限] 目标=${targetLabel}；尝试次数：${attemptsSummary}；` +
+      `最后错误=${lastError}` +
+      (observation !== null && !lastError.includes(observation.outcomeDetail)
+        ? `（早停观测=${observation.outcomeDetail.slice(0, 120)}）`
+        : "") +
+      "。连续多次未产出新结果，已停止纠偏续跑并将 mission 终止为 blocked（证据保留于 run-history）。";
+
+    const historyStore = this.options.workerFactories.runHistoryStore ?? null;
+    if (historyStore !== null) {
+      const nowIso = new Date().toISOString();
+      await historyStore
+        .appendEvent({
+          missionIdentifier: this.options.missionId,
+          event: {
+            eventIdentifier:
+              "no-progress-resume-limit:" +
+              this.options.missionId +
+              ":" +
+              taskId +
+              ":" +
+              randomUUID().slice(0, 8),
+            kind: "model-note",
+            recordedAtIso: nowIso,
+            payloadJson: JSON.stringify({
+              text: diagnosticText,
+              targetTaskId: taskId,
+              targetFiles: fileHints.slice(0, 3),
+              resumeAttempts: resumeCount,
+              cancelledRequeueAttempts: cancelledCount,
+              missionConsecutiveNoProgressResumes: this.consecutiveMissionNoProgressResumes,
+              lastError,
+            }),
+          },
+        })
+        .catch(() => undefined);
+    }
+    this.lastTerminalFailureReason = diagnosticText;
+    this.hasFailedTask = true;
+    this.options.onUserEscalation(diagnosticText);
+    await this.dagScheduler.finishTask(taskId, "failed", null).catch(() => undefined);
+    await this.finishMission("blocked");
+    return diagnosticText;
   }
 
   /**

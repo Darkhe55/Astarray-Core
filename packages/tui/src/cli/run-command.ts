@@ -594,6 +594,7 @@ try {
     });
     return finalStatus === "done" ? EXIT_CODES.SUCCESS : EXIT_CODES.FAILURE;
   } finally {
+    streamSink.flush();
     /**
      * SENSITIVE-VIEW-01：显式揭示必须在**关应用之前**执行（保险库在进程内、随 shutdown 消失）。
      * 失败如实写原因；原文只写 stderr 且**不经脱敏漏斗**（否则揭示等于没揭示）。
@@ -694,14 +695,29 @@ export interface RunStreamSink {
   readonly answerChunks: string[];
   readonly escalationMessages: string[];
   append(text: string): void;
+  /** 流结束（或外部即将输出非流式文本）时冲刷尾部暂存的未完成片段；幂等。 */
+  flush(): void;
   clearEscalationMessages(): void;
 }
+
+/** 末尾疑似未闭合占位符前缀的最大暂存长度（超出视为普通文本立即显示，避免长尾滞留）。 */
+const MAX_BADGE_TAIL_BUFFER_LENGTH = 256;
+/** 只匹配 `[[` 到完整 `[[SECRET:<规则/序号字符>`（可带单个尾部 `]`）的前缀，正常 `[[1]]` 不误暂存。 */
+const INCOMPLETE_PLACEHOLDER_TAIL_PATTERN =
+  /^\[\[(?:S(?:E(?:C(?:R(?:E(?:T(?::[A-Za-z0-9_.:-]*)?)?)?)?)?)?)?\]?$/u;
 
 export function createRunStreamSink(input: {
   readonly writeDisplayText: (text: string) => void;
 }): RunStreamSink {
   const answerChunks: string[] = [];
   const escalationMessages: string[] = [];
+  let pendingDisplayTail = "";
+
+  const renderDisplaySlice = (slice: string): void => {
+    const rendered = renderSensitivePlaceholderBadges(slice);
+    if (rendered !== "") input.writeDisplayText(rendered);
+  };
+
   return {
     answerChunks,
     escalationMessages,
@@ -711,7 +727,29 @@ export function createRunStreamSink(input: {
       if (buildPermissionAskFromEscalation(text) !== null) {
         escalationMessages.push(text);
       }
-      input.writeDisplayText(renderSensitivePlaceholderBadges(text));
+      const combined = pendingDisplayTail + text;
+      pendingDisplayTail = "";
+      if (combined === "") return;
+      const lastOpen = combined.lastIndexOf("[[");
+      const lastClose = combined.lastIndexOf("]]");
+      if (lastOpen > lastClose) {
+        const tail = combined.slice(lastOpen);
+        if (
+          tail.length <= MAX_BADGE_TAIL_BUFFER_LENGTH &&
+          INCOMPLETE_PLACEHOLDER_TAIL_PATTERN.test(tail)
+        ) {
+          pendingDisplayTail = tail;
+          renderDisplaySlice(combined.slice(0, lastOpen));
+          return;
+        }
+      }
+      renderDisplaySlice(combined);
+    },
+    flush(): void {
+      if (pendingDisplayTail === "") return;
+      const tail = pendingDisplayTail;
+      pendingDisplayTail = "";
+      renderDisplaySlice(tail);
     },
     clearEscalationMessages(): void {
       escalationMessages.length = 0;

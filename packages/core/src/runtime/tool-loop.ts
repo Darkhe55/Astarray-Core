@@ -1313,8 +1313,16 @@ export async function runToolLoop(
     conversationMessages.push(buildCompletionProtocolRestatement());
   }
 
-    /** G5（第 199 轮）[G5] 早停检测：有文本、无合法完成事件、以 error 收尾 ⇒ 上报事实（不在此处续跑）。 */
-    if (options.onEarlyStopDetected !== undefined && outcome.reason === "error") {
+  const shouldReportEarlyStop = outcome.reason === "error";
+  if (iterationCount >= options.maxLoopIterations && outcome.reason === "error") {
+    outcome = {
+      reason: "max-iterations",
+      detail: `达到最大迭代次数 ${options.maxLoopIterations}`,
+      iterationCount,
+    };
+  }
+    /** G5（第 199 轮）[G5] 早停检测：有文本、无合法完成事件、以 error 收尾 ⇒ 上报事实（先归一 max-iterations detail 再上报，避免默认「循环未产生结果」误导诊断）。 */
+    if (options.onEarlyStopDetected !== undefined && shouldReportEarlyStop) {
       const producedText = assistantTextBuffer.join("");
       if (producedText.length > 0) {
         try {
@@ -1328,13 +1336,6 @@ export async function runToolLoop(
         }
       }
     }
-  if (iterationCount >= options.maxLoopIterations && outcome.reason === "error") {
-    outcome = {
-      reason: "max-iterations",
-      detail: `达到最大迭代次数 ${options.maxLoopIterations}`,
-      iterationCount,
-    };
-  }
   push({
     kind: "runFinished",
     agentId: agentRunInput.agentId,
