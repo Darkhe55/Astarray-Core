@@ -15,6 +15,7 @@ import {
 } from "../infra/atomic-json.js";
 
 export type ModelBindingScope = "application" | "project" | "session" | "agent";
+export type ModelBindingSource = "agent-creation" | "explicit-user";
 
 export interface ModelBinding {
   readonly providerId: string;
@@ -26,6 +27,8 @@ export interface ModelBinding {
    * 无法区分 ⇒ 绑定时带上 configurationId 才能精确选中账户。
    */
   readonly configurationId?: string;
+  /** 绑定的用户意图来源；旧记录缺省表示未标记来源，不自动改写。 */
+  readonly selectionSource?: ModelBindingSource;
   readonly updatedAtIso: string;
   readonly updatedByUserId: string;
   readonly appliedAtIso?: string;
@@ -118,6 +121,7 @@ export class AgentModelBindingStore {
     providerId: string;
     modelIdentifier: string;
     configurationId?: string;
+    selectionSource?: ModelBindingSource;
     expectedRevision: number;
     updatedByUserId: string;
   }): Promise<ModelBindingDocument> {
@@ -147,6 +151,9 @@ export class AgentModelBindingStore {
             ...(input.configurationId === undefined
               ? {}
               : { configurationId: input.configurationId }),
+            ...(input.selectionSource === undefined
+              ? {}
+              : { selectionSource: input.selectionSource }),
             updatedAtIso: new Date(this.nowMilliseconds()).toISOString(),
             updatedByUserId: input.updatedByUserId,
           },
@@ -238,5 +245,4 @@ export class AgentModelBindingStore {
     });
   }
 }
-
 

@@ -71,6 +71,19 @@ export type DomainErrorCode =
   | "model-switch-budget-exhausted"
   /** ADR-0026 §5（2026-12-11 第 19 轮）：用途允许列表耗尽/manual 无手选 ⇒ 拒绝回落默认 provider。 */
   | "model-selection-blocked"
+  /** MODEL-CONSISTENCY-01：创建 Agent 时模型选择/校验失败，不产生半成品。 */
+  | "model-unavailable"
+  | "model-selection-ambiguous"
+  | "model-outside-level-preset"
+  /** MODEL-CONSISTENCY-01：Agent 创建入参与层级校验的稳定拒绝码。 */
+  | "agent-name-required"
+  | "hierarchy-level-out-of-range"
+  | "main-agent-parent-forbidden"
+  | "parent-required"
+  | "parent-not-found"
+  | "parent-removed"
+  | "parent-project-mismatch"
+  | "parent-level-not-immediate"
   | "invalid-task-chain"
   /** 读目标文件/目录 ENOENT 尚未就绪（信息性失败，不计入连续失败阈值）。 */
   | "path-not-found"
@@ -309,5 +322,3 @@ export class SideEffectNoneError extends Error {
     this.name = "SideEffectNoneError";
   }
 }
-
-

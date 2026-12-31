@@ -86,6 +86,11 @@ import type { StartupRecoveryRunReport } from "./orchestration/startup-recovery-
 import type { ArtifactRecord } from "./orchestration/artifact-record-store.js";
 import { AgentModelBindingStore } from "./orchestration/agent-model-binding-store.js";
 import {
+  AgentModelCreationService,
+  type CreateAgentWithModelInput,
+  type CreateAgentWithModelResult,
+} from "./orchestration/agent-model-creation.js";
+import {
   purposeForHierarchy,
   resolvePurposeModelSelection,
 } from "./orchestration/purpose-model-policy.js";
@@ -2030,6 +2035,13 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       modelIdentifier: string;
       configurationId?: string;
     }> = [];
+    let validateModelConfigurationForFacade:
+      | ((identity: {
+          providerId: string;
+          configurationId?: string;
+          modelIdentifier: string;
+        }) => Promise<void>)
+      | undefined;
     let missionRuntimePreparer:
       | ((input: {
           missionId: string;
@@ -2190,6 +2202,37 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             });
           },
         });
+        validateModelConfigurationForFacade = async (identity) => {
+          const candidate = findModelConfiguration(
+            identity.providerId,
+            identity.modelIdentifier,
+            identity.configurationId,
+          );
+          if (candidate === undefined) {
+            throw new DomainError(
+              "model-unavailable",
+              "所选模型配置不存在或不在当前已配置模型中。",
+            );
+          }
+          try {
+            await registry.resolveRuntime({
+              providerId: candidate.providerId,
+              modelIdentifier: candidate.modelIdentifier,
+              allowedModelIdentifiers: candidate.allowedModelIdentifiers ?? [candidate.modelIdentifier],
+              requiredCapabilities: ["tool-calling"],
+              baseUrl: candidate.baseUrl ?? null,
+              protectedCredentialReferenceId: candidate.protectedCredentialReferenceId ?? null,
+              requestTimeoutMilliseconds: candidate.requestTimeoutMilliseconds,
+              maxOutputTokens: candidate.maxOutputTokens,
+              providerRequestUsageObserver: providerUsageObserver,
+            });
+          } catch (error) {
+            throw new DomainError(
+              "model-unavailable",
+              "所选模型当前不可用：" + (error instanceof Error ? error.message : String(error)),
+            );
+          }
+        };
         missionRuntimePreparer = async (input) => {
           /**
            * ADR-0026 §5（2026-12-12）：一次性手选通道——**先取走**本次手选记录，
@@ -2690,6 +2733,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         ? {}
         : { gitIntegration: options.gitIntegration }),
       modelCandidates: modelCandidatesForFacade,
+      resolveLevelAllowedModels: options.resolveLevelAllowedModels,
+      validateModelConfiguration: validateModelConfigurationForFacade,
       rawExchangeStore,
           toolDocumentationRegistry: options.toolDocumentationRegistry,
       statusPollIntervalMilliseconds: options.statusPollIntervalMilliseconds ?? 25,
@@ -2840,6 +2885,16 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     modelIdentifier: string;
     configurationId?: string;
   }>;
+  private readonly resolveLevelAllowedModels:
+    | ((hierarchyLevel: number) => Promise<readonly string[] | null | undefined> | readonly string[] | null | undefined)
+    | null;
+  private readonly validateModelConfiguration:
+    | ((identity: {
+        providerId: string;
+        configurationId?: string;
+        modelIdentifier: string;
+      }) => Promise<void>)
+    | null;
   /** astarray-dev：本门面安装的原始请求/返回存储（null ⇒ 未安装）。 */
   private readonly rawExchangeStore: RawExchangeStore | null;
   /** 宿主提供的项目文件夹根解析端口（GUI 项目档案来源；缺省不猜 cwd）。 */
@@ -2868,6 +2923,14 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         modelIdentifier: string;
         configurationId?: string;
       }>;
+      resolveLevelAllowedModels?: (
+        hierarchyLevel: number,
+      ) => Promise<readonly string[] | null | undefined> | readonly string[] | null | undefined;
+      validateModelConfiguration?: (identity: {
+        providerId: string;
+        configurationId?: string;
+        modelIdentifier: string;
+      }) => Promise<void>;
       /** astarray-dev：本门面安装的原始请求/返回存储（null/缺省 ⇒ 未安装）；shutdown 时卸载并 flush。 */
       rawExchangeStore?: RawExchangeStore | null;
       /** 2026-12-15（P3）：长任务周期汇报阈值（毫秒；缺省 5 小时；<=0 关闭）。 */
@@ -2891,6 +2954,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
       options.longRunReportThresholdMs ?? 5 * 60 * 60 * 1000;
     this.stateDirectory = options.stateDirectory ?? null;
     this.modelCandidates = options.modelCandidates ?? [];
+    this.resolveLevelAllowedModels = options.resolveLevelAllowedModels ?? null;
+    this.validateModelConfiguration = options.validateModelConfiguration ?? null;
     this.rawExchangeStore = options.rawExchangeStore ?? null;
     this.projectWorkspaceRootsProvider = options.projectWorkspaceRootsProvider ?? null;
     this.configuredWorkspaceRootPath = options.configuredWorkspaceRootPath ?? null;
@@ -3744,6 +3809,36 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
     expectedRevision: number;
   }): Promise<ModelBindingDocument> {
     return await this.facets.createMissionControlFacet().setAgentModelBinding(input);
+  }
+
+  /**
+   * MODEL-CONSISTENCY-01：Core 权威的带模型创建入口。
+   *
+   * 校验精确模型配置、层级预设/显式越界选择，持久化档案与 agent 级绑定；
+   * 运行时 preparer 会消费该显式绑定。调用方只提交用户选择，不预解析生效模型。
+   */
+  async createAgentWithModel(input: CreateAgentWithModelInput): Promise<CreateAgentWithModelResult> {
+    this.assertOpen();
+    if (this.stateDirectory === null) {
+      throw new PublicApplicationError("missing-state-directory", "未配置状态目录");
+    }
+    try {
+      return await new AgentModelCreationService({
+        stateDirectory: this.stateDirectory,
+        modelCandidates: this.modelCandidates,
+        ...(this.resolveLevelAllowedModels === null
+          ? {}
+          : { resolveAllowedModelsForLevel: this.resolveLevelAllowedModels }),
+        ...(this.validateModelConfiguration === null
+          ? {}
+          : { validateResolvedModel: this.validateModelConfiguration }),
+      }).create(input);
+    } catch (error) {
+      if (error instanceof DomainError) {
+        throw new PublicApplicationError(error.errorCode, error.message);
+      }
+      throw error;
+    }
   }
 
   /** GUI-03 / 方案 A：清除某个作用域的绑定（恢复继承）。 */
