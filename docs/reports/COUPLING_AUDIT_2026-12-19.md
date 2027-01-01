@@ -395,7 +395,19 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   验证：typecheck 0、verify:decoupling-imports 通过（白名单再减 1）、7 个相关测试文件 45 tests 通过
   （cross-project-permission-matrix、cross-project-copy-receipt-filter、cross-project-public-entry、
   b9-cross-project-access-target、collaboration-request-send、public-sdk.test、public-sdk-surface-guard）。
+- 第 35 刀（2026-12-30，清理 P1 巨型文件）：`tools/temporary-tools.ts` 3,066 → 985 行：
+  新 `temporary-tool-definition.ts`（1,269 行）——临时工具定义 schema 类型、解析器（parseTemporaryToolDefinition 等）、
+  稳定序列化/指纹（stableStringify / unitsFingerprint / canonicalTemporaryToolFingerprint）与描述符构建
+  buildTemporaryToolDescriptor；新 `temporary-tool-runtime-stores.ts`（860 行）——skill 双轨读取与兼容性校验、
+  SkillActivationStore / TemporaryToolStableStore / TemporaryToolStore / TuningRecordStore /
+  TemporaryToolDegradationStore / TemporaryToolTriggerScheduler 及渲染辅助、内层结果/派发/稳态存储端口类型；
+  原文件保留 WorkspaceCopyStore + TemporaryToolExecutionSet 执行器，并以 `export *` 重导出两个新模块（导出面与既有导入路径不变）；
+  **从 ALLOWED_LARGE_FILES 移除 `tools/temporary-tools.ts`**；
+  验证：verify:decoupling-imports 通过；拆分文件本身 tsc 无错误（全仓 tsc 此时仅剩并行会话未提交的
+  process-execution-controller.ts 两处 WIP 错误，与本次拆分无关，未纳入提交）；4 个相关测试文件 84 tests 通过
+  （temporary-tools、temp-tool-trigger-scheduler-wiring、public-sdk.test、public-sdk-surface-guard）。
 - 下一刀候选：
+
 
 
 

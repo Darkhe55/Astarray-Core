@@ -78,7 +78,6 @@ export const ALLOWED_LARGE_FILES = new Set([
   "public-sdk.ts",
   "application/application-runtime.ts",
   "orchestration/main-controller.ts",
-  "tools/temporary-tools.ts",
   "orchestration/mission-orchestrator.ts",
   "tools/builtins.ts",
 ]);
