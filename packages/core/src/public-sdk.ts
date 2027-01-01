@@ -90,15 +90,6 @@ import {
   type CreateAgentWithModelInput,
   type CreateAgentWithModelResult,
 } from "./orchestration/agent-model-creation.js";
-import {
-  purposeForHierarchy,
-  resolvePurposeModelSelection,
-} from "./orchestration/purpose-model-policy.js";
-import {
-  ModelSwitchAuditStore,
-  assertSwitchBudget,
-} from "./orchestration/model-switch-audit.js";
-import { ManualModelSelectionStore } from "./orchestration/manual-model-selection-store.js";
 import { ModelRuntimePool } from "./runtime/model-runtime-pool.js";
 import { InterjectionQueue } from "./runtime/interjection-queue.js";
 import type { InterjectionPort } from "./runtime/tool-loop.js";
@@ -2234,23 +2225,9 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           }
         };
         missionRuntimePreparer = async (input) => {
-          /**
-           * ADR-0026 §5（2026-12-12）：一次性手选通道——**先取走**本次手选记录，
-           * 之后无论走显式绑定还是用途分支都不会残留到下一次运行（每次运行都要重新选）。
-           * 记录文件损坏 ⇒ 抛错（fail-closed，不静默当"未选择"）。
-           */
-          const pendingManualSelection =
-            input.agentInstanceId === null || options.stateDirectory === undefined
-              ? null
-              : await new ManualModelSelectionStore({
-                  baseDirectory: options.stateDirectory,
-                }).consume({
-                  projectIdentifier: input.projectIdentifier,
-                  agentInstanceId: input.agentInstanceId,
-                });
           const resolvedBinding = await modelBindingStore.resolve({
-            projectIdentifier: input.projectIdentifier,
-            sessionIdentifier: input.sessionIdentifier ?? input.missionId,
+            projectIdentifier: null,
+            sessionIdentifier: null,
             agentInstanceId: input.agentInstanceId,
           });
           /**
@@ -2261,183 +2238,6 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             throw new DomainError(
               "model-selection-blocked",
               "当前 Agent 没有显式模型绑定：请先创建 Agent 并选择模型；不会调用默认 Provider。",
-            );
-          }
-          if (resolvedBinding === null) {
-            /**
-             * ADR-0026 §3（2026-12-11 第 4 轮）：无显式绑定时按 targetAgent 的**用途**解析。
-             * 未配置用途 / 无 Agent 档案 ⇒ 返回 null（保持默认 provider，不改变旧行为）。
-             */
-            if (input.agentInstanceId === null || options.stateDirectory === undefined) {
-              return null;
-            }
-            const profile = await new AgentProfileRegistry({
-              stateDirectory: options.stateDirectory,
-            })
-              .get(input.agentInstanceId)
-              .catch(() => null);
-            if (profile === null) return null;
-            const purposeResolution = await resolvePurposeModelSelection({
-              stateDirectory: options.stateDirectory,
-              purposeId: purposeForHierarchy(profile.hierarchyLevel),
-              layers: [],
-              requiredCapabilities: ["tool-calling"],
-              catalogPort: {
-                listPublicDtos: () =>
-                  configuredModels.map(
-                    (candidate) =>
-                      ({
-                        modelProfileId: candidate.modelIdentifier,
-                        providerProfileId: candidate.providerId,
-                        modelIdentifier: candidate.modelIdentifier,
-                        displayName: candidate.modelIdentifier,
-                        capabilities: ["tool-calling", "streaming"],
-                        healthState: "healthy",
-                        contextWindowTokens: 32000,
-                        supportsVision: false,
-                        supportsToolCalling: true,
-                      }) as never,
-                  ),
-              },
-            }).catch(() => null);
-            if (purposeResolution === null || purposeResolution.outcome !== "selected") {
-              return null;
-            }
-            /**
-             * ADR-0026 §5（2026-12-11 第 19 轮）：策略语义区分。
-             * - fixed：只尝试首个候选；失败即失败（不切换、不写审计、不回落默认 provider）。
-             * - manual-each-run：无运行时手选入口 ⇒ fail-closed（不得猜）。
-             * - ordered-fallback：按序尝试；每次切换写 AGENT_MODEL_SWITCH_V1（有界）。
-             * - automatic-within-list：候选集内自动选择（按序尝试），**不写切换审计**。
-             * - 列表耗尽：fail-closed（不回落默认 provider）。
-             */
-            const purposeStrategy = purposeResolution.selectedStrategy;
-            const candidateModelProfileIds = purposeResolution.candidateModelProfileIds;
-            if (candidateModelProfileIds.length === 0) {
-              throw new DomainError("model-selection-blocked", "用途允许列表为空（fail-closed）");
-            }
-            if (purposeStrategy === "manual-each-run") {
-              /**
-               * 每次手选：只用**用户本次选中的那个模型**；
-               * 未选 / 越出当前允许列表 / 不可用 ⇒ 一律 fail-closed，
-               * 不切换、不写切换审计、不回落默认 provider。
-               */
-              if (pendingManualSelection === null) {
-                throw new DomainError(
-                  "model-selection-blocked",
-                  "用途策略为每次手选：本次运行尚未选择模型（运行时不得自动选择）。",
-                );
-              }
-              if (!candidateModelProfileIds.includes(pendingManualSelection.modelProfileId)) {
-                throw new DomainError(
-                  "model-selection-blocked",
-                  "本次手选的模型不在当前允许列表内（策略或模型目录已变化），请重新选择。",
-                );
-              }
-              const manualCandidate = configuredModels.find(
-                (candidate) =>
-                  candidate.modelIdentifier === pendingManualSelection.modelProfileId,
-              );
-              if (manualCandidate === undefined) {
-                throw new DomainError(
-                  "model-selection-blocked",
-                  "本次手选的模型未在已登记的模型配置中；请重新选择。",
-                );
-              }
-              try {
-                return await modelRuntimePool.acquire({
-                  configuration: {
-                    configurationKey: [
-                      manualCandidate.configurationId ?? "",
-                      manualCandidate.providerId,
-                      manualCandidate.modelIdentifier,
-                      manualCandidate.baseUrl,
-                      manualCandidate.protectedCredentialReferenceId,
-                    ].join("|"),
-                    providerId: manualCandidate.providerId,
-                    modelIdentifier: manualCandidate.modelIdentifier,
-                    ...(manualCandidate.configurationId === undefined
-                      ? {}
-                      : { configurationId: manualCandidate.configurationId }),
-                    baseUrl: manualCandidate.baseUrl,
-                    protectedCredentialReferenceId:
-                      manualCandidate.protectedCredentialReferenceId,
-                    requestTimeoutMilliseconds:
-                      manualCandidate.requestTimeoutMilliseconds,
-                  },
-                  agentInstanceId: input.agentInstanceId,
-                  missionId: input.missionId,
-                });
-              } catch {
-                throw new DomainError(
-                  "model-selection-blocked",
-                  "本次手选的模型不可用（获取或健康检查失败）；每次手选不会自动换用其它模型。",
-                );
-              }
-            }
-            const purposeStateDirectory = options.stateDirectory;
-            const switchAuditStore = new ModelSwitchAuditStore({
-              baseDirectory: purposeStateDirectory,
-            });
-            const { randomUUID } = await import("node:crypto");
-            let previousModelProfileId: string | null = null;
-            let switchCount = 0;
-            for (const modelProfileId of candidateModelProfileIds) {
-              if (previousModelProfileId !== null) {
-                if (purposeStrategy === "fixed") break;
-                if (purposeStrategy === "ordered-fallback") {
-                  switchCount += 1;
-                  assertSwitchBudget(switchCount);
-                  await switchAuditStore.append({
-                    switchIdentifier: randomUUID(),
-                    missionId: input.missionId,
-                    agentInstanceId: input.agentInstanceId,
-                    purposeId: purposeForHierarchy(profile.hierarchyLevel),
-                    fromModelProfileId: previousModelProfileId,
-                    toModelProfileId: modelProfileId,
-                    reason: "模型配置不可用（获取/健康检查失败），按有序回退切换",
-                    switchCount,
-                    recordedAtIso: new Date().toISOString(),
-                  });
-                }
-              }
-              const purposeCandidate = configuredModels.find(
-                (candidate) => candidate.modelIdentifier === modelProfileId,
-              );
-              if (purposeCandidate === undefined) {
-                previousModelProfileId = modelProfileId;
-                continue;
-              }
-              try {
-                const lease = await modelRuntimePool.acquire({
-                  configuration: {
-                    configurationKey: [
-                      purposeCandidate.configurationId ?? "",
-                      purposeCandidate.providerId,
-                      purposeCandidate.modelIdentifier,
-                      purposeCandidate.baseUrl,
-                      purposeCandidate.protectedCredentialReferenceId,
-                    ].join("|"),
-                    providerId: purposeCandidate.providerId,
-                    modelIdentifier: purposeCandidate.modelIdentifier,
-                    ...(purposeCandidate.configurationId === undefined
-                      ? {}
-                      : { configurationId: purposeCandidate.configurationId }),
-                    baseUrl: purposeCandidate.baseUrl,
-                    protectedCredentialReferenceId: purposeCandidate.protectedCredentialReferenceId,
-                    requestTimeoutMilliseconds: purposeCandidate.requestTimeoutMilliseconds,
-                  },
-                  agentInstanceId: input.agentInstanceId,
-                  missionId: input.missionId,
-                });
-                return lease;
-              } catch {
-                previousModelProfileId = modelProfileId;
-              }
-            }
-            throw new DomainError(
-              "model-selection-blocked",
-              "用途允许列表耗尽（无可用模型）；不得回落默认 provider。",
             );
           }
           try {
