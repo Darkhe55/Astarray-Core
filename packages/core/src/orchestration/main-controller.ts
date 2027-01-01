@@ -7400,6 +7400,40 @@ export class MainController {
     };
   }
 
+  /** 所有直接主 Agent 回合也必须消费当前 Agent 的显式模型绑定，禁止绕过 preparer 用默认 Provider。 */
+  private async acquireAgentRuntimeForTurn(input: {
+    readonly agentInstanceId: string;
+    readonly missionId?: string;
+    readonly projectIdentifier?: string | null;
+  }): Promise<{ readonly runtime: AgentRuntime; release(): void }> {
+    const registeredLease =
+      input.missionId === undefined
+        ? null
+        : (this.options.missionRuntimeRegistry?.get(input.missionId) ?? null);
+    if (registeredLease !== null) {
+      return { runtime: registeredLease.runtime, release: () => undefined };
+    }
+    if (this.options.missionRuntimePreparer === undefined) {
+      return {
+        runtime: this.options.mainRuntimeFactory(input.agentInstanceId),
+        release: () => undefined,
+      };
+    }
+    const lease = await this.options.missionRuntimePreparer({
+      missionId: input.missionId ?? `direct-turn:${randomUUID()}`,
+      projectIdentifier: input.projectIdentifier ?? null,
+      sessionIdentifier: null,
+      agentInstanceId: input.agentInstanceId,
+    });
+    if (lease === null) {
+      throw new DomainError(
+        "model-selection-blocked",
+        "当前 Agent 尚未配置显式模型绑定，拒绝调用默认 Provider。",
+      );
+    }
+    return { runtime: lease.runtime, release: () => lease.release() };
+  }
+
   private async respondInPonderMode(
     message: string,
     identityInput: {
@@ -7438,7 +7472,12 @@ export class MainController {
         userMessageReference,
       });
     }
-    const runtime = this.options.mainRuntimeFactory(agentInstanceId);
+    const runtimeLease = await this.acquireAgentRuntimeForTurn({
+      agentInstanceId,
+      projectIdentifier: identityInput.projectIdentifier ?? null,
+    });
+    const runtime = runtimeLease.runtime;
+    try {
     // T06B/ADR-0014：思索模式允许本地只读白名单工具（查看项目文件、检索文本、只读任务状态），
     // 其余工具不暴露；即便模型凭空构造调用，也由本地权限裁决与策略引擎 fail-closed。
     const ponderTooling =
@@ -7540,6 +7579,9 @@ export class MainController {
       );
     }
     return answerText;
+    } finally {
+      runtimeLease.release();
+    }
   }
 
   /**
@@ -7553,7 +7595,23 @@ export class MainController {
    * 2026-12-02（S4）：通用规划回合（主决策回合与宿主规划调用共用）。
    * 默认纯模型文本；调用方传入 tools 时才带工具面，输出由调用方校验。
    */
-  async runAgentPlanningTurn(input: {
+  /** 所有主 Agent 直接规划/应答回合的统一入口：先解析当前 Agent 的显式模型绑定。 */
+  async runAgentPlanningTurn(
+    input: Parameters<MainController["runAgentPlanningTurnWithRuntime"]>[0],
+  ): Promise<Awaited<ReturnType<MainController["runAgentPlanningTurnWithRuntime"]>>> {
+    const runtimeLease = await this.acquireAgentRuntimeForTurn({
+      agentInstanceId: input.agentInstanceId,
+      ...(input.missionId === undefined ? {} : { missionId: input.missionId }),
+      projectIdentifier: null,
+    });
+    try {
+      return await this.runAgentPlanningTurnWithRuntime(input, runtimeLease.runtime);
+    } finally {
+      runtimeLease.release();
+    }
+  }
+
+  private async runAgentPlanningTurnWithRuntime(input: {
     readonly agentInstanceId: string;
     /** V19-P2：主回合所属 mission-main-*（usage 归因）；缺省保持 null（ponder/旧直调不变）。 */
     readonly missionId?: string;
@@ -7577,7 +7635,7 @@ export class MainController {
     };
     /** 每次因长度截断发起续跑前回调（用于落 model-note 诊断；回调失败不影响续跑）。 */
     readonly onLengthContinuationNote?: (note: string) => Promise<void> | void;
-  }): Promise<{
+  }, runtime: AgentRuntime): Promise<{
     readonly answerText: string;
     readonly toolEvents: ReadonlyArray<{
       readonly toolName: string;
@@ -7592,7 +7650,6 @@ export class MainController {
       text.includes("stop_reason=max_tokens") ||
       text.includes("finishReason=MAX_TOKENS") ||
       text.includes(PROVIDER_OUTPUT_TRUNCATED_DETAIL_MARKER);
-    const runtime = this.options.mainRuntimeFactory(input.agentInstanceId);
     const runInput = {
       missionId: input.missionId ?? null,
       agentId: input.agentInstanceId,

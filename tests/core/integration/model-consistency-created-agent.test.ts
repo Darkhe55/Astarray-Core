@@ -51,8 +51,8 @@ function makeFacade(stateDirectory: string, selectedModelAvailable: boolean) {
       resolvedBaseUrls.push(config.baseUrl);
       return {
         async *run() {
-          yield { type: "text", text: "选定模型已应答" };
-          yield { type: "finish", reason: "success", detail: "完成" };
+          yield { kind: "textDelta", deltaText: "选定模型已应答" };
+          yield { kind: "runFinished", agentId: "agent", reason: "success", detail: "完成" };
         },
       } as never;
     },
@@ -125,15 +125,16 @@ describe("MODEL-CONSISTENCY-01：创建选择 → 实际运行模型", () => {
       });
 
       facade.createSession({ sessionId: "session-consistency", mode: "assist" });
-      await facade.submitTask({
+      const turn = await facade.submitConversationTurn({
         sessionId: "session-consistency",
-        taskIdentifier: "task-consistency",
         prompt: "请用创建时选择的模型应答",
         projectIdentifier: "project-1",
         targetAgentInstanceIdentifier: created.agentInstanceIdentifier,
         targetAgentDisplayName: created.displayName,
         targetAgentHierarchyLevel: 1,
       });
+      expect(turn.kind).toBe("reply");
+      if (turn.kind === "reply") expect(turn.replyText).toContain("选定模型已应答");
       await waitFor(() => resolvedModels.includes("model-selected-b"), "绑定模型 B 获取 runtime");
       expect(resolvedModels).toContain("model-selected-b");
       expect(resolvedBaseUrls).toContain("http://127.0.0.1:9102/v1");
@@ -188,6 +189,35 @@ describe("MODEL-CONSISTENCY-01：创建选择 → 实际运行模型", () => {
         expect(document.profiles ?? []).toHaveLength(0);
       }
       expect(resolvedModels).toEqual([]);
+    } finally {
+      await facade.shutdown();
+    }
+  }, 30_000);
+
+  it("③ 没有显式绑定的 Agent：直接对话被拒绝，不回落默认 Provider，也不创建任何 runtime", async () => {
+    const stateDirectory = await makeDirectory("astarray-model-consistency-unbound-");
+    const { facadePromise, resolvedModels, resolvedBaseUrls } = makeFacade(stateDirectory, true);
+    const facade = await facadePromise;
+    try {
+      await facade.registerAgentProfile({
+        agentInstanceIdentifier: "agent-unbound",
+        projectIdentifier: "project-unbound",
+        displayName: "没有绑定的 Agent",
+        hierarchyLevel: 1,
+      });
+      facade.createSession({ sessionId: "session-unbound", mode: "assist" });
+      await expect(
+        facade.submitConversationTurn({
+          sessionId: "session-unbound",
+          prompt: "不应调用默认模型",
+          projectIdentifier: "project-unbound",
+          targetAgentInstanceIdentifier: "agent-unbound",
+          targetAgentDisplayName: "没有绑定的 Agent",
+          targetAgentHierarchyLevel: 1,
+        }),
+      ).rejects.toThrow(/没有显式模型绑定/);
+      expect(resolvedModels).toEqual([]);
+      expect(resolvedBaseUrls).toEqual([]);
     } finally {
       await facade.shutdown();
     }

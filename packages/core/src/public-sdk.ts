@@ -2253,6 +2253,16 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
             sessionIdentifier: input.sessionIdentifier ?? input.missionId,
             agentInstanceId: input.agentInstanceId,
           });
+          /**
+           * AGENT-BINDING-02：模型调用前必须已创建 Agent 并选定模型。
+           * 只接受 Agent 级显式绑定；无绑定不可调用，禁止用途策略/手选/默认 Provider 回退。
+           */
+          if (resolvedBinding === null || resolvedBinding.scope !== "agent") {
+            throw new DomainError(
+              "model-selection-blocked",
+              "当前 Agent 没有显式模型绑定：请先创建 Agent 并选择模型；不会调用默认 Provider。",
+            );
+          }
           if (resolvedBinding === null) {
             /**
              * ADR-0026 §3（2026-12-11 第 4 轮）：无显式绑定时按 targetAgent 的**用途**解析。
