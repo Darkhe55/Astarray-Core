@@ -11,7 +11,6 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { AstarrayApplicationFacade, ProviderRuntimeRegistry } from "../../../packages/core/src/public-sdk.js";
 import { PurposeModelPolicyStore } from "../../../packages/core/src/orchestration/purpose-model-policy.js";
-import { ManualModelSelectionStore } from "../../../packages/core/src/orchestration/manual-model-selection-store.js";
 import { AgentCreationRegistry } from "../../../packages/core/src/orchestration/agent-parent-binding-store.js";
 
 const directories: string[] = [];
@@ -110,11 +109,24 @@ describe("AGENT-BINDING-02：用途策略/手选不再授予执行权限", () =>
         agentInstanceId: "agent-unbound",
         createdByAgentInstanceId: "agent-l2",
       });
-      await new ManualModelSelectionStore({ baseDirectory: state }).record({
-        projectIdentifier: "project-1",
-        agentInstanceId: "agent-unbound",
-        modelProfileId: "model-b",
-      });
+      /** 旧版本遗留的一次性手选文件（直接构造历史磁盘数据，不再有写入 API）。 */
+      await fs.mkdir(path.join(state, "model-selection"), { recursive: true });
+      await fs.writeFile(
+        path.join(state, "model-selection", "manual-model-selections.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          revision: 1,
+          selections: {
+            "agent-unbound": {
+              projectIdentifier: "project-1",
+              agentInstanceId: "agent-unbound",
+              modelProfileId: "model-b",
+              recordedAtIso: "2027-01-01T00:00:00.000Z",
+            },
+          },
+        }),
+        "utf8",
+      );
       facade.createSession({ sessionId: "session-policy", mode: "assist" });
       await expect(facade.submitTask({
         sessionId: "session-policy",
