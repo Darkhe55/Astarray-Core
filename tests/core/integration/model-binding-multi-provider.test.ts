@@ -84,31 +84,33 @@ describe("多提供商同时启用（同协议同模型、不同 endpoint）", (
     try {
       application.createSession({ sessionId: "session-a", mode: "assist" });
       application.createSession({ sessionId: "session-b", mode: "assist" });
-      await application.setAgentModelBinding({
-        scope: "session",
-        scopeIdentifier: "session-a",
-        providerId: "fake-provider",
-        modelIdentifier: "model-x",
-        configurationId: "account-a",
-        expectedRevision: 1,
+      const agentA = await application.createAgentWithModel({
+        projectIdentifier: "project-multi",
+        displayName: "账户 A 的 Agent",
+        hierarchyLevel: 1,
+        model: { providerId: "fake-provider", configurationId: "account-a", modelIdentifier: "model-x" },
+        authorizeOutsidePreset: true,
       });
-      await application.setAgentModelBinding({
-        scope: "session",
-        scopeIdentifier: "session-b",
-        providerId: "fake-provider",
-        modelIdentifier: "model-x",
-        configurationId: "account-b",
-        expectedRevision: 2,
+      const agentB = await application.createAgentWithModel({
+        projectIdentifier: "project-multi",
+        displayName: "账户 B 的 Agent",
+        hierarchyLevel: 1,
+        model: { providerId: "fake-provider", configurationId: "account-b", modelIdentifier: "model-x" },
+        authorizeOutsidePreset: true,
       });
       await application.submitTask({
         sessionId: "session-a",
         taskIdentifier: "task-a",
         prompt: "使用账户 A",
+        projectIdentifier: "project-multi",
+        targetAgentInstanceIdentifier: agentA.agentInstanceIdentifier,
       });
       await application.submitTask({
         sessionId: "session-b",
         taskIdentifier: "task-b",
         prompt: "使用账户 B",
+        projectIdentifier: "project-multi",
+        targetAgentInstanceIdentifier: agentB.agentInstanceIdentifier,
       });
       const deadline = Date.now() + 10_000;
       while (

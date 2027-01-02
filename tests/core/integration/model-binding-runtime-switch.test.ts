@@ -56,6 +56,7 @@ describe("模型绑定切换", () => {
       providerRuntimeRegistry: registry,
       provider: {
         providerId: "fake-provider",
+        configurationId: "account-a",
         modelIdentifier: "model-a",
         allowedModelIdentifiers: ["model-a", "model-b"],
         requiredCapabilities: ["tool-calling"],
@@ -64,6 +65,7 @@ describe("模型绑定切换", () => {
       },
       modelConfigurations: [
         {
+          configurationId: "account-b",
           providerId: "fake-provider",
           modelIdentifier: "model-b",
           baseUrl: "http://127.0.0.1:9/v1",
@@ -78,17 +80,18 @@ describe("模型绑定切换", () => {
     });
     try {
       application.createSession({ sessionId: "session-1", mode: "assist" });
-      await application.setAgentModelBinding({
-        scope: "session",
-        scopeIdentifier: "session-1",
-        providerId: "fake-provider",
-        modelIdentifier: "model-b",
-        expectedRevision: 1,
+      const created = await application.createAgentWithModel({
+        projectIdentifier: "project-switch",
+        displayName: "绑定 B 的 Agent",
+        hierarchyLevel: 1,
+        model: { providerId: "fake-provider", configurationId: "account-b", modelIdentifier: "model-b" },
+        authorizeOutsidePreset: true,
       });
       await application.submitTask({
         sessionId: "session-1",
         taskIdentifier: "task-1",
         prompt: "使用绑定模型",
+        targetAgentInstanceIdentifier: created.agentInstanceIdentifier,
       });
       /**
        * R68（2026-10-30）：**轮询可观察结果**，不再固定等 20ms。
@@ -104,7 +107,7 @@ describe("模型绑定切换", () => {
         if (observedModelB) {
           const bindings = await application.queryAgentModelBindings();
           observedAppliedMission = Boolean(
-            bindings.bindings["session:session-1"]?.lastAppliedMissionId,
+            bindings.bindings["agent:" + created.agentInstanceIdentifier]?.lastAppliedMissionId,
           );
         }
         if (!observedModelB || !observedAppliedMission) {
@@ -113,10 +116,9 @@ describe("模型绑定切换", () => {
       }
       expect(resolvedModels).toContain("model-b");
       const finalBindings = await application.queryAgentModelBindings();
-      expect(finalBindings.bindings["session:session-1"]?.lastAppliedMissionId).toBeTruthy();
+      expect(finalBindings.bindings["agent:" + created.agentInstanceIdentifier]?.lastAppliedMissionId).toBeTruthy();
     } finally {
       await application.shutdown();
     }
   }, 20_000);
 });
-
