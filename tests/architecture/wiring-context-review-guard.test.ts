@@ -16,9 +16,14 @@ async function readSource(relativePath: string): Promise<string> {
 describe("上下文与独立审查接线守卫", () => {
   it("① 工作路径必须把 contextPromptProvider 传给 WorkerAgent", async () => {
     const orchestrator = await readSource("packages/core/src/orchestration/mission-orchestrator.ts");
+    /** 2026-12-30：buildWorkerAgent 方法体已迁到 mission-worker-agent-builder.ts（由编排器委托调用）。 */
+    const workerAgentBuilder = await readSource(
+      "packages/core/src/orchestration/mission-worker-agent-builder.ts",
+    );
     /** 提供者在 `buildWorkerAgent(...)` 的选项里传入，再经 `new WorkerAgent({ ...options })` 展开。 */
     expect(orchestrator).toContain("contextPromptProvider: this.options.contextPromptProvider");
-    expect(orchestrator).toMatch(/new WorkerAgent\(\{[\s\S]*\.\.\.options/u);
+    expect(orchestrator).toContain("buildWorkerAgentForOrchestrator(");
+    expect(workerAgentBuilder).toMatch(/new WorkerAgent\(\{[\s\S]*\.\.\.options/u);
   }, 30_000);
 
   it("② WorkerAgent 必须真的调用它，且必要条件缺失时阻塞", async () => {

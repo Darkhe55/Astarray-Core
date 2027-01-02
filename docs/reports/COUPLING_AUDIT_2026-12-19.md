@@ -406,7 +406,21 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   验证：verify:decoupling-imports 通过；拆分文件本身 tsc 无错误（全仓 tsc 此时仅剩并行会话未提交的
   process-execution-controller.ts 两处 WIP 错误，与本次拆分无关，未纳入提交）；4 个相关测试文件 84 tests 通过
   （temporary-tools、temp-tool-trigger-scheduler-wiring、public-sdk.test、public-sdk-surface-guard）。
+- 第 36 刀（2026-12-30/2027-01-02，P1 巨型文件）：`orchestration/mission-orchestrator.ts` 3,517 → 2,487 行（仍 >1500，保留在
+  ALLOWED_LARGE_FILES）：新 `mission-orchestrator-options.ts`——OrchestratorWorkerFactories / MissionDiagnosticEvent /
+  GitIntegrationOrchestrationOptions / GitIntegrationPartialOptions / MissionOrchestratorOptions（约 580 行）及从编排器移出的
+  `MAX_ACTIVE_CHILD_AGENTS_PER_AGENT` 常量（避免 builder ↔ orchestrator 循环依赖）；新 `mission-worker-agent-builder.ts`——
+  原 protected `buildWorkerAgent`（514 行）方法体，仅依赖三处宿主能力（orchestratorOptions 与两个任务级 Map）；
+  编排器保留 protected 方法签名改为转调 builder（测试子类 override 不受影响）并重导出类型/常量；
+  同步更新 `tests/architecture/wiring-context-review-guard.test.ts` 守卫①：同时扫描编排器（传 contextPromptProvider 选项 + 委托
+  builder）与 builder（new WorkerAgent({ ...options })）。
+  验证：verify:decoupling-imports 通过；本次改动文件 tsc 无错误（全仓仍有并行会话未提交的 process-execution-controller.ts 2 处 WIP 错误）；
+  7 个相关测试文件 36 tests 通过（wiring-context-review-guard、g4-tool-documentation-injection、lesson01-dispatch-wiring、
+  lesson01-receive-review-wiring、orchestrator-git-integration、public-sdk.test、public-sdk-surface-guard）。
+  另：task-briefing-product-path.test.ts 当前失败为并行提交 9a1317fd「强制显式模型绑定」下夹具未绑定模型所致（任务提交失败:
+  当前 Agent 没有显式模型绑定），与本次拆分无关，未修改该测试。
 - 下一刀候选：
+
 
 
 
