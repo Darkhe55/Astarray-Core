@@ -7,6 +7,10 @@
  * 宿主只暴露 options、evidenceSnapshotRevisions 与 runAgentPlanningTurn 回调；行为逐字保留。
  */
 
+import type { AppointIndependentReviewInput, RecordIndependentVerdictInput } from "./independent-review-gate.js";
+import { IndependentReviewGate } from "./independent-review-gate.js";
+import type { MainAgentTurnProgressRecord } from "./main-agent-turn-budget.js";
+
 import type { TaskDependencyNode } from "../core/types.js";
 import type { PermissionProfileReference } from "../tools/permission-profile-store.js";
 import type { AgentIdentityProfile } from "./agent-identity-profile.js";
@@ -66,6 +70,37 @@ export interface MainControllerMethodsHost {
     readonly sequenceIdentifier: string;
     readonly ownerAgentInstanceIdentifier: string;
   }): Promise<void>;
+  readonly insertionRequestFingerprints: Map<string, string>;
+  lastMainAgentTurnProgress: MainAgentTurnProgressRecord | null;
+  recordTaskLedgerDivergenceSnapshot(input: {
+    readonly missionIdentifier: string;
+    readonly ownerAgentInstanceIdentifier: string;
+    readonly sequenceIdentifier: string;
+    readonly trigger: string;
+  }): Promise<void>;
+  appointExecutionAndReview(input: AppointIndependentReviewInput): {
+    readonly appointmentIdentifier: string;
+  };
+  resolveProjectRootPathForMission(missionId: string): string | null;
+  resolveIndependentReviewGate(): IndependentReviewGate;
+  recordAcceptanceVerdict(input: RecordIndependentVerdictInput): Promise<void>;
+  resolveConversationIdentityForMission(
+    projectIdentifier: string | undefined,
+    input: { readonly requestedConversationIdentifier?: string },
+  ): Promise<{
+    readonly conversationIdentifier: string;
+    readonly mainAgentInstanceIdentifier: string;
+  } | null>;
+  rememberUserMessageReference(conversationIdentifier: string | null): string;
+  acquireAgentRuntimeForTurn(input: {
+    readonly agentInstanceId: string;
+    readonly missionId?: string;
+    readonly projectIdentifier?: string | null;
+  }): Promise<{ readonly runtime: AgentRuntime; release(): void }>;
+  tryAutoSubmitMainAgentProposal(
+    answerText: string,
+    conversationIdentifier: string | null,
+  ): Promise<void>;
 }
 
 type PlanningTurnInput = Parameters<typeof runAgentPlanningTurnWithRuntimeForController>[1];

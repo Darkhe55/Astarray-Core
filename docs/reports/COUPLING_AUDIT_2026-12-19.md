@@ -447,7 +447,23 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   7 个测试文件 48 tests 通过（v19-p1-failure-threshold-and-child-reason、b9-facade-methods-batch3、main-controller-facades、
   direct-dispatch-production、b9-facade-methods-batch4、public-sdk.test、public-sdk-surface-guard）；
   v19-p1-rate-limit-guidance 失败 1 例为并行提交 9a1317fd「强制显式模型绑定」所致（DomainError: 当前 Agent 没有显式模型绑定），与本次无关。
+- 第 39 刀（2027-01-02，继续拆 `main-controller.ts` 7,430 → 6,882 行，仍 >1500 保留 ALLOWED_LARGE_FILES）：
+  搬出 3 个大方法体（约 592 行）到 `main-controller-methods-extra.ts`：requestRuntimeTaskInsertion（224）、
+  buildIndependentReviewOrchestrationOptions（219）、respondInPonderMode（149）；
+  MainControllerMethodsHost 扩展：insertionRequestFingerprints、可变的 lastMainAgentTurnProgress（宿主对象用 getter/setter
+  读写 MainController 私有字段，buildMethodsHost 中以 const facade = this 捕获）、recordTaskLedgerDivergenceSnapshot /
+  appointExecutionAndReview / resolveProjectRootPathForMission / resolveIndependentReviewGate / recordAcceptanceVerdict /
+  resolveConversationIdentityForMission / rememberUserMessageReference / acquireAgentRuntimeForTurn /
+  tryAutoSubmitMainAgentProposal 回调；MainController 保留原方法签名委托给新函数；
+  methods.ts 与 methods-extra.ts 均 < 1500 行（拆后约 1018 / 约 1170 行）。
+  过程修复：两个脚本在写入前检测到遗漏的 this 引用（missionTaskSequences）与 CRLF 锚点不匹配，分别还原/补全后重跑；
+  import 自动补全器为两模块补 3+9 条导入。
+  验证：verify:decoupling-imports 通过；本次改动文件 tsc 无错误（全仓仅剩并行未提交 process-execution-controller.ts 2 处 WIP 错误）；
+  7 个测试文件 36 tests 通过（align02-inflight-insertion、align02-runtime-insertion、b9-facade-methods-batch4、
+  b9-facade-methods-batch3、cross-project-public-entry、public-sdk.test、public-sdk-surface-guard）；
+  ponder-readonly-tools-production-wiring 2 例失败为并行提交 9a1317fd「强制显式模型绑定」所致（DomainError: 当前 Agent 没有显式模型绑定），与本次无关。
 - 下一刀候选：
+
 
 
 

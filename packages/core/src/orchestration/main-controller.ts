@@ -239,12 +239,15 @@ import {
 } from "./main-controller-methods.js";
 import {
   applyTaskLedgerWriteBackForController,
+  buildIndependentReviewOrchestrationOptionsForController,
   buildWorkerToolPortWithRecoveryCheckpointingForController,
   createSessionElevationForController,
   evaluateSubordinateDispatchMissionGateForController,
   evaluateTargetBoundaryDenialCompletionGateForController,
   extractChildFailureReasonForController,
   registerUserTaskInSequenceForController,
+  requestRuntimeTaskInsertionForController,
+  respondInPonderModeForController,
 } from "./main-controller-methods-extra.js";
 import type { MainControllerMethodsHost } from "./main-controller-methods.js";
 import type {
@@ -741,6 +744,7 @@ export class MainController {
 
   /** 统一组装 main-controller-methods 的宿主对象（2026-12-30 迁出方法所需字段与回调）。 */
   private buildMethodsHost(): MainControllerMethodsHost {
+    const facade = this;
     return {
       options: this.options,
       evidenceSnapshotRevisions: this.evidenceSnapshotRevisions,
@@ -761,6 +765,25 @@ export class MainController {
       findLastTerminalFailureReasonInEvents: (events) => this.findLastTerminalFailureReasonInEvents(events),
       recordSubordinateGateReadFailure: (missionId, detail) => this.recordSubordinateGateReadFailure(missionId, detail),
       persistMissionSequenceBinding: async (input) => await this.persistMissionSequenceBinding(input),
+      insertionRequestFingerprints: this.insertionRequestFingerprints,
+      get lastMainAgentTurnProgress() {
+        return facade.lastMainAgentTurnProgress;
+      },
+      set lastMainAgentTurnProgress(value) {
+        facade.lastMainAgentTurnProgress = value;
+      },
+      recordTaskLedgerDivergenceSnapshot: async (input) => await this.recordTaskLedgerDivergenceSnapshot(input),
+      appointExecutionAndReview: (input) => this.appointExecutionAndReview(input),
+      resolveProjectRootPathForMission: (missionId) => this.resolveProjectRootPathForMission(missionId),
+      resolveIndependentReviewGate: () => this.resolveIndependentReviewGate(),
+      recordAcceptanceVerdict: async (input) => await this.recordAcceptanceVerdict(input),
+      resolveConversationIdentityForMission: async (projectIdentifier, input) =>
+        await this.resolveConversationIdentityForMission(projectIdentifier, input),
+      rememberUserMessageReference: (conversationIdentifier) =>
+        this.rememberUserMessageReference(conversationIdentifier),
+      acquireAgentRuntimeForTurn: async (input) => await this.acquireAgentRuntimeForTurn(input),
+      tryAutoSubmitMainAgentProposal: async (answerText, conversationIdentifier) =>
+        await this.tryAutoSubmitMainAgentProposal(answerText, conversationIdentifier),
     };
   }
   /** 模式切换（TUI 调用）：交由状态机校验，非法迁移抛 DomainError。 */
@@ -3720,223 +3743,7 @@ export class MainController {
     readonly taskSequenceIdentifier: string | null;
     readonly taskIdentifier: string | null;
   }> {
-    const request = parseRuntimeTaskInsertionRequest(payload);
-    const sequenceMapping = this.missionTaskSequences.get(request.missionIdentifier);
-    const sequenceController = this.options.taskSequenceManageController;
-    if (sequenceMapping === undefined || sequenceController === null || sequenceController === undefined) {
-      throw new DomainError(
-        "invalid-task-chain",
-        "该 mission 没有权威任务序列投影，无法登记运行中插入（拒绝静默丢弃）。",
-      );
-    }
-    const missionStatus = await this.options.missionManager.getMissionStatus(
-      request.missionIdentifier,
-    );
-    if (sequenceMapping.sequenceRevision === 0) {
-      /**
-       * ALIGN-04-01：关系索引不保存序列 revision ⇒ 重启恢复后为"未知"。
-       * 不能拿 0 去比对（那会把一切都判成过期），要求调用方重新读取后再插入。
-       */
-      throw new DomainError(
-        "stale-revision",
-        "任务序列 revision 未知（重启恢复后需重新读取序列）——拒绝凭旧值插入。",
-      );
-    }
-    const taskStates: Record<string, string> = {};
-    for (const task of missionStatus.taskChain?.tasks ?? []) {
-      taskStates[task.id] = task.status;
-    }
-    const decision = decideTaskGroupInsertion({
-      request,
-      group: {
-        groupIdentifier: sequenceMapping.taskSequenceIdentifier,
-        revision: sequenceMapping.sequenceRevision,
-        isClosed:
-          missionStatus.summary === null || missionStatus.summary.status !== "running",
-        taskStates,
-        /**
-         * 只要组内还有 `running` 任务，就视为"锚点之后已有已发出的工具调用"：
-         * 无法判断它是否已进入工具调用，按**保守**处理（等待下一组）。
-         */
-        hasIssuedToolCallsAfterAnchor: Object.values(taskStates).some(
-          (status) => status === "running",
-        ),
-      },
-      existingRequestFingerprint:
-        this.insertionRequestFingerprints.get(request.requestIdentifier) ?? null,
-    });
-
-    if (decision.outcome === "duplicate") {
-      return {
-        outcome: "duplicate",
-        reason: decision.reason,
-        taskSequenceIdentifier: sequenceMapping.taskSequenceIdentifier,
-        taskIdentifier: null,
-      };
-    }
-    if (decision.outcome === "idempotency-conflict") {
-      throw new DomainError("task-priority-denied", decision.reason);
-    }
-    if (decision.outcome === "stale-revision-rejected") {
-      throw new DomainError("stale-revision", decision.reason);
-    }
-    if (decision.outcome === "invalid-anchor-rejected") {
-      throw new DomainError("dependency-not-found", decision.reason);
-    }
-
-    const insertionPort = this.options.taskGroupInsertionPort;
-    if (decision.outcome === "insert-now" && insertionPort !== undefined) {
-      const isInserted = await insertionPort({
-        missionIdentifier: request.missionIdentifier,
-        request,
-        groupIdentifier: sequenceMapping.taskSequenceIdentifier,
-      });
-      if (isInserted) {
-        this.insertionRequestFingerprints.set(
-          request.requestIdentifier,
-          computeInsertionRequestFingerprint(request),
-        );
-        /**
-         * 清单第 ① 项收尾（2026-10-28）：注入后记录一次**差异快照**（只读诊断）。
-         * 记录失败不影响插入结果。
-         */
-        await this.recordTaskLedgerDivergenceSnapshot({
-          missionIdentifier: request.missionIdentifier,
-          ownerAgentInstanceIdentifier: sequenceMapping.ownerAgentInstanceIdentifier,
-          sequenceIdentifier: sequenceMapping.taskSequenceIdentifier,
-          trigger: "runtime-insert-injected",
-        });
-        /**
-         * ALIGN-02-06（2026-11-05）：注入成功也必须回到**同一权威序列**。
-         * 此前只写 mission 链 + 差异快照，序列里没有这条任务 ⇒ 又是两套记账。
-         */
-        const insertedTaskIdentifier = `task-runtime-insert-${createHash("sha256")
-          .update(request.requestIdentifier)
-          .digest("hex")
-          .slice(0, 12)}`;
-        const sequenceRegistration = await sequenceController.publishOrInsertTask({
-          ownerAgentInstanceId: sequenceMapping.ownerAgentInstanceIdentifier,
-          actor: {
-            sourceKind: "agent",
-            actorId: sequenceMapping.ownerAgentInstanceIdentifier,
-          },
-          sequenceId: sequenceMapping.taskSequenceIdentifier,
-          task: {
-            taskId: insertedTaskIdentifier,
-            title: request.title,
-            priorityTier: null,
-            externalReference: `insert-request:${request.requestIdentifier}`,
-          },
-          anchor: {
-            predecessorTaskIds: [sequenceMapping.taskIdentifier],
-            successorTaskIds: [],
-          },
-        });
-        sequenceMapping.sequenceRevision = sequenceRegistration.document.revision;
-        return {
-          outcome: "inserted",
-          reason: "已在安全上下文边界注入当前组，并登记到权威序列",
-          taskSequenceIdentifier: sequenceMapping.taskSequenceIdentifier,
-          taskIdentifier: insertedTaskIdentifier,
-        };
-      }
-    }
-
-    /**
-     * 推迟到下一组：登记进同一序列。锚点在 mission 任务链里（如 `T-001`）时
-     * 序列中并不存在，故以前序用户任务作为锚点（保证偏序合法、不丢任务）。
-     */
-    const deferredTaskIdentifier = `task-insert-${createHash("sha256")
-      .update(request.requestIdentifier)
-      .digest("hex")
-      .slice(0, 12)}`;
-    /**
-     * ALIGN-02-06（2026-11-05）：推迟登记与终态回执可能并发写同一序列
-     * （mission 刚 done、回执同步还在写）⇒ 读 revision 与插入之间会被抢先。
-     * 遇到 stale-revision 时**有界重试**，而不是把用户请求直接失败或丢掉。
-     */
-    let registration: Awaited<ReturnType<typeof sequenceController.publishOrInsertTask>> | null =
-      null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        registration = await sequenceController.publishOrInsertTask({
-          ownerAgentInstanceId: sequenceMapping.ownerAgentInstanceIdentifier,
-          actor: {
-            sourceKind: "agent",
-            actorId: sequenceMapping.ownerAgentInstanceIdentifier,
-          },
-          sequenceId: sequenceMapping.taskSequenceIdentifier,
-          task: {
-            taskId: deferredTaskIdentifier,
-            title: request.title,
-            priorityTier: null,
-            externalReference: `insert-request:${request.requestIdentifier}`,
-          },
-          anchor: {
-            predecessorTaskIds: [sequenceMapping.taskIdentifier],
-            successorTaskIds: [],
-          },
-        });
-        break;
-      } catch (error) {
-        const isStaleRevision =
-          typeof error === "object" &&
-          error !== null &&
-          "errorCode" in error &&
-          (error as { errorCode?: unknown }).errorCode === "stale-revision";
-        if (!isStaleRevision || attempt === 2) {
-          throw error;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-    }
-    if (registration === null) {
-      throw new DomainError(
-        "stale-revision",
-        "推迟插入登记未能获得一致 revision（已重试 3 次）：请重读序列后重试。",
-      );
-    }
-    sequenceMapping.sequenceRevision = registration.document.revision;
-    this.insertionRequestFingerprints.set(
-      request.requestIdentifier,
-      computeInsertionRequestFingerprint(request),
-    );
-    /** 清单第 ① 项收尾：推迟路径同样记录差异快照（只读诊断）。 */
-    await this.recordTaskLedgerDivergenceSnapshot({
-      missionIdentifier: request.missionIdentifier,
-      ownerAgentInstanceIdentifier: sequenceMapping.ownerAgentInstanceIdentifier,
-      sequenceIdentifier: sequenceMapping.taskSequenceIdentifier,
-      trigger: "runtime-insert-deferred",
-    });
-    /** R24：写入"下一组待消费"队列（失败不阻断插入，只流式告知）。 */
-    const deferredQueue = this.options.deferredInsertionQueueStore;
-    if (deferredQueue !== null && deferredQueue !== undefined) {
-      try {
-        await deferredQueue.enqueue({
-          insertRequestIdentifier: request.requestIdentifier,
-          missionIdentifier: request.missionIdentifier,
-          taskIdentifier: registration.taskIdentifier,
-          sequenceIdentifier: registration.document.sequenceId,
-          ownerAgentInstanceIdentifier: sequenceMapping.ownerAgentInstanceIdentifier,
-          reason: decision.reason,
-          enqueuedAtIso: new Date().toISOString(),
-        });
-      } catch (error) {
-        this.options.streamOutput(
-          request.missionIdentifier,
-          `[任务账本] 推迟插入入队失败：${(error as Error).message}`,
-        );
-      }
-    }
-    return {
-      outcome: "deferred-to-sequence",
-      reason:
-        decision.outcome === "deferred-to-next-group"
-          ? decision.reason
-          : `${decision.reason}；但编排器尚未装配组内注入端口，已保留到下一组`,
-      taskSequenceIdentifier: registration.document.sequenceId,
-      taskIdentifier: registration.taskIdentifier,
-    };
+    return await requestRuntimeTaskInsertionForController(this.buildMethodsHost(), payload);
   }
 
   /**
@@ -4298,223 +4105,7 @@ export class MainController {
    * 关（默认）⇒ 返回空对象，行为与接线前完全一致；开 ⇒ 两个钩子都生效。
    */
   private buildIndependentReviewOrchestrationOptions(): Record<string, unknown> {
-    if (this.options.isIndependentReviewAutoAppointmentEnabled !== true) {
-      return {};
-    }
-    return {
-            onTaskCompletedForIndependentReview: async (input: {
-              readonly missionId: string;
-              readonly taskId: string;
-              readonly contributorAgentInstanceId: string;
-              readonly responsibleSecondaryAgentInstanceId: string;
-              readonly artifactPaths: readonly string[];
-            }) => {
-              const reviewerAgentInstanceId = `reviewer:${input.missionId}:${input.taskId}`;
-              const directory = this.options.registeredAgentDirectory;
-              if (
-                directory !== null &&
-                directory !== undefined &&
-                !directory.hasAgent(reviewerAgentInstanceId)
-              ) {
-                directory.registerAgent({
-                  agentInstanceId: reviewerAgentInstanceId,
-                  agentRole: "tertiary",
-                  missionId: input.missionId,
-                  owningSecondaryAgentInstanceId:
-                    input.responsibleSecondaryAgentInstanceId,
-                  boundTaskBundleId: input.taskId,
-                  registeredAtIso: new Date().toISOString(),
-                });
-              }
-              /**
-               * 2026-11-18 返修：**版本取权威任务链**，读不到就不任命（不回退 1、不猜）。
-               * 此前写死 `taskRevision: 1` = 伪造版本。
-               */
-              const taskChainForAppointment = await this.options.taskStore
-                .readTaskChain(input.missionId)
-                .catch(() => null);
-              const appointmentDecision =
-                decideIndependentReviewAppointment(taskChainForAppointment);
-              if (appointmentDecision.kind === "refused") {
-                this.options.streamOutput(
-                  null,
-                  `[独立验收] 未任命：${appointmentDecision.reason}（mission ${input.missionId} / 任务 ${input.taskId}）`,
-                );
-                return;
-              }
-              const appointmentIdentifier = `appointment:${input.missionId}:${input.taskId}`;
-              this.appointExecutionAndReview({
-                appointmentIdentifier,
-                missionIdentifier: input.missionId,
-                taskIdentifier: input.taskId,
-                taskRevision: appointmentDecision.taskRevision,
-                riskLevel: "low",
-                appointingSecondaryAgentInstanceIdentifier:
-                  input.responsibleSecondaryAgentInstanceId,
-                implementationAgentInstanceIdentifier: input.contributorAgentInstanceId,
-                /**
-                 * 三个身份必须**互不相同**：实现者（Worker）、测试者（责任次级）、
-                 * 验收者（审查者）。测试者等于实现者会被"作者自验"拒绝，
-                 * 等于验收者会被"测试者不能签发自己的验收结论"拒绝。
-                 */
-                testingAgentInstanceIdentifier:
-                  input.responsibleSecondaryAgentInstanceId,
-                acceptanceAgentInstanceIdentifier: reviewerAgentInstanceId,
-                allowsSharedTestAndAcceptance: true,
-              });
-              /**
-               * ALIGN-03-01（2026-11-10 修订，用户裁决）：产物检查**只是前置条件**。
-               *
-               * - 前置不满足 ⇒ 记录 **rework**（没有可送审的产物，返修单引用具体检查项）；
-               * - 前置满足 ⇒ **不产出任何裁决**，任务停在"待验收"，
-               *   等待**真实审查任务**给出结论。
-               *
-               * 这样从类型与流程上都杜绝了"产物存在即 merge-ready"，
-               * 也杜绝"仅登记审查者身份就视作完成独立审查"。
-               */
-              const projectRootPath = this.resolveProjectRootPathForMission(input.missionId);
-              if (projectRootPath === null) {
-                return;
-              }
-              const taskChain = await this.options.taskStore.readTaskChain(input.missionId);
-              const task = taskChain?.tasks.find(
-                (candidate) => candidate.id === input.taskId,
-              );
-              /**
-               * 方案 C：送审产物取自**完成收据**（`input.artifactPaths`），
-               * 不读 `task.resultLocation`（后者在既有流程里另有消费者）。
-               */
-              const artifactPrecondition = await evaluateArtifactPrecondition({
-                projectRootPath,
-                artifactPaths: input.artifactPaths,
-              });
-              if (artifactPrecondition.isSatisfied) {
-                /**
-                 * 有产物可送审 ⇒ 派发**真实审查任务**（不是在此写裁决）。
-                 *
-                 * 审查任务由编排器在安全点注入并调度；裁决只能来自它的报告。
-                 * 若该任务本身就是审查任务 ⇒ 不再派生（防递归）。
-                 */
-                if (task?.taskType === "review") {
-                  return;
-                }
-                return {
-                  reviewTask: buildReviewTaskNode({
-                    reviewedTaskIdentifier: input.taskId,
-                    reviewerAgentInstanceId,
-                    acceptanceCriteria: task?.acceptanceCriteria ?? null,
-                    artifactPaths: artifactPrecondition.confirmedArtifactPaths,
-                  }),
-                };
-              }
-              /**
-               * 2026-11-18 返修：裁决绑定**任命时**的任务版本（此前写死 1）。
-               * 任命缺失 ⇒ 不落裁决（如实上报），不伪造。
-               */
-              const appointmentForVerdict =
-                this.resolveIndependentReviewGate().readAppointment(appointmentIdentifier);
-              if (appointmentForVerdict === null) {
-                this.options.streamOutput(
-                  null,
-                  `[独立验收] 未记录裁决：任命不存在（${appointmentIdentifier}）`,
-                );
-                return;
-              }
-              await this.recordAcceptanceVerdict({
-                appointmentIdentifier,
-                verdict: {
-                  acceptingAgentInstanceIdentifier: reviewerAgentInstanceId,
-                  boundTaskIdentifier: input.taskId,
-                  boundTaskRevision: appointmentForVerdict.boundTaskRevision,
-                  boundCommitHash: null,
-                  verdict: "rework",
-                  evidenceReferences: [...artifactPrecondition.evidenceReferences],
-                  reason: artifactPrecondition.reason,
-                },
-              });
-            },
-            /**
-             * ALIGN-03-01：**审查任务收尾** ⇒ 解析报告并落裁决。
-             *
-             * 裁决只来自审查报告（`VERDICT:` / `EVIDENCE:` 行），
-             * 报告缺失/不合规/审查失败 ⇒ 一律 rework，**绝不**默认通过。
-             */
-            onReviewTaskCompleted: async (reviewInput: {
-              readonly missionId: string;
-              readonly taskId: string;
-              readonly resultLocation: string | null;
-              readonly artifactPaths: readonly string[];
-              readonly outcome: "success" | "failure";
-            }) => {
-              const reviewedTaskIdentifier = reviewInput.taskId.startsWith("review:")
-                ? reviewInput.taskId.slice("review:".length)
-                : reviewInput.taskId;
-              const projectRootPath = this.resolveProjectRootPathForMission(
-                reviewInput.missionId,
-              );
-              /**
-               * 裁决**只能**来自审查报告；解析逻辑集中在 `resolveReviewVerdict`，
-               * 任何异常路径都收敛为 rework（不抛错、不默认通过）。
-               */
-              const resolvedVerdict =
-                projectRootPath === null
-                  ? {
-                      verdict: "rework" as const,
-                      evidenceReferences: [
-                        `check:review-project-root-unresolved:${reviewInput.taskId}`,
-                      ],
-                      reason: "无法确定项目根：审查报告不能复核。",
-                    }
-                  : await resolveReviewVerdict({
-                      projectRootPath,
-                      reviewTaskIdentifier: reviewInput.taskId,
-                      /** 报告路径优先取完成收据（与执行任务同一权威来源），回退到任务登记路径。 */
-                      resultLocation:
-                        reviewInput.artifactPaths.length > 0
-                          ? reviewInput.artifactPaths[0]!
-                          : reviewInput.resultLocation,
-                      reviewOutcome: reviewInput.outcome,
-                      /** 送审产物路径由审查任务描述携带（构造时写入）。 */
-                      expectedArtifactPaths: await (async () => {
-                        const chain = await this.options.taskStore.readTaskChain(
-                          reviewInput.missionId,
-                        );
-                        const reviewNode = chain?.tasks.find(
-                          (candidate) => candidate.id === reviewInput.taskId,
-                        );
-                        return reviewNode === undefined
-                          ? []
-                          : parseReviewArtifactPathsFromDescription(reviewNode.description);
-                      })(),
-                    });
-              /**
-               * 2026-11-18 返修：审查裁决同样绑定**任命时**的版本。
-               * 审查任务会把链推进一格，用最新版会与任命永久不一致。
-               */
-              const reviewAppointment = this.resolveIndependentReviewGate().readAppointment(
-                `appointment:${reviewInput.missionId}:${reviewedTaskIdentifier}`,
-              );
-              if (reviewAppointment === null) {
-                this.options.streamOutput(
-                  null,
-                  `[独立验收] 未记录裁决：任命不存在（mission ${reviewInput.missionId}）`,
-                );
-                return;
-              }
-              await this.recordAcceptanceVerdict({
-                appointmentIdentifier: `appointment:${reviewInput.missionId}:${reviewedTaskIdentifier}`,
-                verdict: {
-                  acceptingAgentInstanceIdentifier: `reviewer:${reviewInput.missionId}:${reviewedTaskIdentifier}`,
-                  boundTaskIdentifier: reviewedTaskIdentifier,
-                  boundTaskRevision: reviewAppointment.boundTaskRevision,
-                  boundCommitHash: null,
-                  verdict: resolvedVerdict.verdict,
-                  evidenceReferences: [...resolvedVerdict.evidenceReferences],
-                  reason: resolvedVerdict.reason,
-                },
-              });
-    },
-    };
+    return buildIndependentReviewOrchestrationOptionsForController(this.buildMethodsHost(), );
   }
 
   private resolveProjectRootPathForMission(missionId: string): string | null {
@@ -5847,146 +5438,7 @@ export class MainController {
     } = {},
     promptOptions: { readonly systemPrompt?: string } = {},
   ): Promise<string> {
-    /**
-     * ALIGN-01-02（2026-10-28）：**一次会话选择既有主个体，新调用只新建 run**。
-     *
-     * 旧行为是每次 `main:ponder:<随机>` ⇒ 个体每次不同、记忆无处归属。
-     * 现在的顺序：
-     *   1. 有会话映射 ⇒ 用该会话登记过的**主个体**（不按角色名猜、不新建）；
-     *   2. 没有映射但装配层给了稳定主个体 ⇒ 用它；
-     *   3. 只有在两者都没有时，才退回"本次调用临时 id"（并如实保留旧行为）。
-     * 每次调用都登记一条 **无 mission 的 run**：run 与 mission 正交。
-     */
-    const conversationIdentity = await this.resolveConversationIdentityForMission(
-      identityInput.projectIdentifier,
-      identityInput.requestedConversationIdentifier === undefined
-        ? {}
-        : { requestedConversationIdentifier: identityInput.requestedConversationIdentifier },
-    );
-    const agentInstanceId =
-      conversationIdentity?.mainAgentInstanceIdentifier ??
-      this.options.mainAgentInstanceId ??
-      `main:ponder:${randomUUID().slice(0, 8)}`;
-    const userMessageReference = this.rememberUserMessageReference(
-      conversationIdentity?.conversationIdentifier ?? null,
-    );
-    if (conversationIdentity !== null) {
-      await this.options.conversationIdentityStore?.beginRun({
-        conversationIdentifier: conversationIdentity.conversationIdentifier,
-        agentInstanceIdentifier: agentInstanceId,
-        userMessageReference,
-      });
-    }
-    const runtimeLease = await this.acquireAgentRuntimeForTurn({
-      agentInstanceId,
-      projectIdentifier: identityInput.projectIdentifier ?? null,
-    });
-    const runtime = runtimeLease.runtime;
-    try {
-    // T06B/ADR-0014：思索模式允许本地只读白名单工具（查看项目文件、检索文本、只读任务状态），
-    // 其余工具不暴露；即便模型凭空构造调用，也由本地权限裁决与策略引擎 fail-closed。
-    const ponderTooling =
-      this.options.ponderReadonlyToolingFactory?.(agentInstanceId) ?? null;
-    const ponderAgentRunInput = {
-      missionId: null,
-      agentId: agentInstanceId,
-      systemPrompt:
-        promptOptions.systemPrompt ??
-        "你是主 Agent（思索模式）：可调用本地只读白名单工具查看项目文件、检索文本与查询只读任务状态；" +
-        "禁止任何写入、删改、进程执行、安装、网络、备份或副作用不明确的工具；" +
-        "禁止声称已执行实际未执行的操作。",
-      userPrompt: message,
-      availableToolDescriptors: ponderTooling?.toolDescriptors ?? [],
-      maxLoopIterations:
-        ponderTooling === null ? 1 : Math.max(2, this.options.maxLoopIterations),
-    };
-    const budgetMilliseconds =
-      this.options.mainAgentTurnBudgetMilliseconds ??
-      MAIN_AGENT_TURN_BUDGET_MILLISECONDS;
-    const turnIdentifier = `main-agent-turn-${randomUUID()}`;
-    const startedAtMilliseconds = Date.now();
-    const cancellationController = new AbortController();
-    /**
-     * ALIGN-01-05：预算中止与调用方取消的组合信号。
-     *
-     * 没有这个组合，慢模型/无限重试会一直占住会话 —— 卡内明确禁止。
-     */
-    const deadlineSignal = AbortSignal.timeout(budgetMilliseconds);
-    const combinedSignal = AbortSignal.any([
-      cancellationController.signal,
-      deadlineSignal,
-    ]);
-    let streamedCharacterCount = 0;
-    let answerText = "";
-    let outcome: MainAgentTurnOutcome = "completed";
-    try {
-      const events =
-        ponderTooling === null
-          ? runtime.run(ponderAgentRunInput, combinedSignal)
-          : await runToolLoop(ponderAgentRunInput, {
-              runtime,
-              toolPort: ponderTooling.toolPort,
-              maxLoopIterations: ponderAgentRunInput.maxLoopIterations,
-              cancellationSignal: combinedSignal,
-            });
-      for await (const event of events) {
-        if (event.kind === "textDelta") {
-          streamedCharacterCount += event.deltaText.length;
-          answerText += event.deltaText;
-          this.options.streamOutput(null, event.deltaText);
-        }
-      }
-    } catch (error) {
-      if (deadlineSignal.aborted) {
-        outcome = "timed-out";
-      } else if (cancellationController.signal.aborted) {
-        outcome = "cancelled";
-      } else {
-        throw error;
-      }
-    }
-    /** R147：可选自动提交提案（失败只升级，不改变本轮回答）。 */
-    if (this.options.isMainAgentProposalAutoSubmitEnabled === true) {
-      await this.tryAutoSubmitMainAgentProposal(
-        answerText,
-        conversationIdentity?.conversationIdentifier ?? null,
-      ).catch((error: unknown) => {
-        this.options.streamOutput(
-          null,
-          `[主 Agent 提案未提交] ${(error as Error).message}`,
-        );
-      });
-    }
-    const endedAtMilliseconds = Date.now();
-    const progressRecord = buildMainAgentTurnProgressRecord({
-      turnIdentifier,
-      conversationIdentifier: conversationIdentity?.conversationIdentifier ?? null,
-      startedAtMilliseconds,
-      endedAtMilliseconds,
-      budgetMilliseconds,
-      outcome,
-      streamedCharacterCount,
-    });
-    this.lastMainAgentTurnProgress = progressRecord;
-    if (outcome === "timed-out") {
-      /**
-       * 超期必须**当场如实回报**：先落库（失败不阻塞），再明确告知"待补信息/待继续"。
-       * 不写"已派发/已完成" —— 本轮确实没有派发任何任务。
-       */
-      try {
-        await this.options.mainAgentTurnProgressPort?.(progressRecord);
-      } catch {
-        // 观测/落盘失败不得阻塞对话，也不掩盖超期事实
-      }
-      this.options.streamOutput(
-        null,
-        `[需要继续] ${progressRecord.nextActionText}`,
-      );
-    }
-    return answerText;
-    } finally {
-      runtimeLease.release();
-    }
+    return await respondInPonderModeForController(this.buildMethodsHost(), message, identityInput, promptOptions);
   }
 
   /**
