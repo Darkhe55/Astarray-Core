@@ -1,4 +1,4 @@
-import type { ModelBindingDocument, ModelBindingScope } from "../orchestration/agent-model-binding-store.js";
+import type { ModelBindingDocument } from "../orchestration/agent-model-binding-store.js";
 import type { ControlBypassController } from "../orchestration/control-bypass.js";
 import type { ArtifactRecord } from "../orchestration/artifact-record-store.js";
 /**
@@ -135,14 +135,18 @@ registerAgentIdentity(input: {
   }
 
 async setAgentModelBinding(input: {
-    scope: ModelBindingScope;
+    /** AGENT-BINDING-02：公开写入口只允许 Agent 级显式绑定。 */
+    scope: "agent";
     scopeIdentifier: string;
     providerId: string;
     modelIdentifier: string;
     configurationId?: string;
     expectedRevision: number;
-  }): Promise<ModelBindingDocument> {
+}): Promise<ModelBindingDocument> {
     this.host.assertOpen();
+    if ((input.scope as string) !== "agent") {
+      throw new Error("模型绑定仅支持 Agent 级作用域；project/session/application 绑定已退场。");
+    }
     return this.host.runtime.agentModelBindingStore.setBinding({
       ...input,
       updatedByUserId: "authenticated-user",

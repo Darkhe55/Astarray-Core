@@ -95,7 +95,6 @@ import { InterjectionQueue } from "./runtime/interjection-queue.js";
 import type { InterjectionPort } from "./runtime/tool-loop.js";
 import type {
   ModelBindingDocument,
-  ModelBindingScope,
   ResolvedModelBinding,
 } from "./orchestration/agent-model-binding-store.js";
 import type { ParameterAuthorizationRule } from "./tools/parameter-authorization.js";
@@ -3625,7 +3624,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   /** GUI-03 / 方案 A：设置某个作用域的模型绑定。 */
   async setAgentModelBinding(input: {
-    scope: ModelBindingScope;
+    /** AGENT-BINDING-02：新写入只允许 Agent 级显式绑定。 */
+    scope: "agent";
     scopeIdentifier: string;
     providerId: string;
     modelIdentifier: string;
@@ -3667,11 +3667,17 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
 
   /** GUI-03 / 方案 A：清除某个作用域的绑定（恢复继承）。 */
   async clearAgentModelBinding(input: {
-    scope: ModelBindingScope;
+    scope: "agent";
     scopeIdentifier: string;
     expectedRevision: number;
   }): Promise<ModelBindingDocument> {
     this.assertOpen();
+    if ((input.scope as string) !== "agent") {
+      throw new PublicApplicationError(
+        "invalid-model-binding",
+        "模型绑定仅支持 Agent 级作用域；project/session/application 绑定已退场。",
+      );
+    }
     return this.runtime.agentModelBindingStore.clearBinding(input);
   }
 
