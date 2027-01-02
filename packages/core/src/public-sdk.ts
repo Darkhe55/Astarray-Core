@@ -2052,10 +2052,11 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
         );
       }
       const provider = options.provider;
-      if (provider === undefined) {
+      const optionalModelConfigurations = options.modelConfigurations ?? [];
+      if (provider === undefined && optionalModelConfigurations.length === 0) {
         throw new PublicApplicationError(
           "provider-config-missing",
-          "缺少 Provider 配置（providerId/modelIdentifier）",
+          "缺少模型配置：请至少提供一个 provider 或 modelConfigurations 项",
         );
       }
       try {
@@ -2095,26 +2096,39 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
           webSearchSettings.mode === "vendor"
             ? { maximumSearchUses: webSearchSettings.vendor.maximumSearchUses }
             : undefined;
-        const resolved = await registry.resolveRuntime({
-          providerId: provider.providerId,
-          modelIdentifier: provider.modelIdentifier,
-          allowedModelIdentifiers: provider.allowedModelIdentifiers,
-          requiredCapabilities: provider.requiredCapabilities,
-          baseUrl: provider.baseUrl ?? null,
-          protectedCredentialReferenceId:
-            provider.protectedCredentialReferenceId ?? null,
-          requestTimeoutMilliseconds: provider.requestTimeoutMilliseconds,
-          maxOutputTokens: provider.maxOutputTokens,
-          providerRequestUsageObserver: providerUsageObserver,
-          ...(vendorWebSearch === undefined ? {} : { vendorWebSearch }),
-        });
-        mainRuntimeFactory = () => resolved.createRuntime();
-        workerRuntimeFactory = () => resolved.createRuntime();
+        if (provider === undefined) {
+          const rejectDefaultRuntime = () => {
+            throw new DomainError(
+              "model-selection-blocked",
+              "没有可用的默认模型运行时：所有 Agent 调用必须先解析 Agent 级显式绑定。",
+            );
+          };
+          mainRuntimeFactory = rejectDefaultRuntime;
+          workerRuntimeFactory = rejectDefaultRuntime;
+        } else {
+          const resolved = await registry.resolveRuntime({
+            providerId: provider.providerId,
+            modelIdentifier: provider.modelIdentifier,
+            allowedModelIdentifiers: provider.allowedModelIdentifiers,
+            requiredCapabilities: provider.requiredCapabilities,
+            baseUrl: provider.baseUrl ?? null,
+            protectedCredentialReferenceId:
+              provider.protectedCredentialReferenceId ?? null,
+            requestTimeoutMilliseconds: provider.requestTimeoutMilliseconds,
+            maxOutputTokens: provider.maxOutputTokens,
+            providerRequestUsageObserver: providerUsageObserver,
+            ...(vendorWebSearch === undefined ? {} : { vendorWebSearch }),
+          });
+          mainRuntimeFactory = () => resolved.createRuntime();
+          workerRuntimeFactory = () => resolved.createRuntime();
+        }
         const modelBindingStore = new AgentModelBindingStore({
           baseDirectory: options.stateDirectory,
         });
         const configuredModels = [
-          {
+          ...(provider === undefined
+            ? []
+            : [{
             providerId: provider.providerId,
             modelIdentifier: provider.modelIdentifier,
             ...(provider.configurationId === undefined
@@ -2129,8 +2143,8 @@ export class AstarrayApplicationFacade implements PublicApplicationService {
               ? {}
               : { maxOutputTokens: provider.maxOutputTokens }),
             allowedModelIdentifiers: provider.allowedModelIdentifiers,
-          },
-          ...(options.modelConfigurations ?? []),
+          }]),
+          ...optionalModelConfigurations,
         ];
         const candidateKeys = new Set<string>();
         modelCandidatesForFacade = configuredModels

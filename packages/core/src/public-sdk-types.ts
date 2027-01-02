@@ -536,9 +536,9 @@ export interface PublicApplicationOptions {
   mode: AgentMode;
   /** 运行时选择：mock（离线）或 provider（真实 Provider，T07D-R2）。 */
   runtime?: "mock" | "provider";
-  /** Provider 配置（runtime=provider 时必填；只含受保护凭据引用）。 */
+  /** 旧单配置兼容入口（只含受保护凭据引用）；新装配可仅提供 modelConfigurations。 */
   provider?: PublicProviderConfiguration;
-  /** 可选：会话/Agent 可切换的其他模型配置（同 registry、不同 endpoint/credential）。 */
+  /** 所有可用的精确模型配置；与 provider 至少提供一个。无默认模型/主 Provider。 */
   modelConfigurations?: Array<{
     providerId: string;
     modelIdentifier: string;
