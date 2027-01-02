@@ -432,7 +432,23 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   tool-help-recall-production、public-sdk.test、public-sdk-surface-guard）。
   另：conversation-prompt-identity（3）与 main-agent-tool-call（2）当前失败，错误均为并行提交 9a1317fd 引入的
   「任务提交失败: 当前 Agent 没有显式模型绑定」（DomainError），属既有环境/夹具原因，与本次拆分无关，未改这些测试。
+- 第 38 刀（2027-01-02，继续拆 `main-controller.ts` 7,894 → 约 7,426 行，仍 >1500 保留 ALLOWED_LARGE_FILES）：
+  把 7 个中等低耦合方法体迁出（约 562 行）：evaluateTargetBoundaryDenialCompletionGate（143）、
+  buildWorkerToolPortWithRecoveryCheckpointing（83）、evaluateSubordinateDispatchMissionGate（77）、
+  applyTaskLedgerWriteBack（70）、extractChildFailureReason（65）、createSessionElevation（62）、registerUserTaskInSequence（62）。
+  `main-controller-methods.ts` 扩展 MainControllerMethodsHost（新增 12 个任务级 Map 字段 + getCurrentPermissionProfileReference /
+  findLastTerminalFailureReasonInEvents / recordSubordinateGateReadFailure / persistMissionSequenceBinding 回调）；
+  MainController 新增私有 `buildMethodsHost()` 统一组装宿主，原先 5 个委托与新增 7 个委托共同使用；
+  新迁出的 7 个函数放入新文件 `main-controller-methods-extra.ts`（复用 methods 模块的宿主类型），
+  避免 `main-controller-methods.ts` 超过 1500 硬上限（拆后分别为约 999 / 约 640 行，均 <1500）。
+  过程修复：脚本插入 `buildMethodsHost` 时因原文件 CRLF 行尾导致偏移落在 transitionMode 方法体内，已将块移回构造器之后并恢复该行；
+  import 补全器为新模块自动添加 8+7 条缺失导入。
+  验证：verify:decoupling-imports 通过；本次改动文件 tsc 无错误（全仓仅剩并行未提交 process-execution-controller.ts 2 处 WIP 错误）；
+  7 个测试文件 48 tests 通过（v19-p1-failure-threshold-and-child-reason、b9-facade-methods-batch3、main-controller-facades、
+  direct-dispatch-production、b9-facade-methods-batch4、public-sdk.test、public-sdk-surface-guard）；
+  v19-p1-rate-limit-guidance 失败 1 例为并行提交 9a1317fd「强制显式模型绑定」所致（DomainError: 当前 Agent 没有显式模型绑定），与本次无关。
 - 下一刀候选：
+
 
 
 

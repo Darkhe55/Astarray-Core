@@ -7,6 +7,14 @@
  * 宿主只暴露 options、evidenceSnapshotRevisions 与 runAgentPlanningTurn 回调；行为逐字保留。
  */
 
+import type { TaskDependencyNode } from "../core/types.js";
+import type { PermissionProfileReference } from "../tools/permission-profile-store.js";
+import type { AgentIdentityProfile } from "./agent-identity-profile.js";
+import { SUBORDINATE_DISPATCH_GATE_READ_FAILED_REASON, evaluateSubordinateDispatchConsistency } from "./subordinate-dispatch-gate.js";
+import { TaskLedgerBridge } from "./task-ledger-bridge.js";
+import type { ActorIdentity } from "./task-sequence-controllers.js";
+import { promises as fs } from "node:fs";
+import { default as path } from "node:path";
 import { DomainError } from "../core/errors.js";
 import type { AgentRunPromptOrigin, AgentRuntime, TaskChainDocument, ToolDescriptor, ToolPort } from "../core/types.js";
 import { PROVIDER_OUTPUT_TRUNCATED_DETAIL_MARKER } from "../runtime/openai-compatible-runtime.js";
@@ -27,6 +35,37 @@ export interface MainControllerMethodsHost {
   readonly options: MainControllerOptions;
   readonly evidenceSnapshotRevisions: Map<string, number>;
   runAgentPlanningTurn(input: PlanningTurnInput): Promise<PlanningTurnResult>;
+  readonly reviewToWaitingMissionIdentifiers: Map<string, string>;
+  readonly missionAssignedFileLists: Map<string, string[]>;
+  readonly missionWorkspaceRootPaths: Map<string, string>;
+  readonly missionAgentIdentityProfiles: Map<string, AgentIdentityProfile>;
+  readonly delegatedChildMissionIdentifiers: Map<string, Set<string>>;
+  readonly missionTaskSequences: Map<
+    string,
+    {
+      readonly taskSequenceIdentifier: string;
+      readonly taskIdentifier: string;
+      readonly ownerAgentInstanceIdentifier: string;
+      sequenceRevision: number;
+      readonly isSequenceCreated: boolean;
+    }
+  >;
+  readonly missionTargetAgentIdentifiers: Map<string, string>;
+  readonly missionProjectIdentifiers: Map<string, string>;
+  readonly missionConversationIdentifiers: Map<string, string>;
+  readonly missionExecutionPaths: Map<string, string>;
+  readonly missionReadableFileLists: Map<string, ReadonlyArray<string>>;
+  readonly missionToolCallCountsByMission: Map<string, number>;
+  getCurrentPermissionProfileReference(): Promise<PermissionProfileReference | null>;
+  findLastTerminalFailureReasonInEvents(
+    events: ReadonlyArray<{ readonly kind: string; readonly payloadJson: string }>,
+  ): string | null;
+  recordSubordinateGateReadFailure(missionId: string, detail: string): void;
+  persistMissionSequenceBinding(input: {
+    readonly missionIdentifier: string;
+    readonly sequenceIdentifier: string;
+    readonly ownerAgentInstanceIdentifier: string;
+  }): Promise<void>;
 }
 
 type PlanningTurnInput = Parameters<typeof runAgentPlanningTurnWithRuntimeForController>[1];
@@ -943,3 +982,17 @@ function combineAbortSignals(signals: ReadonlyArray<AbortSignal>): AbortSignal {
   }
   return controller.signal;
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
