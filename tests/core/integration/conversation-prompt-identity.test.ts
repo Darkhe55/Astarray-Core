@@ -77,11 +77,25 @@ describe("对话模式提示词身份", () => {
       },
     });
     try {
+      /** 2027-01-02：显式模型绑定规范——保留无档案身份的提示语义，仅登记创建关系并写入 agent 级绑定。 */
+      const targetCreationRegistry = new AgentCreationRegistry({ stateDirectory });
+      await targetCreationRegistry.registerCreatedAgent({
+        agentInstanceId: "agent-conversation-default",
+        createdByAgentInstanceId: null,
+      });
+      await facade.setAgentModelBinding({
+        scope: "agent",
+        scopeIdentifier: "agent-conversation-default",
+        providerId: OPENAI_COMPATIBLE_PROVIDER_ID,
+        modelIdentifier: "fake-model",
+        expectedRevision: (await facade.queryAgentModelBindings()).revision,
+      });
       facade.createSession({ sessionId: "session-conversation", mode: "assist" });
       await facade.submitTask({
         sessionId: "session-conversation",
         taskIdentifier: "task-conversation",
         prompt: "你能干什么",
+        targetAgentInstanceIdentifier: "agent-conversation-default",
       });
       const deadline = Date.now() + 20_000;
       let status = "accepted";
@@ -102,7 +116,10 @@ describe("对话模式提示词身份", () => {
         .filter((message) => message.role === "system")
         .map((message) => message.content ?? "")
         .join("\n");
-      expect(systemText).toContain("项目内的 Agent");
+      /** 2027-01-02：显式模型绑定规范下，目标 Agent 身份来自创建登记（保留“对话模式使用主 Agent 身份”的原意）。 */
+      expect(systemText).toContain("agent-conversation-default");
+      expect(systemText).toContain("（主 Agent，层级 L1）");
+      expect(systemText).toContain("正在与用户对话");
       expect(systemText).not.toContain("三级执行 Agent（Worker）");
     } finally {
       await facade.shutdown().catch(() => undefined);
@@ -142,6 +159,13 @@ describe("对话模式提示词身份", () => {
       },
     });
     try {
+      await facade.setAgentModelBinding({
+        scope: "agent",
+        scopeIdentifier: "agent-longmao",
+        providerId: OPENAI_COMPATIBLE_PROVIDER_ID,
+        modelIdentifier: "fake-model",
+        expectedRevision: (await facade.queryAgentModelBindings()).revision,
+      });
       facade.createSession({ sessionId: "session-identity", mode: "assist" });
       await facade.submitTask({
         sessionId: "session-identity",
@@ -208,10 +232,19 @@ describe("对话模式提示词身份", () => {
       },
     });
     try {
+      const decisionAgentId = facade.getRuntimeDiagnostics().mainAgentInstanceId;
+      await facade.setAgentModelBinding({
+        scope: "agent",
+        scopeIdentifier: decisionAgentId,
+        providerId: OPENAI_COMPATIBLE_PROVIDER_ID,
+        modelIdentifier: "fake-model",
+        expectedRevision: (await facade.queryAgentModelBindings()).revision,
+      });
       facade.createSession({ sessionId: "session-decision", mode: "assist" });
       const result = await facade.runMainAgentDecision({
         sessionId: "session-decision",
         prompt: "你能做什么",
+        agentInstanceId: decisionAgentId,
       });
       expect(result.answerText).toContain("我能帮你整理项目");
       const payload = JSON.parse(requests[0] ?? "{}") as {

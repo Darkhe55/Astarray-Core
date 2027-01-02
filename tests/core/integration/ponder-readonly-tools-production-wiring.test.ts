@@ -114,12 +114,25 @@ async function askInPonder(
       requestTimeoutMilliseconds: 2_000,
     },
     statusPollIntervalMilliseconds: 10,
+    /** 2027-01-02：显式模型绑定规范——为思索回合指定稳定主 Agent id，并写入 agent 级模型绑定。 */
+    mainAgentInstanceId: "agent-ponder-main",
     streamOutput: (_missionIdentifier, text) => {
       streamedTexts.push(text);
     },
   });
+  await application.setAgentModelBinding({
+    scope: "agent",
+    scopeIdentifier: "agent-ponder-main",
+    providerId: OPENAI_COMPATIBLE_PROVIDER_ID,
+    modelIdentifier: "fake-model",
+    expectedRevision: (await application.queryAgentModelBindings()).revision,
+  });
+  /** 2027-01-02：显式模型绑定规范——思索回合也须指向已创建并绑定模型的 Agent。 */
   application.createSession({ sessionId: "session-1", mode: "ponder" });
-  return { promise: application.handleUserMessage("查看 notes.txt"), streamedTexts };
+  return {
+    promise: application.handleUserMessage("查看 notes.txt"),
+    streamedTexts,
+  };
 }
 
 describe("思索模式只读白名单工具（生产装配）", () => {

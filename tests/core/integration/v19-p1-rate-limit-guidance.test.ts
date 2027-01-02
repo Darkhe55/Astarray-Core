@@ -92,12 +92,21 @@ describe("V19-P1-5 限流失败可执行引导", () => {
     } as unknown as Parameters<typeof AstarrayApplicationFacade.create>[0]);
 
     try {
+      /** 2027-01-02：显式模型绑定规范——目标 Agent 创建时绑定所选模型，提交时指向该 Agent。 */
+      const targetAgent = await facade.createAgentWithModel({
+        projectIdentifier: "project-a",
+        displayName: "限流引导测试 Agent",
+        hierarchyLevel: 1,
+        model: { providerId: OPENAI_COMPATIBLE_PROVIDER_ID, modelIdentifier: MODEL_ID },
+        authorizeOutsidePreset: true,
+      });
       facade.createSession({ sessionId: "session-429", mode: "assist" });
       const submitted = await facade.submitTask({
         sessionId: "session-429",
         taskIdentifier: "task-429-e2e",
         prompt: "测试免费模型 429 引导",
         projectIdentifier: "project-a",
+        targetAgentInstanceIdentifier: targetAgent.agentInstanceIdentifier,
       });
       const missionId = submitted.missionIdentifier!;
       const summaryPath = path.join(stateDirectory, "missions", missionId, "summary.json");

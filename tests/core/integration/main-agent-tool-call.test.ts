@@ -74,6 +74,17 @@ afterEach(async () => {
   await fs.rm(stateDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
+/** 2027-01-02：显式模型绑定规范——为指定 Agent 写入 agent 级绑定。 */
+async function bindAgentModel(facade: AstarrayApplicationFacade, agentInstanceId: string): Promise<void> {
+  await facade.setAgentModelBinding({
+    scope: "agent",
+    scopeIdentifier: agentInstanceId,
+    providerId: OPENAI_COMPATIBLE_PROVIDER_ID,
+    modelIdentifier: "fake-model",
+    expectedRevision: (await facade.queryAgentModelBindings()).revision,
+  });
+}
+
 describe("主 Agent 工具调用", () => {
   it("listProjectAgents tool_call 被执行并继续模型回合", async () => {
     const address = server.address() as { port: number };
@@ -103,10 +114,13 @@ describe("主 Agent 工具调用", () => {
       },
     });
     try {
+      const mainAgentInstanceId = facade.getRuntimeDiagnostics().mainAgentInstanceId;
+      await bindAgentModel(facade, mainAgentInstanceId);
       facade.createSession({ sessionId: "session-main-tool", mode: "assist" });
       const result = await facade.runMainAgentDecision({
         sessionId: "session-main-tool",
         prompt: "列出 Agent",
+        agentInstanceId: mainAgentInstanceId,
       });
       expect(requestCount).toBeGreaterThanOrEqual(2);
       expect(result.answerText).toContain("工具完成");
@@ -168,6 +182,7 @@ describe("主 Agent 工具调用", () => {
       },
     });
     try {
+      await bindAgentModel(facade, "agent-self-l1");
       facade.createSession({ sessionId: "session-self-filter", mode: "assist" });
       await facade.runMainAgentDecision({
         sessionId: "session-self-filter",
@@ -183,8 +198,15 @@ describe("主 Agent 工具调用", () => {
         .filter((message) => message.role === "tool")
         .map((message) => message.content ?? "")
         .join("\n");
-      expect(toolContent).toContain("agent-peer-l2");
-      expect(toolContent).not.toContain("agent-self-l1");
+      /** 2027-01-02：结果条目包含 parentAgentInstanceIdentifier（下属的上级正是调用者），按 Agent 标识断言排除自身。 */
+      const listedAgents = JSON.parse(toolContent) as Array<{
+        agentInstanceIdentifier?: string;
+        parentAgentInstanceIdentifier?: string | null;
+      }>;
+      const listedIdentifiers = listedAgents.map((agent) => agent.agentInstanceIdentifier);
+      expect(listedIdentifiers).toContain("agent-peer-l2");
+      expect(listedIdentifiers).not.toContain("agent-self-l1");
+      expect(listedAgents.find((agent) => agent.agentInstanceIdentifier === "agent-peer-l2")?.parentAgentInstanceIdentifier).toBe("agent-self-l1");
     } finally {
       await facade.shutdown().catch(() => undefined);
     }

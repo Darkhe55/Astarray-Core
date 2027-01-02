@@ -95,19 +95,34 @@ async function createApplication(endpoint: string) {
     },
     statusPollIntervalMilliseconds: 10,
   });
+  /**
+   * 2027-01-02：显式模型绑定规范——任务必须指向已创建并绑定模型的 Agent，不再回退默认 Provider。
+   */
+  const targetAgent = await application.createAgentWithModel({
+    projectIdentifier: "project-briefing",
+    displayName: "任务简报主 Agent",
+    hierarchyLevel: 1,
+    model: {
+      providerId: OPENAI_COMPATIBLE_PROVIDER_ID,
+      modelIdentifier: "fake-model",
+    },
+    authorizeOutsidePreset: true,
+  });
   application.createSession({ sessionId: "session-1", mode: "assist" });
-  return application;
+  return { application, targetAgentInstanceIdentifier: targetAgent.agentInstanceIdentifier };
 }
 
 describe("任务简报：产品路径把必需内容送进模型请求", () => {
   it("① 真实链路的请求体包含任务简报四要素", async () => {
     const endpoint = await startCapturingServer();
-    const application = await createApplication(endpoint);
+    const { application, targetAgentInstanceIdentifier } = await createApplication(endpoint);
     try {
       await application.submitTask({
         sessionId: "session-1",
         taskIdentifier: "task-1",
         prompt: "实现导出任务",
+        projectIdentifier: "project-briefing",
+        targetAgentInstanceIdentifier,
       });
       let status = "accepted";
       const deadline = Date.now() + 60_000;
