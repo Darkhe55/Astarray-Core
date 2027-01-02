@@ -419,7 +419,21 @@ UI 的 `packages/` 下 92 个 `.ts/.tsx` 文件中，**31 个直接 import `core
   lesson01-receive-review-wiring、orchestrator-git-integration、public-sdk.test、public-sdk-surface-guard）。
   另：task-briefing-product-path.test.ts 当前失败为并行提交 9a1317fd「强制显式模型绑定」下夹具未绑定模型所致（任务提交失败:
   当前 Agent 没有显式模型绑定），与本次拆分无关，未修改该测试。
+- 第 37 刀（2027-01-02，P1 巨型文件 `orchestration/main-controller.ts` 9497 → 7909 行，仍 >1500 保留在 ALLOWED_LARGE_FILES）：
+  新 `main-controller-options.ts`（916 行）——MissionPreparedObservation / MainControllerOptions（860 行）/
+  T08cRoutingFacade / InFlightToolObservation / InFlightMissionExecutionSnapshot / InFlightExecutionSnapshot（imports 自动补全）；
+  新 `main-controller-methods.ts`（约 930 行）——搬出 6 个低 `this` 依赖方法体：runMainAgentDecision（285 行）、
+  runAgentPlanningTurnWithRuntime（205）、requestRunEvidence（135）、dispatchDirectTask（104）、answerToolHelpRequest（85）、
+  projectMissionResumeReadiness（73，纯函数无宿主）；同时把仅被后者使用的顶层私有辅助 combineAbortSignals（16 行）一并迁入；
+  宿主接口 MainControllerMethodsHost 仅暴露 options / evidenceSnapshotRevisions / runAgentPlanningTurn 回调；
+  MainController 保留原方法签名并委派、重导出 6 个接口类型；
+  验证：verify:decoupling-imports 通过；本次改动文件 tsc 无错误（全仓仍有并行未提交 process-execution-controller.ts 2 处 WIP 错误）；
+  6 个测试文件 32 tests 通过（b9-facade-methods-batch4、direct-dispatch-production、audit04-tool-help-assembly、
+  tool-help-recall-production、public-sdk.test、public-sdk-surface-guard）。
+  另：conversation-prompt-identity（3）与 main-agent-tool-call（2）当前失败，错误均为并行提交 9a1317fd 引入的
+  「任务提交失败: 当前 Agent 没有显式模型绑定」（DomainError），属既有环境/夹具原因，与本次拆分无关，未改这些测试。
 - 下一刀候选：
+
 
 
 
